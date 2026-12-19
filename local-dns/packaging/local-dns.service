@@ -1,0 +1,24 @@
+[Unit]
+Description=LocalDNS - Lokaler DNS-Server mit Webinterface & Blocklisten
+Documentation=file:///usr/share/doc/local-dns/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=local-dns
+Group=local-dns
+WorkingDirectory=/var/lib/local-dns
+ExecStart=/usr/bin/local-dns -config /etc/local-dns/config.json
+Restart=always
+RestartSec=1
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/etc/local-dns /var/lib/local-dns
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

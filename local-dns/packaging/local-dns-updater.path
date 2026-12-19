@@ -1,0 +1,8 @@
+[Unit]
+Description=Ueberwacht LocalDNS Update-Anforderungen fuer automatische GitHub-Updates
+
+[Path]
+PathExists=/var/lib/local-dns/.update-requested
+
+[Install]
+WantedBy=multi-user.target

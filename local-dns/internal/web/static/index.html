@@ -1,0 +1,3052 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>LocalDNS — Lokaler DNS-Server &amp; Blocker</title>
+  <meta name="theme-color" content="#070b14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="LocalDNS">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">LocalDNS</div>
+          <div class="brand-sub">Network Control <span class="brand-ver">v1.32</span></div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Hauptnavigation">
+        <div class="nav-section-label">Übersicht</div>
+        <button class="nav-item active" data-view="dashboard">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/>
+          </svg>
+          <span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-view="querylog">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+          </svg>
+          <span>Query-Log</span>
+        </button>
+
+        <div class="nav-section-label">Filter &amp; Schutz</div>
+        <button class="nav-item" data-view="blocklists">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/>
+          </svg>
+          <span>Klick-Blocklisten</span>
+          <span class="nav-badge" id="nav-lists-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="devices">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="12" rx="2"/><path d="M6 20h12"/><path d="M12 16v4"/>
+          </svg>
+          <span>Geräte &amp; Gruppen</span>
+          <span class="nav-badge" id="nav-devices-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="domains">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+          </svg>
+          <span>Whitelist &amp; Sperrliste</span>
+        </button>
+
+        <div class="nav-section-label">Infrastruktur</div>
+        <button class="nav-item" data-view="localrecords">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+          </svg>
+          <span>Lokale DNS-Einträge</span>
+        </button>
+        <button class="nav-item" data-view="hetznerdns">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>
+          </svg>
+          <span>Hetzner DNS</span>
+        </button>
+        <button class="nav-item" data-view="mikrotik">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="14" width="20" height="6" rx="2"/><path d="M6 14v-4"/><path d="M18 14v-4"/><path d="M12 14V6"/><circle cx="12" cy="5" r="1"/><line x1="6" y1="17" x2="6.01" y2="17"/><line x1="10" y1="17" x2="10.01" y2="17"/>
+          </svg>
+          <span>MikroTik</span>
+          <span class="nav-badge" id="nav-mikrotik-badge">Aus</span>
+        </button>
+        <button class="nav-item" data-view="certificates">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          <span>Zertifikate</span>
+          <span class="nav-badge" id="nav-certs-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="remote">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>
+          </svg>
+          <span>Unterwegs &amp; DynDNS</span>
+          <span class="nav-badge" id="nav-remote-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="cluster">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="8" height="6" rx="1.5"/><rect x="14" y="3" width="8" height="6" rx="1.5"/><rect x="8" y="15" width="8" height="6" rx="1.5"/><path d="M6 9v3h12V9"/><path d="M12 12v3"/>
+          </svg>
+          <span>Cluster (Multi-Site)</span>
+          <span class="nav-badge" id="nav-cluster-badge">Aus</span>
+        </button>
+        <button class="nav-item" data-view="diagnostics">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><path d="M11 8v6"/><path d="M8 11h6"/>
+          </svg>
+          <span>Diagnose</span>
+        </button>
+        <button class="nav-item" data-view="systemlog">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+          </svg>
+          <span>System-Log</span>
+          <span class="nav-badge hidden" id="nav-syslog-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span>Einstellungen</span>
+          <span class="nav-badge hidden" id="nav-update-badge">Update</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="meta-row">
+          <span>DNS-Port</span>
+          <code id="sidebar-dns-addr">:53</code>
+        </div>
+        <div class="meta-row">
+          <span>Block-Modus</span>
+          <code id="sidebar-block-mode" title="Blockierte Domains werden auf 0.0.0.0 / :: umgeleitet (NULL-Blocking)">0.0.0.0</code>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main area -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="page-title">Dashboard</h1>
+          <span class="status-pill status-active" id="global-status-pill">
+            <span class="pulse-dot"></span>
+            <span id="global-status-text">Schutz aktiv</span>
+          </span>
+          <span class="badge badge-type hidden" id="cluster-role-pill" title="Aktive Multi-Site Cluster-Rolle"></span>
+        </div>
+        <div class="topbar-right">
+          <button class="btn btn-sm btn-primary hidden" id="btn-resume-blocking">Jetzt fortsetzen</button>
+
+          <div class="pause-menu-wrap" id="pause-menu-wrap">
+            <button class="btn btn-sm btn-ghost" id="btn-pause-menu" type="button" title="Blocklisten zeitlich begrenzt pausieren">
+              Pausieren &#9662;
+            </button>
+            <div class="pause-popover hidden" id="pause-popover">
+              <div class="pause-popover-title">Blocklisten zeitweise deaktivieren</div>
+              <div class="pause-quick-grid">
+                <button type="button" class="btn btn-sm btn-ghost" data-pause-sec="300">5 Min</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-pause-sec="900">15 Min</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-pause-sec="1800">30 Min</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-pause-sec="3600">1 Std</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-pause-sec="7200">2 Std</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-pause-sec="14400">4 Std</button>
+              </div>
+              <form class="pause-custom-form" id="pause-custom-form">
+                <input type="number" id="pause-custom-minutes" min="1" max="10080" value="10" placeholder="Minuten" required>
+                <button type="submit" class="btn btn-sm btn-primary">Min. pausieren</button>
+              </form>
+            </div>
+          </div>
+
+          <label class="global-toggle" title="DNS-Blocking dauerhaft ein- oder ausschalten">
+            <span>Blocking</span>
+            <input type="checkbox" id="global-blocking-toggle" checked>
+            <span class="switch"></span>
+          </label>
+
+          <button type="button" class="icon-btn" id="btn-theme-toggle" title="Zwischen Dark- und Light-Mode wechseln" aria-label="Design umschalten">
+            <svg class="icon-sun hidden" id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+            </svg>
+            <svg class="icon-moon" id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          </button>
+
+          <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-pwa-install" title="LocalDNS als Handy-/Desktop-App installieren">
+            App installieren
+          </button>
+
+          <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-logout" title="Vom Webinterface abmelden">
+            Abmelden
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- VIEW: Dashboard -->
+        <section class="view active" id="view-dashboard">
+          <div class="kpi-grid">
+            <article class="card kpi-card kpi-total">
+              <div class="kpi-top">
+                <div class="kpi-label">Gesamtanfragen</div>
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                </span>
+              </div>
+              <div class="kpi-value" id="kpi-total">0</div>
+              <div class="kpi-sub" id="kpi-uptime">Seit Start</div>
+            </article>
+            <article class="card kpi-card kpi-danger">
+              <div class="kpi-top">
+                <div class="kpi-label">Blockiert</div>
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/></svg>
+                </span>
+              </div>
+              <div class="kpi-value" id="kpi-blocked">0</div>
+              <div class="kpi-sub"><span id="kpi-ratio">0.0%</span> aller Anfragen</div>
+            </article>
+            <article class="card kpi-card kpi-accent">
+              <div class="kpi-top">
+                <div class="kpi-label">Domains auf Blocklisten</div>
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                </span>
+              </div>
+              <div class="kpi-value" id="kpi-domains">0</div>
+              <div class="kpi-sub"><span id="kpi-lists">0 / 0</span> Listen aktiv</div>
+            </article>
+            <article class="card kpi-card kpi-cache">
+              <div class="kpi-top">
+                <div class="kpi-label">DNS-Cache</div>
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                </span>
+              </div>
+              <div class="kpi-value" id="kpi-cache-ratio">0.0%</div>
+              <div class="kpi-sub">
+                <span id="kpi-cache-entries">0</span> Einträge ·
+                <button type="button" class="link-btn" id="btn-clear-cache-dash">Leeren</button>
+              </div>
+            </article>
+            <article class="card kpi-card kpi-local">
+              <div class="kpi-top">
+                <div class="kpi-label">Lokale Antworten</div>
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                </span>
+              </div>
+              <div class="kpi-value" id="kpi-local">0</div>
+              <div class="kpi-sub"><span id="kpi-local-records">0</span> Einträge definiert</div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px">
+              <h2 id="stats-chart-title">24-Stunden-Verlauf</h2>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <div class="pill-group" id="stats-range-pills">
+                  <button type="button" class="pill active" data-stats-range="24h">24 Std</button>
+                  <button type="button" class="pill" data-stats-range="7d">7 Tage</button>
+                  <button type="button" class="pill" data-stats-range="30d">30 Tage</button>
+                </div>
+                <div class="pill-group hidden" id="stats-scope-pills">
+                  <button type="button" class="pill active" data-stats-scope="local">Dieser Node</button>
+                  <button type="button" class="pill" data-stats-scope="cluster">Gesamter Cluster</button>
+                </div>
+                <a class="btn btn-sm btn-ghost hidden" id="btn-stats-csv" href="/api/stats/export.csv?days=7&scope=local" download>CSV-Export</a>
+                <div class="legend">
+                  <span><i class="swatch swatch-allowed"></i> Erlaubt</span>
+                  <span><i class="swatch swatch-cache"></i> Cache</span>
+                  <span><i class="swatch swatch-blocked"></i> Blockiert</span>
+                </div>
+              </div>
+            </div>
+            <div class="proxy-log-summary hidden" id="stats-history-summary" style="margin-bottom:10px">
+              <div class="proxy-sum-chip"><span>Zeitraum Gesamt</span><strong id="hist-sum-total">0</strong></div>
+              <div class="proxy-sum-chip chip-sum-blocked"><span>Geblockt</span><strong id="hist-sum-blocked">0</strong></div>
+              <div class="proxy-sum-chip"><span>Block-Quote</span><strong id="hist-sum-ratio">0,0%</strong></div>
+              <div class="proxy-sum-chip chip-sum-allowed"><span>Cache-Treffer</span><strong id="hist-sum-cached">0</strong></div>
+            </div>
+            <div class="chart-wrap" id="hourly-chart-wrap">
+              <div class="empty-state">Diagramm wird geladen...</div>
+            </div>
+            <div class="proxy-log-summary hidden" id="cluster-sites-summary" style="margin-top:12px"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Anfragen-Verteilung</h2>
+              <div class="legend">
+                <span><i class="swatch swatch-allowed"></i> Erlaubt</span>
+                <span><i class="swatch swatch-blocked"></i> Blockiert</span>
+                <span><i class="swatch swatch-local"></i> Lokal</span>
+                <span><i class="swatch swatch-error"></i> Fehler</span>
+              </div>
+            </div>
+            <div class="ratio-bar" id="ratio-bar">
+              <div class="ratio-seg ratio-allowed" id="bar-allowed" style="width: 100%"></div>
+              <div class="ratio-seg ratio-blocked" id="bar-blocked" style="width: 0%"></div>
+              <div class="ratio-seg ratio-local" id="bar-local" style="width: 0%"></div>
+              <div class="ratio-seg ratio-error" id="bar-error" style="width: 0%"></div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Domain-Prüfung</h2>
+              <span class="muted">Sofort testen, wie der DNS-Server eine Domain behandelt</span>
+            </div>
+            <form class="inline-form" id="test-domain-form">
+              <input type="text" id="test-domain-input" placeholder="z. B. youtube.com oder ads.google.com" required>
+              <select id="test-domain-device" title="Optional: Gerät für Gruppen-Test auswählen">
+                <option value="">Ohne Gerät (Global)</option>
+              </select>
+              <button type="submit" class="btn btn-primary">Prüfen</button>
+            </form>
+            <div id="test-domain-result" class="test-result hidden"></div>
+          </article>
+
+          <div class="top-grid">
+            <article class="card">
+              <div class="card-header">
+                <h2>Top blockierte Domains</h2>
+              </div>
+              <div class="rank-list" id="top-blocked-list">
+                <div class="empty-state">Noch keine blockierten Anfragen.</div>
+              </div>
+            </article>
+            <article class="card">
+              <div class="card-header">
+                <h2>Top angefragte Domains</h2>
+              </div>
+              <div class="rank-list" id="top-domains-list">
+                <div class="empty-state">Noch keine DNS-Anfragen.</div>
+              </div>
+            </article>
+            <article class="card">
+              <div class="card-header">
+                <h2>Top Clients</h2>
+              </div>
+              <div class="rank-list" id="top-clients-list">
+                <div class="empty-state">Noch keine Clients erfasst.</div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW: Blocklists -->
+        <section class="view" id="view-blocklists">
+          <div class="section-toolbar">
+            <div class="toolbar-filters">
+              <input type="search" id="blocklist-search" placeholder="Blocklisten durchsuchen (z. B. OISD, AdGuard, Phishing, Windows...)">
+              <div class="pill-group" id="blocklist-category-filters">
+                <button class="pill active" data-category="all">Alle</button>
+                <button class="pill" data-category="Werbung & Tracker">Werbung &amp; Tracker</button>
+                <button class="pill" data-category="Malware & Phishing">Malware &amp; Phishing</button>
+                <button class="pill" data-category="Telemetrie">Telemetrie</button>
+                <button class="pill" data-category="Social Media">Social Media</button>
+                <button class="pill" data-category="Jugendschutz & Glücksspiel">Jugendschutz &amp; Glücksspiel</button>
+                <button class="pill" data-category="Custom">Custom</button>
+              </div>
+            </div>
+            <button class="btn btn-primary" id="btn-refresh-all">Alle aktiven aktualisieren</button>
+          </div>
+
+          <div class="blocklist-grid" id="blocklist-grid"></div>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Eigene Blocklist hinzufügen</h2>
+              <span class="muted">Unterstützt Hosts-, Domain-, Wildcard- und AdGuard-Filterlisten</span>
+            </div>
+            <form class="form-grid" id="add-blocklist-form">
+              <div class="field">
+                <label for="bl-name">Name</label>
+                <input type="text" id="bl-name" placeholder="z. B. HaGeZi Pro" required>
+              </div>
+              <div class="field">
+                <label for="bl-category">Kategorie</label>
+                <select id="bl-category">
+                  <option value="Werbung & Tracker">Werbung &amp; Tracker</option>
+                  <option value="Malware & Phishing">Malware &amp; Phishing</option>
+                  <option value="Telemetrie">Telemetrie</option>
+                  <option value="Social Media">Social Media</option>
+                  <option value="Jugendschutz & Glücksspiel">Jugendschutz &amp; Glücksspiel</option>
+                  <option value="Custom" selected>Custom</option>
+                </select>
+              </div>
+              <div class="field field-wide">
+                <label for="bl-url">URL</label>
+                <input type="url" id="bl-url" placeholder="https://example.com/hosts.txt" required>
+              </div>
+              <div class="field field-wide">
+                <label for="bl-desc">Beschreibung (optional)</label>
+                <input type="text" id="bl-desc" placeholder="Kurze Beschreibung der Liste">
+              </div>
+              <div class="field-actions field-wide">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="bl-enabled" checked>
+                  <span>Sofort aktivieren und herunterladen</span>
+                </label>
+                <button type="submit" class="btn btn-primary">Liste hinzufügen</button>
+              </div>
+            </form>
+          </article>
+        </section>
+
+        <!-- VIEW: Devices & Groups -->
+        <section class="view" id="view-devices">
+          <div class="section-toolbar">
+            <div class="pill-group" id="devices-subtabs">
+              <button class="pill active" data-subtab="groups">Gruppen &amp; Dienste</button>
+              <button class="pill" data-subtab="devices">Geräte (MAC)</button>
+            </div>
+            <button class="btn btn-ghost" id="btn-scan-arp">Netzwerk scannen (ARP)</button>
+          </div>
+
+          <!-- Subtab: Groups & Services -->
+          <div class="subtab-panel active" id="subtab-groups">
+            <div class="groups-grid" id="groups-grid"></div>
+
+            <article class="card">
+              <div class="card-header">
+                <h2>Neue Gruppe erstellen</h2>
+                <span class="muted">Ordne Geräte per MAC zu und deaktiviere gezielt einzelne Dienste</span>
+              </div>
+              <form class="form-grid" id="create-group-form">
+                <div class="field">
+                  <label for="grp-name">Gruppenname</label>
+                  <input type="text" id="grp-name" placeholder="z. B. Kinderzimmer, Smart-TVs, Gäste" required>
+                </div>
+                <div class="field">
+                  <label for="grp-desc">Beschreibung (optional)</label>
+                  <input type="text" id="grp-desc" placeholder="Kurze Beschreibung">
+                </div>
+                <div class="field field-wide">
+                  <label>Dienste für diese Gruppe deaktivieren (per Klick auswählen)</label>
+                  <div class="service-chip-grid" id="create-group-services"></div>
+                </div>
+                <div class="field field-wide">
+                  <label for="grp-custom">Zusätzliche gesperrte Domains (optional, eine pro Zeile oder mit Komma)</label>
+                  <textarea id="grp-custom" rows="2" placeholder="z. B. spieleseite.de, forum.example.com"></textarea>
+                </div>
+                <div class="field-actions field-wide">
+                  <div class="tls-checkbox-row">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="grp-safesearch">
+                      <span>SafeSearch erzwingen (Google, Bing, DuckDuckGo)</span>
+                    </label>
+                    <label class="checkbox-label">
+                      <span>YouTube Restricted:</span>
+                      <select id="grp-yt-restrict" style="padding:4px 8px;font-size:12px">
+                        <option value="">Aus</option>
+                        <option value="moderate">Moderat</option>
+                        <option value="strict">Streng</option>
+                      </select>
+                    </label>
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="grp-bypass">
+                      <span>Globale Blocklisten umgehen</span>
+                    </label>
+                  </div>
+                  <button type="submit" class="btn btn-primary">Gruppe erstellen</button>
+                </div>
+              </form>
+            </article>
+          </div>
+
+          <!-- Subtab: MAC Devices -->
+          <div class="subtab-panel" id="subtab-devices">
+            <div class="two-col">
+              <article class="card">
+                <div class="card-header">
+                  <h2 id="device-form-title">Gerät per MAC-Adresse speichern</h2>
+                  <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-device-cancel">Abbrechen</button>
+                </div>
+                <form class="stack-form" id="device-form">
+                  <div class="field">
+                    <label for="dev-name">Gerätename</label>
+                    <input type="text" id="dev-name" placeholder="z. B. Max' iPad, Wohnzimmer-TV" required>
+                  </div>
+                  <div class="field">
+                    <label for="dev-mac">MAC-Adresse</label>
+                    <input type="text" id="dev-mac" placeholder="AA:BB:CC:DD:EE:FF" required>
+                  </div>
+                  <div class="field">
+                    <label>Zugeordnete Gruppen</label>
+                    <div class="group-checkbox-list" id="device-group-checkboxes"></div>
+                  </div>
+                  <div class="field">
+                    <label for="dev-notes">Notiz (optional)</label>
+                    <input type="text" id="dev-notes" placeholder="z. B. Kinderzimmer Tablet">
+                  </div>
+                  <input type="hidden" id="dev-last-ip" value="">
+                  <div class="field-actions">
+                    <button type="submit" class="btn btn-primary">Gerät speichern</button>
+                  </div>
+                </form>
+              </article>
+
+              <article class="card table-card">
+                <div class="card-header">
+                  <h2>Im Netzwerk erkannte Geräte (ARP / DNS)</h2>
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                    <select id="discovered-sort" aria-label="Sortierung erkannte Geräte" style="width:auto;padding:4px 8px;font-size:12.5px">
+                      <option value="ip-asc">Sortieren: IP-Adresse ↑</option>
+                      <option value="ip-desc">Sortieren: IP-Adresse ↓</option>
+                      <option value="name-asc">Sortieren: Name A–Z</option>
+                      <option value="active-desc">Sortieren: Zuletzt aktiv</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th data-sort-table="discovered" data-sort-col="ip" style="cursor:pointer;user-select:none" title="Nach IP-Adresse sortieren (numerisch)">IP / Hostname <span class="sort-ind" data-sort-ind="discovered-ip">↑</span></th>
+                        <th>MAC-Adresse</th>
+                        <th data-sort-table="discovered" data-sort-col="active" style="cursor:pointer;user-select:none" title="Nach letzter DNS-Aktivität sortieren">Status <span class="sort-ind" data-sort-ind="discovered-active"></span></th>
+                        <th class="col-right">Aktion</th>
+                      </tr>
+                    </thead>
+                    <tbody id="discovered-devices-tbody">
+                      <tr><td colspan="4" class="empty-state">Noch keine LAN-Geräte erkannt.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+            </div>
+
+            <article class="card table-card">
+              <div class="card-header">
+                <h2>Registrierte Geräte</h2>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <select id="registered-sort" aria-label="Sortierung registrierte Geräte" style="width:auto;padding:4px 8px;font-size:12.5px">
+                    <option value="ip-asc">Sortieren: IP-Adresse ↑</option>
+                    <option value="ip-desc">Sortieren: IP-Adresse ↓</option>
+                    <option value="name-asc">Sortieren: Name A–Z</option>
+                    <option value="active-desc">Sortieren: Zuletzt aktiv</option>
+                  </select>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-sort-table="registered" data-sort-col="name" style="cursor:pointer;user-select:none" title="Nach Name sortieren">Name <span class="sort-ind" data-sort-ind="registered-name"></span></th>
+                      <th>MAC-Adresse</th>
+                      <th data-sort-table="registered" data-sort-col="ip" style="cursor:pointer;user-select:none" title="Nach IP-Adresse sortieren (numerisch)">Letzte IP <span class="sort-ind" data-sort-ind="registered-ip">↑</span></th>
+                      <th>Gruppen</th>
+                      <th>Notiz</th>
+                      <th class="col-right">Aktionen</th>
+                    </tr>
+                  </thead>
+                  <tbody id="registered-devices-tbody">
+                    <tr><td colspan="6" class="empty-state">Noch keine Geräte gespeichert.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW: Query Log -->
+        <section class="view" id="view-querylog">
+          <div class="section-toolbar">
+            <div class="toolbar-filters">
+              <input type="search" id="query-search" placeholder="Domain, Client, Antwort oder Liste filtern...">
+              <select id="query-range" title="Zeitraum">
+                <option value="" selected>Aktuell (Schnell)</option>
+                <option value="1h">Letzte 1 Std.</option>
+                <option value="6h">Letzte 6 Std.</option>
+                <option value="24h">Letzte 24 Std.</option>
+                <option value="7d">Letzte 7 Tage</option>
+                <option value="30d">Letzte 30 Tage</option>
+              </select>
+              <select id="query-group" title="Nach Gruppe filtern">
+                <option value="">Alle Gruppen</option>
+              </select>
+              <div class="pill-group" id="query-status-filters">
+                <button class="pill active" data-status="all">Alle</button>
+                <button class="pill" data-status="blocked">Blockiert</button>
+                <button class="pill" data-status="allowed">Erlaubt</button>
+                <button class="pill" data-status="cached">Cache</button>
+                <button class="pill" data-status="local">Lokal</button>
+                <button class="pill" data-status="error">Fehler</button>
+              </div>
+            </div>
+            <div class="toolbar-actions">
+              <label class="checkbox-label" title="Echtzeit-Stream (SSE) ohne Polling">
+                <input type="checkbox" id="query-live-stream" checked>
+                <span>Live-Stream</span>
+              </label>
+              <button class="btn btn-ghost" id="btn-refresh-queries">Aktualisieren</button>
+              <button class="btn btn-danger-ghost" id="btn-clear-queries">Log leeren</button>
+            </div>
+          </div>
+
+          <article class="card table-card">
+            <div class="card-header">
+              <h2>DNS-Anfragen</h2>
+              <span class="muted" id="query-stream-meta">Verbinde...</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table query-table">
+                <thead>
+                  <tr>
+                    <th class="col-time">Zeit</th>
+                    <th class="col-client">Client</th>
+                    <th class="col-domain">Domain</th>
+                    <th class="col-type">Typ</th>
+                    <th class="col-status">Status</th>
+                    <th class="col-answer">Antwort</th>
+                    <th class="col-reason">Quelle / Grund</th>
+                    <th class="col-dur">Dauer</th>
+                    <th class="col-right col-act">Aktion</th>
+                  </tr>
+                </thead>
+                <tbody id="querylog-tbody">
+                  <tr><td colspan="9" class="empty-state">Noch keine Anfragen protokolliert.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW: Whitelist & Blacklist -->
+        <section class="view" id="view-domains">
+          <article class="card">
+            <div class="card-header">
+              <h2>Temporäre Freigaben (zeitbegrenzt)</h2>
+              <span class="badge badge-allowed" id="temp-allows-count-badge">0 aktiv</span>
+            </div>
+            <p class="muted card-desc">
+              Gib eine einzelne Domain (oder <code>*</code> für eine bestimmte Gruppe bzw. ein Gerät) kurzzeitig frei — nach Ablauf greift das Blocking automatisch wieder.
+            </p>
+            <form class="form-grid" id="add-temp-allow-form">
+              <div class="field">
+                <label for="ta-domain">Domain (oder <code>*</code> für Komplett-Freigabe)</label>
+                <input type="text" id="ta-domain" placeholder="z. B. shop.example.de oder *" required>
+              </div>
+              <div class="field">
+                <label for="ta-duration">Dauer</label>
+                <select id="ta-duration">
+                  <option value="15" selected>15 Minuten</option>
+                  <option value="30">30 Minuten</option>
+                  <option value="60">1 Stunde</option>
+                  <option value="240">4 Stunden</option>
+                  <option value="1440">24 Stunden</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ta-group">Gruppe (optional)</label>
+                <select id="ta-group">
+                  <option value="">Alle Gruppen (global)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ta-device">Gerät / MAC (optional)</label>
+                <select id="ta-device">
+                  <option value="">Alle Geräte</option>
+                </select>
+              </div>
+              <div class="field-actions field-wide">
+                <input type="text" id="ta-note" placeholder="Optionale Notiz (z. B. Cashback / App-Test)" style="max-width:340px">
+                <button type="submit" class="btn btn-primary">Temporär freigeben</button>
+              </div>
+            </form>
+            <div class="table-wrap" style="margin-top:12px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Domain</th>
+                    <th>Geltungsbereich</th>
+                    <th>Gültig bis</th>
+                    <th>Notiz</th>
+                    <th class="col-right">Aktion</th>
+                  </tr>
+                </thead>
+                <tbody id="temp-allows-tbody">
+                  <tr><td colspan="5" class="empty-state">Keine aktiven temporären Freigaben.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
+          <div class="two-col">
+            <article class="card">
+              <div class="card-header">
+                <h2>Whitelist (Ausnahmen)</h2>
+                <span class="badge badge-allowed" id="whitelist-count-badge">0</span>
+              </div>
+              <p class="muted card-desc">
+                Domains auf der Whitelist werden niemals blockiert — inklusive aller Subdomains (z. B. gibt <code>example.com</code> auch <code>api.example.com</code> frei).
+              </p>
+              <form class="inline-form" id="add-whitelist-form">
+                <input type="text" id="whitelist-input" placeholder="z. B. s.youtube.com" required>
+                <button type="submit" class="btn btn-primary">Freigeben</button>
+              </form>
+              <ul class="domain-list" id="whitelist-items"></ul>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <h2>Eigene Sperrliste</h2>
+                <span class="badge badge-blocked" id="blacklist-count-badge">0</span>
+              </div>
+              <p class="muted card-desc">
+                Manuell gesperrte Domains werden sofort blockiert (inkl. Subdomains), unabhängig von abonnierten Blocklisten.
+              </p>
+              <form class="inline-form" id="add-blacklist-form">
+                <input type="text" id="blacklist-input" placeholder="z. B. tracking.example.com" required>
+                <button type="submit" class="btn btn-danger">Blockieren</button>
+              </form>
+              <ul class="domain-list" id="blacklist-items"></ul>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Regex-Sperrregeln (Muster)</h2>
+              <span class="badge badge-blocked" id="regex-count-badge">0</span>
+            </div>
+            <p class="muted card-desc">
+              Blockiert Domains anhand regulärer Ausdrücke (Groß-/Kleinschreibung ignoriert). Die Whitelist hat immer Vorrang.
+            </p>
+            <form class="inline-form" id="add-regex-form">
+              <input type="text" id="regex-input" placeholder="z. B. ^ads[0-9]+\. oder \.zip$" required>
+              <button type="submit" class="btn btn-danger">Regex hinzufügen</button>
+            </form>
+            <div class="preset-row" style="margin-top:10px">
+              <span class="muted">Beispiele:</span>
+              <button type="button" class="chip-btn" data-regex-preset="^ads[0-9]+\.">^ads[0-9]+\.</button>
+              <button type="button" class="chip-btn" data-regex-preset="(^|\.)telemetry\.">(^|\.)telemetry\.</button>
+              <button type="button" class="chip-btn" data-regex-preset="\.zip$">\.zip$</button>
+              <button type="button" class="chip-btn" data-regex-preset="\.mov$">\.mov$</button>
+            </div>
+            <ul class="domain-list" id="regex-items"></ul>
+          </article>
+        </section>
+
+        <!-- VIEW: Local DNS Records -->
+        <section class="view" id="view-localrecords">
+          <article class="card">
+            <div class="card-header">
+              <h2 id="lr-form-title">Lokalen DNS-Eintrag anlegen</h2>
+              <span class="muted">Unterstützt exakte Namen (<code>nas.home.arpa</code>), Wildcards (<code>*.lab.local</code>) &amp; Split-Horizon (LAN vs. Unterwegs)</span>
+            </div>
+            <form class="form-grid" id="add-local-record-form">
+              <div class="field">
+                <label for="lr-domain">Domain / Wildcard</label>
+                <input type="text" id="lr-domain" placeholder="z. B. nas.home.arpa oder *.lab.local" required>
+              </div>
+              <div class="field">
+                <label for="lr-type">Typ</label>
+                <select id="lr-type">
+                  <option value="A" selected>A (IPv4)</option>
+                  <option value="AAAA">AAAA (IPv6)</option>
+                  <option value="CNAME">CNAME (Alias)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="lr-value">Ziel (IP oder Domain)</label>
+                <input type="text" id="lr-value" placeholder="z. B. 192.168.1.50" required>
+              </div>
+              <div class="field">
+                <label for="lr-scope">Split-Horizon Bereich</label>
+                <select id="lr-scope">
+                  <option value="all" selected>Überall (LAN + Unterwegs)</option>
+                  <option value="lan">Nur Heimnetz (LAN)</option>
+                  <option value="remote">Nur Unterwegs (DoT/DoH)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="lr-ttl">TTL (Sekunden)</label>
+                <input type="number" id="lr-ttl" value="300" min="10" max="86400">
+              </div>
+              <div class="field-actions field-wide">
+                <button type="button" class="btn btn-ghost hidden" id="btn-lr-cancel">Abbrechen</button>
+                <button type="submit" class="btn btn-primary" id="btn-lr-save">Eintrag speichern</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="card table-card">
+            <div class="card-header">
+              <h2>Aktive lokale DNS-Einträge</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Domain</th>
+                    <th>Typ</th>
+                    <th>Ziel</th>
+                    <th>Bereich</th>
+                    <th>TTL</th>
+                    <th class="col-right">Aktion</th>
+                  </tr>
+                </thead>
+                <tbody id="local-records-tbody">
+                  <tr><td colspan="6" class="empty-state">Noch keine lokalen DNS-Einträge vorhanden.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Conditional Forwarding (Domain-Weiterleitung)</h2>
+              <span class="muted">Leitet Anfragen für bestimmte interne Domains gezielt an deinen Heimrouter oder VPN-DNS weiter</span>
+            </div>
+            <form class="form-grid" id="add-cf-form">
+              <div class="field">
+                <label for="cf-domain">Domain-Suffix</label>
+                <input type="text" id="cf-domain" placeholder="z. B. fritz.box oder corp.local" required>
+              </div>
+              <div class="field">
+                <label for="cf-server">Ziel-DNS-Server</label>
+                <input type="text" id="cf-server" placeholder="z. B. 192.168.178.1:53" required>
+              </div>
+              <div class="field-actions field-wide">
+                <div class="preset-row">
+                  <span class="muted">Vorlagen:</span>
+                  <button type="button" class="chip-btn" data-cf-domain="fritz.box" data-cf-server="192.168.178.1:53">Fritz!Box (fritz.box)</button>
+                  <button type="button" class="chip-btn" data-cf-domain="lan" data-cf-server="192.168.1.1:53">Router (.lan)</button>
+                </div>
+                <button type="submit" class="btn btn-primary">Regel speichern</button>
+              </div>
+            </form>
+            <div class="table-wrap" style="margin-top:16px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Domain-Suffix</th>
+                    <th>Ziel-DNS-Server</th>
+                    <th class="col-right">Aktion</th>
+                  </tr>
+                </thead>
+                <tbody id="cf-tbody">
+                  <tr><td colspan="3" class="empty-state">Noch keine Conditional-Forwarding-Regeln definiert.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW: Remote DNS (DoT/DoH for Android/iOS) & DynDNS -->
+        <section class="view" id="view-remote">
+          <div class="section-toolbar">
+            <div class="pill-group" id="remote-subtabs">
+              <button class="pill active" data-remote-subtab="clients">AdBlocker für unterwegs (Android DoT &amp; DoH)</button>
+              <button class="pill" data-remote-subtab="dyndns">DynDNS-Updater</button>
+              <button class="pill" data-remote-subtab="guard">Schutz &amp; GeoIP (Auto-Ban)</button>
+              <button class="pill" data-remote-subtab="ipblock">IP-Blocklisten (IPv64)</button>
+            </div>
+          </div>
+
+          <!-- Subtab: Remote DNS (DoT & DoH) -->
+          <div class="subtab-panel active" id="remote-subtab-clients">
+            <article class="card">
+              <div class="card-header">
+                <h2>Verschlüsselter DNS-Server für unterwegs (DoT &amp; DoH)</h2>
+                <span class="badge badge-type" id="remote-status-badge">Deaktiviert</span>
+              </div>
+              <p class="muted card-desc">
+                Nutze deinen LocalDNS-Werbeblocker sicher im Mobilfunknetz — komplett ohne VPN-App! Jedes Gerät bekommt ein geheimes 20-Zeichen-Token: für <strong>Android „Privates DNS“ (DoT Port 853)</strong> als geheime Subdomain und für <strong>iPhone/Browser (DoH Port 443)</strong> als geheimer URL-Pfad. Fremde Anfragen werden sofort abgewiesen (inkl. IPv64- &amp; GeoIP-Schutz).
+              </p>
+              <div class="tls-status-box hidden" id="remote-warn-box"></div>
+              <form class="form-grid" id="remote-settings-form">
+                <div class="field field-wide">
+                  <div class="tls-checkbox-row">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="remote-dot-enabled">
+                      <span><strong>DoT-Server aktivieren (Android „Privates DNS“, TCP Port 853)</strong></span>
+                    </label>
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="remote-doh-enabled">
+                      <span><strong>DoH-Server aktivieren (iPhone / Browser, über HTTPS Port 443)</strong></span>
+                    </label>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="remote-base-domain">Basis-Domain (für <code>&lt;token&gt;.deinedomain.de</code>)</label>
+                  <input type="text" id="remote-base-domain" placeholder="z. B. meinedomain.de (leer = aus HTTPS/DynDNS)">
+                </div>
+                <div class="field">
+                  <label for="remote-dot-addr">DoT Listen-Port (Standard :853)</label>
+                  <input type="text" id="remote-dot-addr" value=":853" placeholder=":853">
+                </div>
+                <div class="field-actions field-wide">
+                  <span class="muted">Für Android DoT bitte ein <strong>Wildcard-Zertifikat (<code>*.deinedomain.de</code>)</strong> unter Einstellungen aktivieren &amp; <strong>TCP Port 853</strong> im Router freigeben.</span>
+                  <button type="submit" class="btn btn-primary">Server-Einstellungen speichern</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <h2 id="remote-client-form-title">Neues Unterwegs-Gerät anlegen</h2>
+                <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-remote-client-cancel">Abbrechen</button>
+              </div>
+              <form class="form-grid" id="remote-client-form">
+                <input type="hidden" id="rc-id">
+                <div class="field">
+                  <label for="rc-name">Gerätename</label>
+                  <input type="text" id="rc-name" placeholder="z. B. Christians Android, iPad, Kinder-Handy" required>
+                </div>
+                <div class="field">
+                  <label for="rc-notes">Notiz (optional)</label>
+                  <input type="text" id="rc-notes" placeholder="z. B. Pixel 9 / Mobilfunk">
+                </div>
+                <div class="field field-wide">
+                  <label>Geräte-Gruppen zuweisen (optional — Dienst-Sperren, Zeitpläne &amp; SafeSearch gelten auch unterwegs!)</label>
+                  <div class="group-checkbox-list" id="rc-groups-list"></div>
+                </div>
+                <div class="field-actions field-wide">
+                  <span class="muted">Ein kryptografisch zufälliges 20-Zeichen-Token + QR-Codes werden automatisch erzeugt.</span>
+                  <button type="submit" class="btn btn-primary">Gerät speichern</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card table-card">
+              <div class="card-header">
+                <h2>Registrierte Unterwegs-Geräte</h2>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-remote-refresh">Aktualisieren</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Aktiv</th>
+                      <th>Gerät &amp; Gruppen</th>
+                      <th>Android DoT-Hostname</th>
+                      <th>Aktivität</th>
+                      <th class="col-right">QR &amp; Aktionen</th>
+                    </tr>
+                  </thead>
+                  <tbody id="remote-clients-tbody">
+                    <tr><td colspan="5" class="empty-state">Noch keine Unterwegs-Geräte angelegt. Oben einfach dein Android-Handy anlegen &amp; QR-Code scannen!</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <!-- Subtab: Built-in DynDNS Updater -->
+          <div class="subtab-panel" id="remote-subtab-dyndns">
+            <article class="card">
+              <div class="card-header">
+                <h2>Integrierter DynDNS-Updater</h2>
+                <span class="badge badge-type" id="dyndns-status-badge">Deaktiviert</span>
+              </div>
+              <p class="muted card-desc">
+                Überwacht automatisch deine aktuelle öffentliche IPv4/IPv6-Adresse und aktualisiert deine Domain bei <strong>IPv64.net</strong>, <strong>Hetzner Cloud DNS</strong>, <strong>Cloudflare</strong>, <strong>DuckDNS</strong> oder einer beliebigen Update-URL.
+              </p>
+              <div class="info-list" style="margin-bottom:16px">
+                <div class="info-item">
+                  <span>Aktuelle öffentliche IPv4</span>
+                  <code id="dyndns-last-ipv4">—</code>
+                </div>
+                <div class="info-item">
+                  <span>Aktuelle öffentliche IPv6</span>
+                  <code id="dyndns-last-ipv6">—</code>
+                </div>
+                <div class="info-item">
+                  <span>Letztes erfolgreiches Update</span>
+                  <span class="muted" id="dyndns-last-updated">Noch kein Update</span>
+                </div>
+              </div>
+              <div class="tls-status-box err hidden" id="dyndns-error-box"></div>
+              <form class="form-grid" id="dyndns-form">
+                <div class="field field-wide">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="dyndns-enabled">
+                    <span><strong>Automatischen DynDNS-Updater aktivieren</strong></span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="dyndns-provider">DynDNS-Anbieter</label>
+                  <select id="dyndns-provider">
+                    <option value="ipv64">IPv64.net (Update-Key)</option>
+                    <option value="hetzner-cloud">Hetzner Cloud Console DNS (Bearer-Token)</option>
+                    <option value="cloudflare">Cloudflare DNS (API-Token)</option>
+                    <option value="duckdns">DuckDNS (*.duckdns.org)</option>
+                    <option value="custom">Eigene DynDNS-URL (Strato, IONOS, No-IP, etc.)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="dyndns-domain">Domain (FQDN)</label>
+                  <input type="text" id="dyndns-domain" placeholder="z. B. meinheim.ipv64.net oder meinedomain.de">
+                </div>
+                <div class="field">
+                  <label for="dyndns-token">API-Token / DynDNS-Key <span class="muted" id="dyndns-token-hint"></span></label>
+                  <input type="password" id="dyndns-token" placeholder="Token / Key eingeben (leer lassen zum Behalten)">
+                </div>
+                <div class="field">
+                  <label for="dyndns-interval">Prüf-Intervall (Minuten)</label>
+                  <input type="number" id="dyndns-interval" min="1" max="1440" value="5">
+                </div>
+                <div class="field field-wide hidden" id="dyndns-custom-url-field">
+                  <label for="dyndns-custom-url">Custom Update-URL (Platzhalter: <code>{ip}</code>, <code>{ip6}</code>, <code>{domain}</code>)</label>
+                  <input type="url" id="dyndns-custom-url" placeholder="https://dyndns.example.de/nic/update?hostname={domain}&amp;myip={ip}">
+                </div>
+                <div class="field field-wide">
+                  <div class="tls-checkbox-row">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="dyndns-v4" checked>
+                      <span>Öffentliche IPv4 (A-Record) aktualisieren</span>
+                    </label>
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="dyndns-v6">
+                      <span>Öffentliche IPv6 (AAAA-Record) aktualisieren</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="field-actions field-wide">
+                  <button type="button" class="btn btn-ghost" id="btn-dyndns-run">IP jetzt prüfen &amp; aktualisieren</button>
+                  <button type="submit" class="btn btn-primary">DynDNS speichern</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card table-card">
+              <div class="card-header">
+                <h2>DynDNS Update-Verlauf</h2>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Zeit</th>
+                      <th>Anbieter</th>
+                      <th>Domain</th>
+                      <th>Gemeldete IP</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dyndns-history-tbody">
+                    <tr><td colspan="5" class="empty-state">Noch keine DynDNS-Updates seit Start.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <!-- Subtab: Attack Guard (Rate-Limit, Auto-Ban / Fail2Ban & GeoIP) -->
+          <div class="subtab-panel" id="remote-subtab-guard">
+            <div class="two-col">
+              <article class="card">
+                <div class="card-header">
+                  <h2>Rate-Limiting &amp; Auto-Ban (Mini-Fail2Ban)</h2>
+                  <span class="badge badge-type" id="guard-f2b-badge">Deaktiviert</span>
+                </div>
+                <p class="muted card-desc">
+                  Bremst Anfragen-Fluten (HTTP 429) und sperrt Angreifer-IPs automatisch temporär, sobald sie zu viele 401/403/404/429-Fehler erzeugen. Lokales LAN und IP-Whitelist bleiben immer geschützt.
+                </p>
+                <form class="form-grid" id="guard-f2b-form">
+                  <div class="field field-wide">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="guard-rl-enabled">
+                      <span><strong>Rate-Limiting aktivieren</strong></span>
+                    </label>
+                  </div>
+                  <div class="field field-wide">
+                    <label for="guard-rl-rpm">Max. Anfragen pro Minute je IP</label>
+                    <input type="number" id="guard-rl-rpm" min="10" max="60000" value="120">
+                  </div>
+                  <div class="field field-wide">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="guard-ban-enabled">
+                      <span><strong>Auto-Ban (Mini-Fail2Ban) aktivieren</strong></span>
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label for="guard-ban-threshold">Fehler-Schwelle (401/403/404)</label>
+                    <input type="number" id="guard-ban-threshold" min="2" max="500" value="10">
+                  </div>
+                  <div class="field">
+                    <label for="guard-ban-window">Zeitfenster (Sekunden)</label>
+                    <input type="number" id="guard-ban-window" min="10" max="3600" value="120">
+                  </div>
+                  <div class="field">
+                    <label for="guard-ban-duration">Sperrdauer (Minuten)</label>
+                    <input type="number" id="guard-ban-duration" min="1" max="10080" value="30">
+                  </div>
+                  <div class="field" style="justify-content:flex-end">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="guard-ban-notify" checked>
+                      <span>Push-Alarm bei Auto-Ban senden</span>
+                    </label>
+                  </div>
+                  <div class="field-actions field-wide">
+                    <span class="muted">429 gebremst: <strong id="guard-rl-total">0</strong> · Auto-Bans: <strong id="guard-ban-total">0</strong></span>
+                    <button type="submit" class="btn btn-primary">Schutz speichern</button>
+                  </div>
+                </form>
+              </article>
+
+              <article class="card">
+                <div class="card-header">
+                  <h2>GeoIP-Ländersperre (IPv4 &amp; IPv6)</h2>
+                  <span class="badge badge-type" id="guard-geoip-badge">Deaktiviert</span>
+                </div>
+                <p class="muted card-desc">
+                  Filtert externe Reverse-Proxy-Zugriffe nach Herkunftsland (z. B. <strong>nur DE / AT / CH erlauben</strong>). Nutzt kostenlose aggregierte IPv4- &amp; IPv6-Zonen (ohne API-Key), LAN &amp; Whitelist bleiben immer frei.
+                </p>
+                <form class="stack-form" id="guard-geoip-form">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="guard-geoip-enabled">
+                    <span><strong>GeoIP-Länderfilter aktivieren</strong></span>
+                  </label>
+                  <div class="field">
+                    <label for="guard-geoip-mode">Filter-Modus</label>
+                    <select id="guard-geoip-mode">
+                      <option value="allow">Nur ausgewählte Länder erlauben (Allowlist — empfohlen)</option>
+                      <option value="block">Ausgewählte Länder blockieren (Blocklist)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Schnellauswahl Länder (ISO-2)</label>
+                    <div class="service-chip-grid" id="geoip-country-chips">
+                      <button type="button" class="chip-btn" data-geo-cc="DE">DE Deutschland</button>
+                      <button type="button" class="chip-btn" data-geo-cc="AT">AT Österreich</button>
+                      <button type="button" class="chip-btn" data-geo-cc="CH">CH Schweiz</button>
+                      <button type="button" class="chip-btn" data-geo-cc="NL">NL Niederlande</button>
+                      <button type="button" class="chip-btn" data-geo-cc="FR">FR Frankreich</button>
+                      <button type="button" class="chip-btn" data-geo-cc="IT">IT Italien</button>
+                      <button type="button" class="chip-btn" data-geo-cc="PL">PL Polen</button>
+                      <button type="button" class="chip-btn" data-geo-cc="GB">GB UK</button>
+                      <button type="button" class="chip-btn" data-geo-cc="US">US USA</button>
+                      <button type="button" class="chip-btn" data-geo-cc="RU">RU Russland</button>
+                      <button type="button" class="chip-btn" data-geo-cc="CN">CN China</button>
+                      <button type="button" class="chip-btn" data-geo-cc="IR">IR Iran</button>
+                      <button type="button" class="chip-btn" data-geo-cc="KP">KP Nordkorea</button>
+                      <button type="button" class="chip-btn" data-geo-cc="BR">BR Brasilien</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="guard-geoip-countries">Ausgewählte Ländercodes (kommagetrennt, z. B. DE, AT, CH)</label>
+                    <input type="text" id="guard-geoip-countries" value="DE, AT, CH" placeholder="DE, AT, CH">
+                  </div>
+                  <div class="info-item" style="margin:0;padding:8px 12px">
+                    <span>Geladene Netze: <strong id="guard-geoip-prefixes">0</strong> (<span id="guard-geoip-loaded">—</span>)</span>
+                    <span>Geblockt: <strong id="guard-geoip-blocked">0</strong></span>
+                  </div>
+                  <div class="field-actions">
+                    <button type="button" class="btn btn-ghost" id="btn-geoip-refresh">Länder-Zonen jetzt laden</button>
+                    <button type="submit" class="btn btn-primary">GeoIP speichern</button>
+                  </div>
+                </form>
+                <form class="inline-form" id="guard-geoip-test-form" style="margin-top:14px">
+                  <input type="text" id="guard-geoip-test-ip" placeholder="IP gegen GeoIP testen (z. B. 8.8.8.8)" required>
+                  <button type="submit" class="btn btn-ghost">Testen</button>
+                </form>
+                <div id="guard-geoip-test-result" class="test-result hidden"></div>
+              </article>
+            </div>
+
+            <article class="card table-card">
+              <div class="card-header">
+                <h2>Aktive Auto-Bans (Mini-Fail2Ban)</h2>
+                <div style="display:flex;gap:8px">
+                  <button type="button" class="btn btn-sm btn-ghost" id="btn-guard-refresh">Aktualisieren</button>
+                  <button type="button" class="btn btn-sm btn-danger-ghost" id="btn-guard-clear-bans">Alle entsperren</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Gesperrte IP</th>
+                      <th>Grund</th>
+                      <th>Ziel-Host</th>
+                      <th>Verbleibend</th>
+                      <th class="col-right">Aktion</th>
+                    </tr>
+                  </thead>
+                  <tbody id="guard-bans-tbody">
+                    <tr><td colspan="5" class="empty-state">Derzeit sind keine IPs automatisch gesperrt.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <!-- Subtab: IP Blocklists / Firewall -->
+          <div class="subtab-panel" id="remote-subtab-ipblock">
+            <article class="card">
+              <div class="card-header">
+                <h2>IP-Firewall für DoH / DoT &amp; HTTPS (IPv4 &amp; IPv6 / CIDR)</h2>
+                <span class="badge badge-type" id="ipbl-status-badge">Deaktiviert</span>
+              </div>
+              <p class="muted card-desc">
+                Blockiert eingehende HTTP/HTTPS-Verbindungen von bekannten Angreifern, Scannern und Botnets (z. B. über <strong>IPv64.net</strong>-Blocklisten), noch bevor sie deine internen Dienste erreichen.
+              </p>
+              <form class="form-grid" id="ipbl-settings-form">
+                <div class="field field-wide">
+                  <div class="tls-checkbox-row">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="ipbl-enabled">
+                      <span><strong>IP-Blocker für DoH (:443) &amp; DoT (:853) aktivieren</strong></span>
+                    </label>
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="ipbl-allow-private" checked>
+                      <span>Lokales LAN (192.168.x.x / 10.x.x.x / Loopback) immer erlauben</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="ipbl-action">Aktion bei geblockter IP</label>
+                  <select id="ipbl-action">
+                    <option value="403">403 Forbidden antworten</option>
+                    <option value="drop">Verbindung sofort trennen (Drop, ohne Antwort)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Status</label>
+                  <div class="info-item" style="margin:0;padding:8px 12px">
+                    <span>Geladene IPs/CIDRs: <strong id="ipbl-entry-count">0</strong></span>
+                    <span>Geblockt: <strong id="ipbl-blocked-total">0</strong></span>
+                  </div>
+                </div>
+                <div class="field-actions field-wide">
+                  <button type="button" class="btn btn-ghost" id="btn-ipbl-refresh-all">Alle aktiven Listen aktualisieren</button>
+                  <button type="submit" class="btn btn-primary">Firewall-Einstellungen speichern</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <h2>IP-Adresse prüfen</h2>
+                <span class="muted">Prüft sofort, ob eine IPv4- oder IPv6-Adresse von deinen aktiven IP-Blocklisten geblockt wird</span>
+              </div>
+              <form class="inline-form" id="ipbl-test-form">
+                <input type="text" id="ipbl-test-input" placeholder="z. B. 185.220.101.1 oder 2001:db8::1" required>
+                <button type="submit" class="btn btn-primary">Prüfen</button>
+              </form>
+              <div id="ipbl-test-result" class="test-result hidden"></div>
+            </article>
+
+            <div class="blocklist-grid" id="ipbl-grid"></div>
+
+            <article class="card">
+              <div class="card-header">
+                <h2>Eigene IP-Blocklist hinzufügen</h2>
+                <span class="muted">Unterstützt Plain-Text-Listen mit IPv4, IPv6 und CIDR-Netzen (z. B. IPv64.net, FireHOL, Spamhaus)</span>
+              </div>
+              <form class="form-grid" id="add-ipbl-form">
+                <div class="field">
+                  <label for="ipbl-add-name">Name</label>
+                  <input type="text" id="ipbl-add-name" placeholder="z. B. IPv64 Custom / FireHOL L2" required>
+                </div>
+                <div class="field">
+                  <label for="ipbl-add-cat">Kategorie</label>
+                  <input type="text" id="ipbl-add-cat" value="IPv64.net" placeholder="z. B. IPv64.net, Custom">
+                </div>
+                <div class="field field-wide">
+                  <label for="ipbl-add-url">URL</label>
+                  <input type="url" id="ipbl-add-url" placeholder="https://ipv64.net/blocklists/ipv64_blocklist_all.txt" required>
+                </div>
+                <div class="field field-wide">
+                  <label for="ipbl-add-desc">Beschreibung (optional)</label>
+                  <input type="text" id="ipbl-add-desc" placeholder="Kurze Beschreibung">
+                </div>
+                <div class="field-actions field-wide">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="ipbl-add-enabled" checked>
+                    <span>Sofort aktivieren und herunterladen</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary">IP-Liste hinzufügen</button>
+                </div>
+              </form>
+            </article>
+
+            <div class="two-col">
+              <article class="card">
+                <div class="card-header">
+                  <h2>Eigene IP-Sperrliste</h2>
+                  <span class="badge badge-blocked" id="ipbl-manual-bl-count">0</span>
+                </div>
+                <form class="inline-form" id="add-manual-ip-bl-form">
+                  <input type="text" id="manual-ip-bl-input" placeholder="IP oder CIDR (z. B. 45.33.32.156 oder 185.220.101.0/24)" required>
+                  <button type="submit" class="btn btn-danger">Sperren</button>
+                </form>
+                <ul class="domain-list" id="manual-ip-bl-items"></ul>
+              </article>
+
+              <article class="card">
+                <div class="card-header">
+                  <h2>IP-Whitelist (Ausnahmen)</h2>
+                  <span class="badge badge-allowed" id="ipbl-manual-wl-count">0</span>
+                </div>
+                <form class="inline-form" id="add-manual-ip-wl-form">
+                  <input type="text" id="manual-ip-wl-input" placeholder="IP oder CIDR (wird niemals geblockt)" required>
+                  <button type="submit" class="btn btn-primary">Freigeben</button>
+                </form>
+                <ul class="domain-list" id="manual-ip-wl-items"></ul>
+              </article>
+            </div>
+
+            <article class="card table-card">
+              <div class="card-header">
+                <h2>Letzte geblockte Proxy-Zugriffe</h2>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-ipbl-refresh-events">Aktualisieren</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Zeit</th>
+                      <th>Client-IP</th>
+                      <th>Host</th>
+                      <th>Pfad</th>
+                      <th>Regel / Liste</th>
+                      <th class="col-right">Aktion</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ipbl-events-tbody">
+                    <tr><td colspan="6" class="empty-state">Noch keine geblockten Zugriffe seit Start.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW: Multi-Site Cluster Sync -->
+        <section class="view" id="view-cluster">
+          <article class="card">
+            <div class="card-header">
+              <h2>Multi-Site Cluster-Synchronisation (über getrennte Subnetze)</h2>
+              <span class="badge badge-type" id="cluster-status-badge">Standalone</span>
+            </div>
+            <p class="muted card-desc">
+              Synchronisiere mehrere LocalDNS-Instanzen an <strong>getrennten Standorten / Subnetzen</strong> (z. B. über WireGuard/FRITZ!Box-VPN oder HTTPS) mit <strong>HMAC-SHA256-Signatur</strong>. Standortspezifische Einstellungen (<strong>Router-IP, Server-Ports, DynDNS und lokale 1-Klick Cert-Deployer</strong>) bleiben immer lokal pro Standort erhalten.
+            </p>
+
+            <div class="tls-status-box ok hidden" id="cluster-new-secret-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div>
+                  <strong>Neuer Cluster-Key erzeugt (jetzt kopieren und am Secondary eintragen):</strong><br>
+                  <code id="cluster-new-secret-val" style="word-break:break-all"></code>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-cluster-copy-secret">Key kopieren</button>
+              </div>
+            </div>
+
+            <form class="form-grid" id="cluster-form">
+              <div class="field">
+                <label for="cluster-role">Cluster-Rolle dieses Nodes</label>
+                <select id="cluster-role">
+                  <option value="standalone">Standalone (kein Cluster-Sync)</option>
+                  <option value="primary">Primary (Master — verteilt Regeln &amp; Zertifikate)</option>
+                  <option value="secondary">Secondary (Standort-Node — empfängt vom Primary)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cluster-node-name">Node-Name</label>
+                <input type="text" id="cluster-node-name" placeholder="z. B. Zuhause-Primary oder Buero-Pi">
+              </div>
+              <div class="field">
+                <label for="cluster-site-label">Standort / Subnetz-Bezeichnung (optional)</label>
+                <input type="text" id="cluster-site-label" placeholder="z. B. Standort A · 192.168.178.0/24">
+              </div>
+              <div class="field">
+                <label for="cluster-secret">Gemeinsamer Cluster-Key (HMAC) <span class="muted" id="cluster-secret-hint"></span></label>
+                <div style="display:flex;gap:8px">
+                  <input type="password" id="cluster-secret" placeholder="Mind. 16 Zeichen (leer lassen zum Behalten)" autocomplete="new-password" style="flex:1">
+                  <button type="button" class="btn btn-ghost" id="btn-cluster-gen-secret" title="Zufälligen 256-Bit Cluster-Key erzeugen">Neu erzeugen</button>
+                </div>
+              </div>
+
+              <!-- Secondary-only connection settings -->
+              <div class="field hidden" id="cluster-primary-url-field">
+                <label for="cluster-primary-url">Primary-URL (HTTPS oder VPN-IP:Port)</label>
+                <input type="url" id="cluster-primary-url" placeholder="https://dns.meinedomain.de oder http://192.168.178.2:8080">
+              </div>
+              <div class="field hidden" id="cluster-poll-field">
+                <label for="cluster-poll-sec">Pull-Intervall (Sekunden, Standard 60)</label>
+                <input type="number" id="cluster-poll-sec" min="10" max="3600" value="60">
+              </div>
+              <div class="field field-wide hidden" id="cluster-insecure-field">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cluster-insecure">
+                  <span>Selbstsigniertes TLS-Zertifikat am Primary akzeptieren (z. B. bei VPN-Verbindung über IP)</span>
+                </label>
+              </div>
+
+              <!-- Primary-only option -->
+              <div class="field field-wide hidden" id="cluster-notify-field">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cluster-notify-offline" checked>
+                  <span>Push-Benachrichtigung senden, wenn ein Standort-Node über 5 Minuten offline ist</span>
+                </label>
+              </div>
+
+              <!-- Secondary-only Multi-Site Sync Scopes -->
+              <div class="field field-wide hidden" id="cluster-scopes-field">
+                <label><strong>Welche Bereiche soll dieser Standort vom Primary übernehmen?</strong></label>
+                <div class="group-checkbox-list" style="margin-top:6px">
+                  <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-blocklists" checked>
+                    <span>Blocklisten, Whitelist, Sperrliste &amp; Regex</span>
+                  </label>
+                  <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-groups" checked>
+                    <span>Geräte-Gruppen, Zeitpläne &amp; SafeSearch</span>
+                  </label>
+                  <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-devices" checked>
+                    <span>LAN-Geräte (MACs — ideal für wandernde Laptops/Handys)</span>
+                  </label>
+                  <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-remote-dns" checked>
+                    <span>Unterwegs-Geräte (Android DoT / DoH Tokens)</span>
+                  </label>
+                  <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-ip-firewall" checked>
+                    <span>IP-Firewall (IPv64), GeoIP &amp; Auto-Ban</span>
+                  </label>
+                  <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-upstreams" checked>
+                    <span>Upstream-DNS-Server</span>
+                  </label>
+                  <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-tls-cert" checked>
+                    <span>TLS-Zertifikat (+ lokales Auto-Deploy an FRITZ!Box/NAS dieses Standorts)</span>
+                  </label>
+                  <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-local-records">
+                    <span>Lokale DNS-Einträge (nur bei verbundenen VPN-Netzen empfohlen)</span>
+                  </label>
+                </div>
+                <span class="muted" style="margin-top:6px;display:block">
+                  Immer strikt lokal pro Standort: Router-IP (PTR), Server-Ports, DynDNS, Admin-Login &amp; lokale 1-Klick Cert-Deploy-Ziele.
+                </span>
+              </div>
+
+              <!-- Secondary-only Multi-Site Auto-Failover (Smart DynDNS) -->
+              <div class="field field-wide hidden" id="cluster-failover-field" style="border-top:1px solid var(--border);padding-top:14px;margin-top:4px">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cluster-fo-enabled">
+                  <span><strong>Automatisches Multi-Site DNS-Failover aktivieren (Smart DynDNS)</strong> — schaltet bei Ausfall des Primary die öffentliche Domain automatisch auf die IP dieses Standorts um</span>
+                </label>
+              </div>
+              <div class="field hidden" id="cluster-fo-provider-field">
+                <label for="cluster-fo-provider">Failover DNS-Anbieter</label>
+                <select id="cluster-fo-provider">
+                  <option value="hetzner-cloud">Hetzner Cloud Console DNS</option>
+                  <option value="cloudflare">Cloudflare DNS</option>
+                  <option value="ipv64">IPv64.net</option>
+                  <option value="duckdns">DuckDNS</option>
+                  <option value="custom">Eigene Update-URL</option>
+                </select>
+              </div>
+              <div class="field hidden" id="cluster-fo-domain-field">
+                <label for="cluster-fo-domain">Öffentliche Failover-Domain</label>
+                <input type="text" id="cluster-fo-domain" placeholder="z. B. meinedomain.de">
+              </div>
+              <div class="field hidden" id="cluster-fo-token-field">
+                <label for="cluster-fo-token">Failover API-Token <span class="muted" id="cluster-fo-token-hint"></span></label>
+                <input type="password" id="cluster-fo-token" placeholder="API-Token (leer lassen zum Behalten)" autocomplete="new-password">
+              </div>
+              <div class="field hidden" id="cluster-fo-thresh-field">
+                <label for="cluster-fo-threshold">Fehlgeschlagene Pulls bis Failover</label>
+                <input type="number" id="cluster-fo-threshold" min="1" max="60" value="3">
+              </div>
+              <div class="field field-wide hidden" id="cluster-fo-custom-field">
+                <label for="cluster-fo-custom-url">Custom Failover-URL (<code>{ip}</code>, <code>{ip6}</code>, <code>{domain}</code>)</label>
+                <input type="url" id="cluster-fo-custom-url" placeholder="https://dyndns.example.de/update?hostname={domain}&amp;myip={ip}">
+              </div>
+              <div class="field field-wide hidden" id="cluster-fo-opts-field">
+                <div class="tls-checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="cluster-fo-v4" checked>
+                    <span>IPv4 (A-Record) umschalten</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="cluster-fo-v6">
+                    <span>IPv6 (AAAA-Record) umschalten</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="cluster-fo-failback" checked>
+                    <span>Auto-Failback: Primary übernimmt Domain bei Rückkehr automatisch zurück</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="field-actions field-wide">
+                <span class="muted">Aktuelle Konfig-Revision: <code id="cluster-revision">—</code> · Node-ID: <code id="cluster-node-id">—</code></span>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-ghost hidden" id="btn-cluster-sync-now">Jetzt synchronisieren</button>
+                  <button type="submit" class="btn btn-primary">Cluster-Einstellungen speichern</button>
+                </div>
+              </div>
+            </form>
+          </article>
+
+          <!-- Primary-only Live Nodes & Optional Push Peers -->
+          <div id="cluster-primary-panel" class="hidden">
+            <article class="card">
+              <div class="card-header">
+                <h2>Anbindung neuer Standort-Nodes (Pull über VPN oder HTTPS)</h2>
+              </div>
+              <p class="muted card-desc">
+                Trage am Secondary-Standort einfach die <strong>Primary-URL</strong> (z. B. <code id="cluster-suggested-url">—</code>) und denselben <strong>Cluster-Key</strong> ein. Der Secondary meldet sich ab sofort automatisch alle 60 Sekunden (auch hinter NAT/Firewall ohne offene Ports) und erscheint unten live in der Übersicht.
+              </p>
+            </article>
+
+            <article class="card table-card">
+              <div class="card-header">
+                <h2>Verbundene Standort-Nodes (Live-Status)</h2>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-cluster-refresh">Aktualisieren</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Status</th>
+                      <th>Standort / Node</th>
+                      <th>Adresse &amp; Modus</th>
+                      <th>Sync-Stand</th>
+                      <th>Zuletzt gesehen</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cluster-nodes-tbody">
+                    <tr><td colspan="5" class="empty-state">Noch keine Secondary-Nodes verbunden.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <h2>Optionale Sofort-Push Ziele (über Site-to-Site VPN / HTTPS)</h2>
+              </div>
+              <p class="muted card-desc">
+                Optional: Wenn dein Primary einen Secondary direkt erreichen kann (z. B. über WireGuard/FRITZ!Box-VPN), trage ihn hier ein — Änderungen werden dann innerhalb von 2 Sekunden sofort gepusht statt auf den Pull zu warten.
+              </p>
+              <form class="form-grid" id="cluster-peer-form" style="margin-bottom:14px">
+                <div class="field">
+                  <label for="peer-name">Standort-Name</label>
+                  <input type="text" id="peer-name" placeholder="z. B. Büro Standort B" required>
+                </div>
+                <div class="field">
+                  <label for="peer-url">Secondary-URL</label>
+                  <input type="url" id="peer-url" placeholder="http://192.168.10.2:8080 oder https://site-b.domain.de" required>
+                </div>
+                <div class="field-actions field-wide">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="peer-insecure" checked>
+                    <span>Selbstsigniertes TLS akzeptieren</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary">Push-Ziel hinzufügen</button>
+                </div>
+              </form>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Ziel-URL</th>
+                      <th>TLS</th>
+                      <th class="col-right">Aktion</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cluster-peers-tbody">
+                    <tr><td colspan="4" class="empty-state">Keine Sofort-Push-Ziele konfiguriert (Pull-Sync funktioniert trotzdem automatisch!).</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <!-- Secondary-only Live Sync Status -->
+          <div id="cluster-secondary-panel" class="hidden">
+            <article class="card">
+              <div class="card-header">
+                <h2>Secondary Sync- &amp; Failover-Status</h2>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-cluster-failover-now">Failover jetzt auslösen</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="btn-cluster-pull-now">Jetzt vom Primary abrufen</button>
+                </div>
+              </div>
+              <div class="info-list">
+                <div class="info-item">
+                  <span>Verbundener Primary</span>
+                  <code id="cluster-sec-primary">—</code>
+                </div>
+                <div class="info-item">
+                  <span>Letzter erfolgreicher Sync</span>
+                  <span id="cluster-sec-last-sync">Noch kein Sync</span>
+                </div>
+                <div class="info-item">
+                  <span>Übernommene Revision</span>
+                  <code id="cluster-sec-rev">—</code>
+                </div>
+                <div class="info-item">
+                  <span>Multi-Site DNS-Failover</span>
+                  <span id="cluster-sec-failover-state" class="badge badge-type">Deaktiviert</span>
+                </div>
+              </div>
+              <div class="tls-status-box err hidden" id="cluster-sec-error" style="margin-top:12px"></div>
+            </article>
+          </div>
+
+          <article class="card table-card">
+            <div class="card-header">
+              <h2>Cluster Sync-Verlauf</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Zeit</th>
+                    <th>Richtung</th>
+                    <th>Standort / Peer</th>
+                    <th>Revision</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="cluster-history-tbody">
+                  <tr><td colspan="5" class="empty-state">Noch keine Cluster-Synchronisationen seit Start.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW: Hetzner DNS Manager (Public DNS Zones & Records CRUD) -->
+        <section class="view" id="view-hetznerdns">
+          <article class="card">
+            <div class="card-header">
+              <h2>Hetzner DNS API-Verbindung</h2>
+              <span class="badge badge-type" id="hdns-status-badge">Nicht verbunden</span>
+            </div>
+            <p class="muted card-desc">
+              Lies deine öffentlichen DNS-Zonen direkt von <strong>Hetzner Cloud Console DNS</strong> (oder Hetzner DNS Legacy) aus, bearbeite bestehende Einträge (<code>A</code>, <code>AAAA</code>, <code>CNAME</code>, <code>TXT</code>, <code>MX</code>, Wildcards wie <code>*.dns</code>) oder lege neue Einträge an.
+            </p>
+            <div class="tls-status-box ok hidden" id="hdns-token-source-box"></div>
+            <form class="form-grid" id="hdns-config-form">
+              <div class="field">
+                <label for="hdns-mode">Hetzner API-Modus</label>
+                <select id="hdns-mode">
+                  <option value="cloud">Hetzner Cloud Console DNS (NEU — api.hetzner.cloud Bearer-Token)</option>
+                  <option value="legacy">Hetzner DNS Console (Alt / Legacy — dns.hetzner.com Auth-API-Token)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="hdns-token">Hetzner API-Token <span class="muted" id="hdns-token-hint"></span></label>
+                <input type="password" id="hdns-token" placeholder="API-Token eingeben (leer lassen = behalten oder aus TLS/DynDNS nutzen)" autocomplete="new-password">
+              </div>
+              <div class="field-actions field-wide">
+                <span class="muted">Tipp: Falls du dein Hetzner-Token bereits unter <em>Einstellungen → HTTPS (DNS-01)</em> oder <em>DynDNS</em> gespeichert hast, wird es automatisch mitverwendet.</span>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-ghost" id="btn-hdns-reload-zones">Zonen neu laden</button>
+                  <button type="submit" class="btn btn-primary">Verbindung speichern &amp; laden</button>
+                </div>
+              </div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2 id="hdns-form-title">Neuen Hetzner DNS-Eintrag anlegen</h2>
+              <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-hdns-cancel">Abbrechen</button>
+            </div>
+            <form class="form-grid" id="hdns-record-form">
+              <input type="hidden" id="hdns-rec-id" value="">
+              <input type="hidden" id="hdns-rec-old-name" value="">
+              <input type="hidden" id="hdns-rec-old-type" value="">
+              <div class="field">
+                <label for="hdns-zone-select">Aktive Hetzner-Zone</label>
+                <select id="hdns-zone-select">
+                  <option value="">— Bitte zuerst Zonen laden —</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="hdns-rec-name">Name / Subdomain (<code>@</code> = Root, z. B. <code>dns</code> oder <code>*.dns</code>)</label>
+                <input type="text" id="hdns-rec-name" placeholder="z. B. @, www, dns, *.dns" required>
+                <div class="preset-row" style="margin-top:4px">
+                  <button type="button" class="chip-btn" data-hdns-name="@">@ (Root)</button>
+                  <button type="button" class="chip-btn" data-hdns-name="dns">dns</button>
+                  <button type="button" class="chip-btn chip-encrypted" data-hdns-name="*.dns">*.dns (Wildcard)</button>
+                  <button type="button" class="chip-btn" data-hdns-name="*">* (Wildcard)</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="hdns-rec-type">Record-Typ</label>
+                <select id="hdns-rec-type">
+                  <option value="A">A (IPv4-Adresse)</option>
+                  <option value="AAAA">AAAA (IPv6-Adresse)</option>
+                  <option value="CNAME">CNAME (Alias / Ziel-Domain)</option>
+                  <option value="TXT">TXT (Text / SPF / Verification)</option>
+                  <option value="MX">MX (Mailserver, z. B. 10 mail.domain.de.)</option>
+                  <option value="NS">NS (Nameserver)</option>
+                  <option value="SRV">SRV (Service Record)</option>
+                  <option value="CAA">CAA (Zertifizierungsstelle)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="hdns-rec-ttl">TTL (Sekunden, 0 = Zonen-Standard)</label>
+                <input type="number" id="hdns-rec-ttl" min="0" max="86400" value="300">
+              </div>
+              <div class="field field-wide">
+                <label for="hdns-rec-values">Wert(e) (eine Zeile pro Wert — bei TXT werden Anführungszeichen für Hetzner Cloud automatisch ergänzt)</label>
+                <textarea id="hdns-rec-values" rows="2" placeholder="z. B. 203.0.113.42 (für A) oder ziel.meinedomain.de. (für CNAME)" required></textarea>
+              </div>
+              <div class="field field-wide">
+                <label for="hdns-rec-comment">Kommentar (optional, nur Hetzner Cloud)</label>
+                <input type="text" id="hdns-rec-comment" placeholder="z. B. OPNsense Hetzner / Android DoT Wildcard">
+              </div>
+              <div class="field-actions field-wide">
+                <span class="muted" id="hdns-fqdn-preview">Vorschau: —</span>
+                <button type="submit" class="btn btn-primary" id="btn-hdns-save-rec">Eintrag bei Hetzner speichern</button>
+              </div>
+            </form>
+          </article>
+
+          <div class="section-toolbar">
+            <div class="toolbar-filters">
+              <input type="search" id="hdns-search" placeholder="Name, Typ oder Wert filtern...">
+              <div class="pill-group" id="hdns-type-filters">
+                <button class="pill active" data-hdns-type="all">Alle</button>
+                <button class="pill" data-hdns-type="A">A</button>
+                <button class="pill" data-hdns-type="AAAA">AAAA</button>
+                <button class="pill" data-hdns-type="CNAME">CNAME</button>
+                <button class="pill" data-hdns-type="TXT">TXT</button>
+                <button class="pill" data-hdns-type="MX">MX</button>
+              </div>
+            </div>
+            <div class="toolbar-actions">
+              <span class="muted" id="hdns-records-count">0 Einträge</span>
+              <button type="button" class="btn btn-ghost" id="btn-hdns-refresh-records">Einträge aktualisieren</button>
+            </div>
+          </div>
+
+          <article class="card table-card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Typ</th>
+                    <th>TTL</th>
+                    <th>Wert(e)</th>
+                    <th class="col-right">Aktionen</th>
+                  </tr>
+                </thead>
+                <tbody id="hdns-records-tbody">
+                  <tr><td colspan="5" class="empty-state">Noch keine Hetzner-Zone geladen.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW: MikroTik RouterOS v7 DHCP & DNS Sync -->
+        <section class="view" id="view-mikrotik">
+          <article class="card">
+            <div class="card-header">
+              <h2>MikroTik RouterOS v7 — DHCP &amp; DNS Sync</h2>
+              <span class="badge badge-type" id="mt-status-badge">Deaktiviert</span>
+            </div>
+            <p class="muted card-desc">
+              Holt zyklisch alle aktiven <strong>DHCP-Leases</strong> (Hostname, Kommentar, IP &amp; MAC-Adresse) über die RouterOS v7 REST-API (<code>/rest/ip/dhcp-server/lease</code>) ab. Alle Geräte werden automatisch als lokale DNS-Namen (<strong>A &amp; Reverse-PTR</strong>, z. B. <code>drucker.home.arpa</code>) aufgelöst und erscheinen mit Namen &amp; MAC im <strong>Query-Log</strong> sowie unter <strong>Geräte &amp; Gruppen</strong> — auch über VLAN-Grenzen hinweg.
+            </p>
+
+            <div class="tls-status-box hidden" id="mt-status-box"></div>
+
+            <form class="form-grid" id="mikrotik-form">
+              <div class="field field-wide">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="mt-enabled">
+                  <span><strong>MikroTik DHCP- &amp; DNS-Sync aktivieren</strong></span>
+                </label>
+              </div>
+
+              <div class="field">
+                <label for="mt-url">MikroTik RouterOS URL</label>
+                <input type="url" id="mt-url" placeholder="https://192.168.88.1 oder http://192.168.88.1">
+              </div>
+
+              <div class="field">
+                <label for="mt-domain-suffix">Lokale Domain-Endung (optional)</label>
+                <input type="text" id="mt-domain-suffix" value="" placeholder="leer = nur Kurzname, oder z. B. lan / home.arpa">
+              </div>
+
+              <div class="field">
+                <label for="mt-username">RouterOS Benutzername</label>
+                <input type="text" id="mt-username" placeholder="z. B. localdns" autocomplete="off">
+              </div>
+
+              <div class="field">
+                <label for="mt-password">RouterOS Passwort <span class="muted" id="mt-pwd-hint"></span></label>
+                <input type="password" id="mt-password" placeholder="Passwort eingeben (leer lassen zum Behalten)" autocomplete="new-password">
+              </div>
+
+              <div class="field">
+                <label for="mt-interval">Sync-Intervall</label>
+                <select id="mt-interval">
+                  <option value="15">Alle 15 Sekunden</option>
+                  <option value="30">Alle 30 Sekunden</option>
+                  <option value="60" selected>Alle 60 Sekunden (empfohlen)</option>
+                  <option value="120">Alle 2 Minuten</option>
+                  <option value="300">Alle 5 Minuten</option>
+                </select>
+              </div>
+
+              <div class="field" style="justify-content:flex-end">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="mt-skip-tls" checked>
+                  <span>Selbstsigniertes RouterOS-Zertifikat akzeptieren (empfohlen im LAN)</span>
+                </label>
+              </div>
+
+              <div class="field">
+                <label for="mt-allowed-servers">Nur bestimmte VLANs / DHCP-Server (optional, kommagetrennt)</label>
+                <input type="text" id="mt-allowed-servers" placeholder="z. B. dhcp-lan, dhcp-vlan10 (leer = alle)">
+                <div class="preset-row hidden" id="mt-server-chips" style="margin-top:6px"></div>
+              </div>
+
+              <div class="field">
+                <label for="mt-allowed-cidrs">Nur bestimmte IPs / Subnetze (optional, CIDR kommagetrennt)</label>
+                <input type="text" id="mt-allowed-cidrs" placeholder="z. B. 192.168.10.0/24, 192.168.20.50 (leer = alle)">
+              </div>
+
+              <div class="field field-wide">
+                <div class="tls-checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="mt-sync-dhcp" checked>
+                    <span><strong>DHCP-Leases synchronisieren</strong> (<code>/rest/ip/dhcp-server/lease</code>)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="mt-register-dns" checked>
+                    <span>Automatisch als lokale DNS-Namen (A &amp; PTR) auflösen</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="mt-bound-only" checked>
+                    <span>Nur aktive Leases (<code>status=bound</code>; aus = inkl. Offline-Reservierungen)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="mt-use-comment">
+                    <span>DHCP-Kommentar statt Hostname als Namen bevorzugen</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="mt-sync-static">
+                    <span>Auch statische MikroTik DNS-Einträge (<code>/rest/ip/dns/static</code>) übernehmen</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="mt-sync-arp" checked>
+                    <span><strong>ARP-Tabelle abrufen</strong> (<code>/rest/ip/arp</code> — erkennt auch Geräte mit fester IP ohne DHCP)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="mt-sync-neighbors" checked>
+                    <span><strong>Netzwerk-Nachbarn abrufen</strong> (<code>/rest/ip/neighbor</code> — Switches, APs &amp; Router per LLDP/MNDP)</span>
+                  </label>
+                </div>
+              </div>
+
+              <details class="field field-wide" style="border:1px solid var(--border);border-radius:10px;padding:10px 14px;background:var(--surface-2, rgba(255,255,255,0.02))">
+                <summary style="cursor:pointer;font-weight:600;font-size:13px;user-select:none">MikroTik Einrichtungshilfe: Minimalen Read-Only API-Benutzer anlegen</summary>
+                <div style="margin-top:10px;font-size:13px;line-height:1.55">
+                  <p class="muted" style="margin:0 0 8px">Im MikroTik Terminal (WinBox / SSH) reicht ein reiner Lese-Benutzer (nur <code>read</code> + <code>rest-api</code>):</p>
+                  <pre class="mono" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,0.25);overflow-x:auto">/user/group/add name=localdns-ro policy=read,rest-api
+/user/add name=localdns group=localdns-ro password="DEIN-SICHERES-PASSWORT"
+# Sicherstellen, dass www oder www-ssl im LAN aktiv ist:
+/ip/service/print where name~"www"</pre>
+                </div>
+              </details>
+
+              <div class="field-actions field-wide">
+                <button type="button" class="btn btn-ghost" id="btn-mt-sync">Verbindung testen &amp; jetzt synchronisieren</button>
+                <button type="submit" class="btn btn-primary">MikroTik-Einstellungen speichern</button>
+              </div>
+            </form>
+          </article>
+
+          <div class="proxy-log-summary" id="mt-summary" style="margin-bottom:14px">
+            <div class="proxy-sum-chip"><span>DHCP-Leases</span><strong id="mt-sum-leases">0</strong></div>
+            <div class="proxy-sum-chip chip-sum-allowed"><span>Aktive DNS-Namen</span><strong id="mt-sum-dns">0</strong></div>
+            <div class="proxy-sum-chip"><span>ARP / Feste IPs</span><strong id="mt-sum-arp">0</strong></div>
+            <div class="proxy-sum-chip"><span>Nachbarn (LLDP)</span><strong id="mt-sum-neighbors">0</strong></div>
+            <div class="proxy-sum-chip"><span>Statische Router-DNS</span><strong id="mt-sum-static">0</strong></div>
+            <div class="proxy-sum-chip"><span>Letzter Sync</span><strong id="mt-sum-last">—</strong></div>
+          </div>
+
+          <div class="section-toolbar">
+            <div class="toolbar-filters">
+              <input type="search" id="mt-search" placeholder="Gerät, Hersteller, DNS-Hinweis, IP, MAC, VLAN oder Server filtern...">
+            </div>
+            <div class="toolbar-actions" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <select id="mt-sort" aria-label="Sortierung MikroTik-Geräte" style="width:auto;padding:4px 8px;font-size:12.5px">
+                <option value="ip-asc">Sortieren: IP-Adresse ↑</option>
+                <option value="ip-desc">Sortieren: IP-Adresse ↓</option>
+                <option value="name-asc">Sortieren: Name A–Z</option>
+                <option value="active-desc">Sortieren: Zuletzt aktiv</option>
+              </select>
+              <label class="checkbox-label" style="font-size:12.5px">
+                <input type="checkbox" id="mt-only-active">
+                <span>Nur kürzlich aktiv (DNS &lt; 15 Min.)</span>
+              </label>
+              <span class="muted" id="mt-leases-count">0 Geräte</span>
+            </div>
+          </div>
+
+          <article class="card table-card">
+            <div class="card-header">
+              <h2>DHCP-Leases (inkl. Hersteller &amp; DNS-Erkennung)</h2>
+              <span class="muted">IP anklicken für „Wer funkt wohin?“ · 1-Klick zum Benennen &amp; Gruppieren</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th data-sort-table="mikrotik" data-sort-col="name" style="cursor:pointer;user-select:none" title="Nach Gerätename sortieren">Gerät / Hinweis <span class="sort-ind" data-sort-ind="mikrotik-name"></span></th>
+                    <th>DNS-Name (FQDN)</th>
+                    <th data-sort-table="mikrotik" data-sort-col="ip" style="cursor:pointer;user-select:none" title="Nach IP-Adresse sortieren (numerisch)">IP-Adresse <span class="sort-ind" data-sort-ind="mikrotik-ip">↑</span></th>
+                    <th>MAC / Hersteller</th>
+                    <th data-sort-table="mikrotik" data-sort-col="active" style="cursor:pointer;user-select:none" title="Nach letzter DNS-Aktivität sortieren">DHCP-Server / Status <span class="sort-ind" data-sort-ind="mikrotik-active"></span></th>
+                    <th>Gruppe(n) &amp; Aktion</th>
+                  </tr>
+                </thead>
+                <tbody id="mt-leases-tbody">
+                  <tr><td colspan="6" class="empty-state">Noch keine MikroTik-Leases synchronisiert.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="card table-card" style="margin-top:16px">
+            <div class="card-header">
+              <h2>ARP-Tabelle (inkl. feste IPs ohne DHCP)</h2>
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                <label class="checkbox-label" style="font-size:12.5px">
+                  <input type="checkbox" id="mt-arp-only-static">
+                  <span>Nur feste IPs ohne DHCP</span>
+                </label>
+                <span class="muted" id="mt-arp-count">0 Einträge</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th data-sort-table="mikrotik" data-sort-col="name" style="cursor:pointer;user-select:none" title="Nach Gerätename sortieren">Gerät / Hinweis</th>
+                    <th data-sort-table="mikrotik" data-sort-col="ip" style="cursor:pointer;user-select:none" title="Nach IP-Adresse sortieren (numerisch)">IP-Adresse</th>
+                    <th>MAC / Hersteller</th>
+                    <th data-sort-table="mikrotik" data-sort-col="active" style="cursor:pointer;user-select:none" title="Nach letzter DNS-Aktivität sortieren">Interface / Typ</th>
+                    <th>Gruppe(n) &amp; Aktion</th>
+                  </tr>
+                </thead>
+                <tbody id="mt-arp-tbody">
+                  <tr><td colspan="5" class="empty-state">Noch keine ARP-Einträge geladen.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="card table-card" style="margin-top:16px">
+            <div class="card-header">
+              <h2>Netzwerk-Nachbarn (LLDP / MNDP — Switches, APs &amp; Router)</h2>
+              <span class="muted" id="mt-neighbors-count">0 Nachbarn</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Geräte-Name (Identity)</th>
+                    <th>IP-Adresse</th>
+                    <th>MAC / Hersteller</th>
+                    <th>Interface</th>
+                    <th>Plattform / Modell / Version</th>
+                  </tr>
+                </thead>
+                <tbody id="mt-neighbors-tbody">
+                  <tr><td colspan="5" class="empty-state">Noch keine LLDP/MNDP-Nachbarn erkannt.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW: Diagnose-Center (dig DNS Lookup & 443/853 Self-Check) -->
+        <section class="view" id="view-diagnostics">
+          <article class="card">
+            <div class="card-header">
+              <h2>DNS-Lookup &amp; CNAME-Cloaking Tester (dig im Browser)</h2>
+            </div>
+            <p class="muted card-desc">
+              Teste beliebige DNS-Records (<code>A</code>, <code>AAAA</code>, <code>CNAME</code>, <code>MX</code>, <code>TXT</code>, <code>PTR</code>, <code>NS</code>) direkt gegen deinen LocalDNS-Server (inkl. Blocklist- &amp; CNAME-Cloaking-Prüfung) oder im Vergleich direkt gegen deinen Upstream-DNS.
+            </p>
+            <form class="form-grid" id="diag-dns-form">
+              <div class="field">
+                <label for="diag-dns-domain">Domain oder IP (für PTR)</label>
+                <input type="text" id="diag-dns-domain" placeholder="z. B. doubleclick.net, heise.de oder 1.1.1.1" required>
+              </div>
+              <div class="field">
+                <label for="diag-dns-type">Record-Typ</label>
+                <select id="diag-dns-type">
+                  <option value="A">A (IPv4)</option>
+                  <option value="AAAA">AAAA (IPv6)</option>
+                  <option value="CNAME">CNAME</option>
+                  <option value="TXT">TXT</option>
+                  <option value="MX">MX</option>
+                  <option value="PTR">PTR (Reverse-DNS)</option>
+                  <option value="NS">NS</option>
+                  <option value="SRV">SRV</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="diag-dns-mode">Abfrage-Quelle</label>
+                <select id="diag-dns-mode">
+                  <option value="local">LocalDNS (mit Blocker, CNAME-Cloaking &amp; lokalen Einträgen)</option>
+                  <option value="upstream">Upstream-DNS direkt (ungefiltert zum Vergleich)</option>
+                </select>
+              </div>
+              <div class="field" style="justify-content:flex-end">
+                <button type="submit" class="btn btn-primary" id="btn-diag-dns-run">DNS abfragen</button>
+              </div>
+            </form>
+            <div id="diag-dns-result" class="hidden" style="margin-top:16px">
+              <div class="proxy-log-summary" id="diag-dns-meta" style="margin-bottom:10px"></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Typ</th>
+                      <th>TTL</th>
+                      <th>Antwort / Wert</th>
+                    </tr>
+                  </thead>
+                  <tbody id="diag-dns-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Unterwegs- &amp; Port-Self-Check (HTTPS 443 &amp; Android DoT 853)</h2>
+            </div>
+            <p class="muted card-desc">
+              Prüft live, ob deine öffentliche Domain korrekt aufgelöst wird, ob <strong>Port 443 (HTTPS / DoH)</strong> und <strong>Port 853 (Android Privates DNS / DoT)</strong> erreichbar sind und ob dein <strong>Wildcard-Zertifikat</strong> gültig ist.
+            </p>
+            <form class="form-grid" id="diag-reach-form">
+              <div class="field">
+                <label for="diag-reach-domain">Öffentliche Domain (leer = aktive Basis-Domain)</label>
+                <input type="text" id="diag-reach-domain" placeholder="z. B. meinedomain.de">
+              </div>
+              <div class="field">
+                <label for="diag-reach-token">Optionales Geräte-Token (für Android-SNI-Test)</label>
+                <input type="text" id="diag-reach-token" placeholder="leer = erstes aktives Gerät oder check.domain">
+              </div>
+              <div class="field">
+                <label for="diag-reach-https-port">HTTPS-Port</label>
+                <input type="number" id="diag-reach-https-port" min="1" max="65535" value="443">
+              </div>
+              <div class="field">
+                <label for="diag-reach-dot-port">Android DoT-Port</label>
+                <input type="number" id="diag-reach-dot-port" min="1" max="65535" value="853">
+              </div>
+              <div class="field-actions field-wide">
+                <span class="muted">Hinweis: Im Heimnetz muss dein Router NAT-Loopback unterstützen, damit die externe IP von innen erreichbar ist.</span>
+                <button type="submit" class="btn btn-primary" id="btn-diag-reach-run">Erreichbarkeit jetzt prüfen</button>
+              </div>
+            </form>
+            <div id="diag-reach-results" class="hidden" style="margin-top:16px;display:grid;gap:12px"></div>
+          </article>
+        </section>
+
+        <!-- VIEW: System Log -->
+        <section class="view" id="view-systemlog">
+          <div class="proxy-log-summary" id="syslog-summary" style="margin-bottom:14px">
+            <div class="proxy-sum-chip"><span>Einträge im Puffer</span><strong id="syslog-sum-total">0 / 1.000</strong></div>
+            <div class="proxy-sum-chip chip-sum-blocked"><span>Fehler</span><strong id="syslog-sum-errors">0</strong></div>
+            <div class="proxy-sum-chip"><span>Warnungen</span><strong id="syslog-sum-warnings">0</strong></div>
+            <div class="proxy-sum-chip chip-sum-allowed"><span>Info</span><strong id="syslog-sum-info">0</strong></div>
+          </div>
+
+          <div class="section-toolbar">
+            <div class="toolbar-filters">
+              <input type="search" id="syslog-search" placeholder="Log durchsuchen (Domain, Fehler, IP, Zertifikat...)">
+              <select id="syslog-category" style="min-width:150px">
+                <option value="all">Alle Bereiche</option>
+              </select>
+              <div class="pill-group" id="syslog-level-filters">
+                <button class="pill active" data-syslog-level="all">Alle</button>
+                <button class="pill" data-syslog-level="error">Fehler</button>
+                <button class="pill" data-syslog-level="warn">Warnungen</button>
+                <button class="pill" data-syslog-level="info">Info</button>
+              </div>
+            </div>
+            <div class="toolbar-actions">
+              <label class="checkbox-label">
+                <input type="checkbox" id="syslog-autorefresh" checked>
+                <span>Live (3s)</span>
+              </label>
+              <button class="btn btn-ghost" id="btn-syslog-refresh">Aktualisieren</button>
+              <button class="btn btn-ghost" id="btn-syslog-download">.log herunterladen</button>
+              <button class="btn btn-danger-ghost" id="btn-syslog-clear">Log leeren</button>
+            </div>
+          </div>
+
+          <article class="card table-card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:155px">Zeit</th>
+                    <th style="width:90px">Level</th>
+                    <th style="width:110px">Bereich</th>
+                    <th>Meldung</th>
+                  </tr>
+                </thead>
+                <tbody id="syslog-tbody">
+                  <tr><td colspan="4" class="empty-state">Noch keine System-Log-Einträge vorhanden.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW: Certificates -->
+        <section class="view" id="view-certificates">
+          <article class="card">
+            <div class="card-header">
+              <h2>Zertifikate (Let's Encrypt &amp; Eigene PEM)</h2>
+              <span class="badge badge-type" id="managed-certs-count">0 Zertifikate</span>
+            </div>
+            <p class="muted card-desc">
+              Zentrale Verwaltung für alle deine TLS-Zertifikate (Webinterface, Wildcards wie <code>*.example.com</code> oder <code>*.dns.example.com</code> für Android DoT/DoH &amp; externe Geräte). Alle Zertifikate werden automatisch per SNI ausgewählt und <strong>alle 12 Stunden vollautomatisch erneuert</strong> (bei ≤ 30 Tagen Restlaufzeit).
+            </p>
+
+            <div class="table-wrap" style="margin-bottom:18px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Name &amp; Modus</th>
+                    <th>Domains / Wildcards</th>
+                    <th>Status &amp; Gültigkeit</th>
+                    <th class="col-right">Aktionen</th>
+                  </tr>
+                </thead>
+                <tbody id="managed-certs-tbody">
+                  <tr><td colspan="4" class="empty-state">Noch keine Zertifikate angelegt. Unten dein erstes Zertifikat konfigurieren und anfordern.</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <form class="form-grid" id="managed-cert-form">
+              <input type="hidden" id="mc-id">
+              <div class="field field-wide">
+                <strong id="mc-form-title">Neues Zertifikat anlegen</strong>
+              </div>
+              <div class="field">
+                <label for="mc-name">Anzeigename</label>
+                <input type="text" id="mc-name" placeholder="z. B. Haupt-Wildcard oder Android DoT" required>
+              </div>
+              <div class="field">
+                <label for="mc-mode">Zertifikats-Modus</label>
+                <select id="mc-mode">
+                  <option value="dns01">Let's Encrypt DNS-01 (Wildcards &amp; interne Netze)</option>
+                  <option value="http01">Let's Encrypt HTTP-01 (automatisch über Port 80)</option>
+                  <option value="manual">Eigene Zertifikatsdateien (PEM)</option>
+                </select>
+              </div>
+              <div class="field field-wide">
+                <label for="mc-domains">Domains / Wildcards (eine pro Zeile oder kommagetrennt)</label>
+                <textarea id="mc-domains" rows="2" placeholder="z. B.&#10;*.example.com&#10;example.com" required></textarea>
+              </div>
+
+              <div class="field" id="mc-dns-provider-field">
+                <label for="mc-dns-provider">DNS-Anbieter (für DNS-01)</label>
+                <select id="mc-dns-provider">
+                  <option value="">Standard-Anbieter übernehmen (empfohlen)</option>
+                  <option value="hetzner-cloud">Hetzner DNS (Cloud Console — neu)</option>
+                  <option value="cloudflare">Cloudflare (API-Token)</option>
+                  <option value="duckdns">DuckDNS (Token)</option>
+                  <option value="hetzner">Hetzner DNS (Legacy dns.hetzner.com)</option>
+                  <option value="webhook">Eigener Webhook (HTTP POST)</option>
+                </select>
+              </div>
+              <div class="field" id="mc-dns-token-field">
+                <label for="mc-dns-token">Eigener DNS API-Token (optional) <span class="muted" id="mc-token-hint"></span></label>
+                <input type="password" id="mc-dns-token" placeholder="Leer lassen = Standard-Token verwenden" autocomplete="new-password">
+              </div>
+              <div class="field field-wide hidden" id="mc-dns-webhook-field">
+                <label for="mc-dns-webhook">DNS-01 Webhook-URL</label>
+                <input type="url" id="mc-dns-webhook" placeholder="https://example.local/dns01-hook">
+              </div>
+
+              <div class="field hidden" id="mc-certfile-field">
+                <label for="mc-certfile">Zertifikat-Datei (Fullchain PEM)</label>
+                <input type="text" id="mc-certfile" placeholder="/etc/local-dns/certs/fullchain.pem">
+              </div>
+              <div class="field hidden" id="mc-keyfile-field">
+                <label for="mc-keyfile">Private-Key-Datei (PEM)</label>
+                <input type="text" id="mc-keyfile" placeholder="/etc/local-dns/certs/privkey.pem">
+              </div>
+
+              <div class="field" id="mc-email-field">
+                <label for="mc-email">ACME E-Mail (optional — leer = Standard-E-Mail)</label>
+                <input type="email" id="mc-email" placeholder="leer lassen für Standard Let's-Encrypt-E-Mail">
+              </div>
+              <div class="field" style="justify-content:flex-end">
+                <div class="tls-checkbox-row">
+                  <label class="checkbox-label" id="mc-autorenew-wrap">
+                    <input type="checkbox" id="mc-auto-renew" checked>
+                    <span><strong>Automatisch erneuern</strong> (≤ 30 Tage Restlaufzeit + Auto-Deploy)</span>
+                  </label>
+                  <label class="checkbox-label" id="mc-staging-wrap">
+                    <input type="checkbox" id="mc-staging">
+                    <span>Let's Encrypt Staging-Server (zum Testen)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="field-actions field-wide">
+                <span class="muted" id="mc-global-hint">Tipp: Nach dem Speichern direkt auf „Anfordern“ klicken, um das Zertifikat sofort auszustellen.</span>
+                <div style="display:flex;gap:8px">
+                  <button type="button" class="btn btn-ghost hidden" id="btn-mc-cancel">Abbrechen</button>
+                  <button type="submit" class="btn btn-primary" id="btn-mc-save">Zertifikat speichern</button>
+                </div>
+              </div>
+            </form>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:20px 0">
+
+            <details id="acme-defaults-details" style="border:1px solid var(--border);border-radius:10px;padding:12px 16px;background:var(--surface-2, rgba(255,255,255,0.02))">
+              <summary style="cursor:pointer;font-weight:600;font-size:13.5px;user-select:none">Standard DNS-01 &amp; ACME-Zugangsdaten (einmalig hinterlegen für alle Zertifikate)</summary>
+              <form class="form-grid" id="acme-defaults-form" style="margin-top:14px">
+                <div class="field">
+                  <label for="acme-dns-provider">Standard DNS-01 Anbieter</label>
+                  <select id="acme-dns-provider">
+                    <option value="hetzner-cloud">Hetzner Cloud Console DNS (NEU — api.hetzner.cloud Bearer Token)</option>
+                    <option value="cloudflare">Cloudflare (API-Token mit Zone:Read &amp; DNS:Edit)</option>
+                    <option value="duckdns">DuckDNS (*.duckdns.org)</option>
+                    <option value="hetzner">Hetzner DNS (Alt / Legacy — dns.hetzner.com Auth-API-Token)</option>
+                    <option value="webhook">Eigener HTTP-Webhook</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="acme-dns-token">Standard DNS API-Token <span class="muted" id="acme-token-hint"></span></label>
+                  <input type="password" id="acme-dns-token" placeholder="API-Token eingeben (leer lassen zum Behalten)" autocomplete="new-password">
+                </div>
+                <div class="field field-wide hidden" id="acme-dns-webhook-field">
+                  <label for="acme-dns-webhook">Standard DNS-01 Webhook-URL</label>
+                  <input type="url" id="acme-dns-webhook" placeholder="https://mein-script.local/acme-dns">
+                </div>
+                <div class="field">
+                  <label for="acme-email">Standard Let's-Encrypt E-Mail (optional)</label>
+                  <input type="text" id="acme-email" placeholder="admin@meinedomain.de">
+                </div>
+                <div class="field">
+                  <label for="acme-certdir">Zertifikat-Speicherordner</label>
+                  <input type="text" id="acme-certdir" value="certs" placeholder="certs">
+                </div>
+                <div class="field-actions field-wide">
+                  <span class="muted">Wird automatisch von allen DNS-01-Zertifikaten (und dem Hetzner DNS Manager) wiederverwendet.</span>
+                  <button type="submit" class="btn btn-primary">Standard-Zugangsdaten speichern</button>
+                </div>
+              </form>
+            </details>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>1-Klick Zertifikat-Verteilung (FRITZ!Box, Synology, Proxmox, TrueNAS &amp; Webhook)</h2>
+              <span class="badge badge-type" id="deploy-cert-badge">Kein Zertifikat</span>
+            </div>
+            <p class="muted card-desc">
+              Spiele jedes deiner oben erstellten Zertifikate per <strong>1-Klick</strong> direkt in deine <strong>FRITZ!Box</strong>, <strong>Synology NAS</strong>, <strong>Proxmox VE</strong>, <strong>TrueNAS</strong> oder einen <strong>HTTP-Webhook</strong> ein — auf Wunsch auch vollautomatisch bei jeder Zertifikatserneuerung.
+            </p>
+
+            <div class="table-wrap" style="margin-bottom:18px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Gerät</th>
+                    <th>Ziel-URL</th>
+                    <th>Optionen</th>
+                    <th>Status / Zuletzt eingespielt</th>
+                    <th class="col-right">Aktionen</th>
+                  </tr>
+                </thead>
+                <tbody id="deploy-targets-tbody">
+                  <tr><td colspan="5" class="empty-state">Noch keine Zielgeräte angelegt. Unten FRITZ!Box, Synology, Proxmox, TrueNAS oder Webhook hinzufügen.</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <form class="form-grid" id="deploy-target-form">
+              <input type="hidden" id="deploy-id">
+              <div class="field field-wide">
+                <strong id="deploy-form-title">Neues Zielgerät hinzufügen</strong>
+              </div>
+              <div class="field">
+                <label for="deploy-type">Geräte-Typ</label>
+                <select id="deploy-type">
+                  <option value="fritzbox">AVM FRITZ!Box (FRITZ!OS)</option>
+                  <option value="opnsense">OPNsense Firewall (Trust REST-API)</option>
+                  <option value="unifi">UniFi Cloud Key / UniFi OS (SSH)</option>
+                  <option value="synology">Synology NAS (DSM 6 &amp; 7)</option>
+                  <option value="proxmox">Proxmox VE (Node-API / API-Token)</option>
+                  <option value="truenas">TrueNAS (SCALE &amp; CORE)</option>
+                  <option value="webhook">HTTP-Webhook (Unraid / Custom)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="deploy-name">Anzeigename</label>
+                <input type="text" id="deploy-name" placeholder="z. B. Meine FRITZ!Box 7590" required>
+              </div>
+              <div class="field">
+                <label for="deploy-url" id="deploy-url-label">Adresse (URL im Heimnetz)</label>
+                <input type="text" id="deploy-url" placeholder="https://fritz.box oder http://192.168.178.1" required>
+              </div>
+              <div class="field">
+                <label for="deploy-cert-id">Zugeordnetes Zertifikat</label>
+                <select id="deploy-cert-id">
+                  <option value="">Standard-Zertifikat</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="deploy-username">Benutzername <span class="muted" id="deploy-user-hint">(FRITZ!Box-Benutzer mit Einstellungs-Recht)</span></label>
+                <input type="text" id="deploy-username" placeholder="z. B. fritz1234 oder admin" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="deploy-password">Passwort / API-Token <span class="muted" id="deploy-pwd-hint"></span></label>
+                <input type="password" id="deploy-password" placeholder="Passwort oder API-Secret" autocomplete="new-password">
+              </div>
+
+              <!-- Proxmox-only field -->
+              <div class="field field-wide hidden" id="deploy-proxmox-node-field">
+                <label for="deploy-node-name">Proxmox Node-Name (optional — leer lassen für Auto-Erkennung)</label>
+                <input type="text" id="deploy-node-name" placeholder="z. B. pve (leer = ersten Node automatisch ermitteln)">
+              </div>
+
+              <!-- Synology / TrueNAS fields -->
+              <div class="field hidden" id="deploy-syno-desc-field">
+                <label for="deploy-cert-desc" id="deploy-cert-desc-label">Zertifikats-Bezeichnung (optional)</label>
+                <input type="text" id="deploy-cert-desc" placeholder="z. B. LocalDNS (aktualisiert gleichnamiges Zertifikat direkt)">
+              </div>
+              <div class="field hidden" id="deploy-syno-default-field" style="justify-content:flex-end">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="deploy-set-default" checked>
+                  <span id="deploy-set-default-label">Als Standard-Zertifikat setzen</span>
+                </label>
+              </div>
+
+              <div class="field field-wide">
+                <div class="tls-checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="deploy-skip-tls" checked>
+                    <span>Selbstsigniertes Zertifikat auf Zielgerät akzeptieren (empfohlen im LAN)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="deploy-auto" checked>
+                    <span>Bei automatischer Let's-Encrypt-Erneuerung automatisch neu einspielen</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="field-actions field-wide">
+                <span class="muted" id="deploy-type-tip">Tipp: Bei der FRITZ!Box muss der Benutzer unter System &rarr; FRITZ!Box-Benutzer die Berechtigung „FRITZ!Box-Einstellungen“ besitzen.</span>
+                <div style="display:flex;gap:8px">
+                  <button type="button" class="btn btn-ghost hidden" id="btn-deploy-cancel">Abbrechen</button>
+                  <button type="submit" class="btn btn-primary" id="btn-deploy-save">Zielgerät speichern</button>
+                </div>
+              </div>
+            </form>
+          </article>
+        </section>
+
+        <!-- VIEW: Settings -->
+        <section class="view" id="view-settings">
+          <div class="two-col">
+            <article class="card">
+              <div class="card-header">
+                <h2>DNS-Einstellungen</h2>
+              </div>
+              <form class="stack-form" id="settings-form">
+                <div class="field">
+                  <label for="settings-upstreams">Upstream-DNS-Server (eine Adresse pro Zeile — UDP, DoT <code>tls://</code> oder DoH <code>https://</code>)</label>
+                  <textarea id="settings-upstreams" rows="5" placeholder="https://1.1.1.1/dns-query&#10;tls://9.9.9.9:853&#10;1.1.1.1:53"></textarea>
+                  <div class="preset-group">
+                    <div class="preset-row">
+                      <span class="muted">DoH (HTTPS):</span>
+                      <button type="button" class="chip-btn chip-encrypted" data-preset="https://1.1.1.1/dns-query">Cloudflare DoH</button>
+                      <button type="button" class="chip-btn chip-encrypted" data-preset="https://dns.quad9.net/dns-query">Quad9 DoH</button>
+                      <button type="button" class="chip-btn chip-encrypted" data-preset="https://8.8.8.8/dns-query">Google DoH</button>
+                      <button type="button" class="chip-btn chip-encrypted" data-preset="https://dns.adguard-dns.com/dns-query">AdGuard DoH</button>
+                    </div>
+                    <div class="preset-row">
+                      <span class="muted">DoT (TLS):</span>
+                      <button type="button" class="chip-btn chip-encrypted" data-preset="tls://1.1.1.1:853">Cloudflare DoT</button>
+                      <button type="button" class="chip-btn chip-encrypted" data-preset="tls://dns.quad9.net:853">Quad9 DoT</button>
+                      <button type="button" class="chip-btn chip-encrypted" data-preset="tls://8.8.8.8:853">Google DoT</button>
+                    </div>
+                    <div class="preset-row">
+                      <span class="muted">Klassisch (UDP):</span>
+                      <button type="button" class="chip-btn" data-preset="1.1.1.1:53">Cloudflare</button>
+                      <button type="button" class="chip-btn" data-preset="9.9.9.9:53">Quad9</button>
+                      <button type="button" class="chip-btn" data-preset="8.8.8.8:53">Google</button>
+                      <button type="button" class="chip-btn" data-preset="94.140.14.140:53">AdGuard</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="settings-blockmode">Blockierungs-Modus</label>
+                  <select id="settings-blockmode">
+                    <option value="null">NULL-Blocking (0.0.0.0 / ::) — empfohlen</option>
+                    <option value="nxdomain">NXDOMAIN (Domain existiert nicht)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="settings-router">Heimrouter für Hostnamen-Erkennung (Reverse-DNS / PTR, optional)</label>
+                  <input type="text" id="settings-router" placeholder="z. B. 192.168.178.1:53 (Fritz!Box) oder leer">
+                  <span class="muted">Löst LAN-IPs automatisch zu Gerätenamen auf und leitet Reverse-Lookups weiter.</span>
+                </div>
+
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="settings-autoupdate">Automatische Blocklist-Updates</label>
+                    <select id="settings-autoupdate">
+                      <option value="0">Deaktiviert (nur manuell)</option>
+                      <option value="6">Alle 6 Stunden</option>
+                      <option value="12">Alle 12 Stunden</option>
+                      <option value="24">Täglich (alle 24 Stunden)</option>
+                      <option value="168">Wöchentlich (alle 7 Tage)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="settings-cache-max">DNS-Cache Größe (max. Einträge)</label>
+                    <input type="number" id="settings-cache-max" min="128" max="100000" value="4096">
+                  </div>
+                  <div class="field">
+                    <label for="settings-cache-min-ttl">Cache Min-TTL (Sek.)</label>
+                    <input type="number" id="settings-cache-min-ttl" min="1" max="3600" value="5" title="Hebt sehr kurze TTLs (z. B. 10s) auf diesen Mindestwert an (z. B. 60s)">
+                  </div>
+                  <div class="field">
+                    <label for="settings-cache-max-ttl">Cache Max-TTL (Sek.)</label>
+                    <input type="number" id="settings-cache-max-ttl" min="60" max="86400" value="3600">
+                  </div>
+                  <div class="field">
+                    <label for="settings-qlog-days">Query-Log-Verlauf auf Platte (Tage)</label>
+                    <select id="settings-qlog-days">
+                      <option value="0">Deaktiviert (nur RAM)</option>
+                      <option value="3">3 Tage</option>
+                      <option value="7" selected>7 Tage (empfohlen)</option>
+                      <option value="14">14 Tage</option>
+                      <option value="30">30 Tage</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label class="checkbox-label">
+                  <input type="checkbox" id="settings-cache-enabled" checked>
+                  <span>In-Memory DNS-Cache (mit TTL) aktivieren</span>
+                </label>
+
+                <label class="checkbox-label">
+                  <input type="checkbox" id="settings-cache-prefetch" checked>
+                  <span><strong>Cache-Prefetch</strong> (häufig genutzte Domains kurz vor TTL-Ablauf im Hintergrund erneuern)</span>
+                </label>
+
+                <label class="checkbox-label">
+                  <input type="checkbox" id="settings-cache-stale" checked>
+                  <span><strong>Serve-Stale (RFC 8767)</strong> (bei kurzen Upstream-Aussetzern bekannte Einträge übergangsweise aus dem Cache liefern)</span>
+                </label>
+
+                <label class="checkbox-label">
+                  <input type="checkbox" id="settings-cname-cloaking" checked>
+                  <span><strong>CNAME-Cloaking-Schutz aktivieren</strong> (blockiert getarnte First-Party-Tracker in CNAME-Antworten)</span>
+                </label>
+
+                <label class="checkbox-label">
+                  <input type="checkbox" id="settings-rebinding" checked>
+                  <span><strong>DNS-Rebinding-Schutz aktivieren</strong> (blockiert öffentliche Upstream-Antworten mit privaten LAN-IPs)</span>
+                </label>
+
+                <div class="field">
+                  <label for="settings-rebinding-allow">DNS-Rebinding Ausnahmeliste (kommagetrennt, z. B. <code>plex.direct</code>)</label>
+                  <input type="text" id="settings-rebinding-allow" placeholder="z. B. plex.direct, internal.example.de">
+                  <span class="muted">Lokale Einträge, MikroTik-Sync und Conditional Forwards sind automatisch ausgenommen.</span>
+                </div>
+
+                <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+                  <label><strong>DNS Anti-Bypass (Canary-Domains)</strong></label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="settings-block-firefox-canary" checked>
+                    <span><strong>Firefox DoH-Canary</strong> (<code>use-application-dns.net</code> &rarr; NXDOMAIN, damit Firefox LocalDNS nutzt)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="settings-block-apple-relay">
+                    <span><strong>Apple iCloud Private Relay</strong> (<code>mask.icloud.com</code> &rarr; NXDOMAIN, verhindert Adblock-Umgehung)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="settings-block-ddr" checked>
+                    <span><strong>DDR Auto-Upgrade blockieren</strong> (<code>_dns.resolver.arpa</code>, RFC 9462)</span>
+                  </label>
+                </div>
+
+                <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="settings-dns-acl-enabled" checked>
+                    <span><strong>Port-53 Client-ACL (LAN-Subnetz-Schutz)</strong> — verhindert offenen Resolver ins Internet</span>
+                  </label>
+                  <label for="settings-dns-allowed-cidrs">Erlaubte Netze für Port 53 (kommagetrennt; DoT/DoH bleiben per Token weltweit nutzbar)</label>
+                  <input type="text" id="settings-dns-allowed-cidrs" placeholder="127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7">
+                </div>
+
+                <div class="field-actions">
+                  <button type="button" class="btn btn-ghost" id="btn-clear-cache-settings">DNS-Cache leeren</button>
+                  <button type="submit" class="btn btn-primary">Einstellungen speichern</button>
+                </div>
+              </form>
+            </article>
+
+            <div class="stack-form">
+              <article class="card">
+                <div class="card-header">
+                  <h2>Sicherheit &amp; Webinterface-Login</h2>
+                  <span class="badge badge-type" id="auth-status-badge">Deaktiviert</span>
+                </div>
+                <p class="muted card-desc">
+                  Schütze das Admin-Dashboard und die API mit einem Passwort (bcrypt + HttpOnly-Session-Cookie + Brute-Force-Schutz). Ohne Login ist der Zugriff automatisch auf dein lokales Netzwerk beschränkt.
+                </p>
+                <form class="stack-form" id="auth-form">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="auth-enabled">
+                    <span><strong>Passwort-Login für das Webinterface aktivieren</strong></span>
+                  </label>
+                  <div class="field">
+                    <label for="auth-username">Benutzername</label>
+                    <input type="text" id="auth-username" value="admin" maxlength="64" autocomplete="username" required>
+                  </div>
+                  <div class="field hidden" id="auth-current-password-field">
+                    <label for="auth-current-password">Aktuelles Passwort (zur Bestätigung)</label>
+                    <input type="password" id="auth-current-password" autocomplete="current-password" placeholder="Aktuelles Passwort eingeben">
+                  </div>
+                  <div class="form-grid" id="auth-new-password-fields">
+                    <div class="field">
+                      <label for="auth-new-password">Neues Passwort (mind. 8 Zeichen)</label>
+                      <input type="password" id="auth-new-password" minlength="8" maxlength="72" autocomplete="new-password" placeholder="Mindestens 8 Zeichen">
+                    </div>
+                    <div class="field">
+                      <label for="auth-confirm-password">Passwort wiederholen</label>
+                      <input type="password" id="auth-confirm-password" minlength="8" maxlength="72" autocomplete="new-password" placeholder="Passwort bestätigen">
+                    </div>
+                  </div>
+                  <div class="field-actions">
+                    <button type="submit" class="btn btn-primary">Anmelde-Schutz speichern</button>
+                  </div>
+                </form>
+              </article>
+
+              <article class="card">
+                <div class="card-header">
+                  <h2>Konfigurations-Backups &amp; Auto-Rotation</h2>
+                  <span class="badge badge-type" id="backup-status-badge">0 Snapshots</span>
+                </div>
+                <p class="muted card-desc">
+                  Sichere alle Blocklisten, Geräte, Gruppen, Zeitpläne, lokalen DNS-Einträge und Einstellungen automatisch mit Rotation — oder stelle jeden Stand mit 1 Klick wieder her.
+                </p>
+                <form class="form-grid" id="backup-config-form" style="margin-bottom:14px">
+                  <div class="field field-wide">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="backup-auto-enabled" checked>
+                      <span><strong>Automatische Config-Backups mit Rotation aktivieren</strong></span>
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label for="backup-interval">Intervall</label>
+                    <select id="backup-interval">
+                      <option value="6">Alle 6 Stunden</option>
+                      <option value="12">Alle 12 Stunden</option>
+                      <option value="24" selected>Täglich (24 Std.)</option>
+                      <option value="168">Wöchentlich (7 Tage)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="backup-retention">Aufbewahren (max. Snapshots)</label>
+                    <input type="number" id="backup-retention" min="1" max="90" value="14">
+                  </div>
+                  <div class="field field-wide">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="backup-notify">
+                      <span>Push-Hinweis bei neuem Backup senden</span>
+                    </label>
+                  </div>
+                  <div class="field-actions field-wide">
+                    <span class="muted" id="backup-dir-info">Ordner: —</span>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <button type="button" class="btn btn-ghost" id="btn-backup-run-now">Jetzt Snapshot erstellen</button>
+                      <button type="submit" class="btn btn-primary">Zeitplan speichern</button>
+                    </div>
+                  </div>
+                </form>
+
+                <div class="backup-actions" style="margin-bottom:12px">
+                  <a href="/api/backup/export" class="btn btn-ghost" download>Aktuelle Config herunterladen</a>
+                  <label class="btn btn-ghost file-upload-btn">
+                    <span>JSON-Datei importieren...</span>
+                    <input type="file" id="backup-import-file" accept=".json,application/json" hidden>
+                  </label>
+                </div>
+
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Snapshot</th>
+                        <th>Erstellt</th>
+                        <th>Größe</th>
+                        <th class="col-right">Aktionen</th>
+                      </tr>
+                    </thead>
+                    <tbody id="backup-snapshots-tbody">
+                      <tr><td colspan="4" class="empty-state">Noch keine automatischen Snapshots vorhanden.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-header">
+                  <h2>Server-Informationen &amp; Test</h2>
+                </div>
+                <div class="info-list">
+                  <div class="info-item">
+                    <span>DNS-Adresse (UDP + TCP)</span>
+                    <code id="info-dns-addr">—</code>
+                  </div>
+                  <div class="info-item">
+                    <span>Webinterface</span>
+                    <code id="info-web-addr">—</code>
+                  </div>
+                  <div class="info-item">
+                    <span>Blocklist-Cache</span>
+                    <code id="info-cache-dir">—</code>
+                  </div>
+                  <div class="info-item">
+                    <span>RAM DNS-Cache</span>
+                    <code id="info-cache-stats">—</code>
+                  </div>
+                </div>
+                <div class="help-box">
+                  <div class="help-title">Schnelltest im Terminal</div>
+                  <pre id="test-cmd-snippet">nslookup example.com 127.0.0.1</pre>
+                </div>
+              </article>
+            </div>
+          </div>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Automatische Updates (GitHub Releases)</h2>
+              <span class="badge badge-type" id="upd-status-badge">Prüfe...</span>
+            </div>
+            <p class="muted card-desc">
+              Prüft GitHub Releases auf neue Versionen und installiert Linux-<code>.deb</code>-Pakete auf Wunsch automatisch per gehärtetem <code>local-dns-updater</code> inkl. zwingender <strong>SHA256-Prüfung</strong>. Alle Einstellungen, Zertifikate, Backups &amp; Statistiken bleiben erhalten.
+            </p>
+            <div class="tls-status-box hidden" id="upd-status-box"></div>
+            <form class="form-grid" id="updater-form">
+              <div class="field">
+                <label for="upd-repo">GitHub-Repository (<code>benutzer/repo</code>)</label>
+                <input type="text" id="upd-repo" placeholder="z. B. Niemand2006/local-dns" required>
+              </div>
+              <div class="field">
+                <label for="upd-interval">Prüf-Intervall</label>
+                <select id="upd-interval">
+                  <option value="1">Jede Stunde</option>
+                  <option value="6" selected>Alle 6 Stunden (empfohlen)</option>
+                  <option value="12">Alle 12 Stunden</option>
+                  <option value="24">Täglich</option>
+                  <option value="168">Wöchentlich</option>
+                </select>
+              </div>
+              <div class="field field-wide">
+                <label for="upd-token">GitHub Token (optional — nur für private Repos erforderlich) <span class="muted" id="upd-token-hint"></span></label>
+                <input type="password" id="upd-token" placeholder="leer lassen für öffentliches Repo (oder Fine-Grained Read-Only Token)" autocomplete="new-password">
+              </div>
+              <div class="field field-wide">
+                <div class="tls-checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="upd-enabled" checked>
+                    <span><strong>Regelmäßig auf Updates prüfen</strong></span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="upd-auto-install">
+                    <span><strong>Neue Versionen automatisch installieren</strong> (SHA256-verifiziert via <code>systemd</code>)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="upd-notify" checked>
+                    <span>Push-Benachrichtigung bei neuem Release senden</span>
+                  </label>
+                </div>
+              </div>
+              <div class="field-actions field-wide">
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-ghost" id="btn-upd-check">Jetzt auf Updates prüfen</button>
+                  <button type="button" class="btn btn-primary hidden" id="btn-upd-install">Jetzt aktualisieren</button>
+                </div>
+                <button type="submit" class="btn btn-primary">Update-Einstellungen speichern</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Server-Ports &amp; Dienst-Neustart</h2>
+              <span class="badge badge-type">Live-Umschaltung &amp; systemd</span>
+            </div>
+            <p class="muted card-desc">
+              Ändere die statischen Ports (DNS, Webinterface, HTTP-Proxy &amp; HTTPS) direkt hier — die betroffenen Dienste werden sofort unterbrechungsfrei neu gestartet und dauerhaft in <code>config.json</code> gespeichert (funktioniert unter Windows sowie in den Linux-Paketen mit <code>systemd</code>).
+            </p>
+            <form class="form-grid" id="ports-form">
+              <div class="field">
+                <label for="port-dns-addr">DNS-Server Port (UDP + TCP)</label>
+                <input type="text" id="port-dns-addr" placeholder=":53 oder :5353" required>
+              </div>
+              <div class="field">
+                <label for="port-web-addr">Admin-Webinterface Port (HTTP)</label>
+                <input type="text" id="port-web-addr" placeholder=":8080 oder :9090" required>
+              </div>
+              <div class="field">
+                <label for="port-http-addr">HTTP-Port (Redirect / HTTP-01)</label>
+                <input type="text" id="port-http-addr" placeholder=":80 oder :8081" required>
+              </div>
+              <div class="field">
+                <label for="port-https-addr">HTTPS-Port (DoH &amp; Webinterface)</label>
+                <input type="text" id="port-https-addr" placeholder=":443 oder :8443" required>
+              </div>
+              <div class="field-actions field-wide">
+                <span class="muted">Hinweis: Bei geändertem Webinterface-Port wirst du automatisch auf den neuen Port weitergeleitet. Linux-Pakete nutzen <code>CAP_NET_BIND_SERVICE</code> für Ports &lt; 1024.</span>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-ghost" id="btn-system-restart">Dienst komplett neu starten</button>
+                  <button type="submit" class="btn btn-primary" id="btn-ports-save">Ports speichern &amp; neu starten</button>
+                </div>
+              </div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Webinterface-Zugriff (HTTP / HTTPS)</h2>
+              <span class="badge badge-type" id="tls-status-badge">Nur HTTP</span>
+            </div>
+            <p class="muted card-desc">
+              Wähle hier einfach aus, ob LocalDNS per <strong>HTTP</strong> oder verschlüsselt per <strong>HTTPS</strong> erreichbar sein soll und welches Zertifikat dafür als Standard verwendet wird. Alle Zertifikate selbst verwaltest du im Menüpunkt <strong>Zertifikate</strong>.
+            </p>
+
+            <div class="tls-status-box hidden" id="tls-status-box"></div>
+
+            <form class="form-grid" id="tls-form">
+              <div class="field">
+                <label for="tls-protocol">Protokoll</label>
+                <select id="tls-protocol">
+                  <option value="http">Nur HTTP (Standard-Webport)</option>
+                  <option value="https">HTTPS aktivieren (mit automatischer HTTP &rarr; HTTPS Weiterleitung)</option>
+                  <option value="https_no_redirect">HTTPS aktivieren (HTTP parallel ohne Weiterleitung)</option>
+                </select>
+              </div>
+
+              <div class="field" id="tls-cert-select-field">
+                <label for="tls-default-cert-id">Zertifikat für HTTPS</label>
+                <select id="tls-default-cert-id">
+                  <option value="">Noch kein Zertifikat angelegt</option>
+                </select>
+              </div>
+
+              <div class="field field-wide" id="tls-domain-field">
+                <label for="tls-domain">Admin-UI Domain (optional — leer = Admin-UI nur im LAN erreichbar)</label>
+                <input type="text" id="tls-domain" placeholder="z. B. dns.example.com">
+              </div>
+
+              <div class="field-actions field-wide">
+                <button type="button" class="btn btn-ghost" id="btn-goto-certs">Zertifikate verwalten &rarr;</button>
+                <button type="submit" class="btn btn-primary">Speichern &amp; anwenden</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Push-Benachrichtigungen (ntfy / Telegram / Discord / Webhook)</h2>
+              <span class="badge badge-type" id="notify-status-badge">Deaktiviert</span>
+            </div>
+            <p class="muted card-desc">
+              Benachrichtigt dich automatisch per Push bei Sicherheits-Ereignissen (DNS-Rebinding, Auto-Bans), Let's-Encrypt-Zertifikaten, MikroTik-Sync-Fehlern oder Config-Backups.
+            </p>
+            <form class="form-grid" id="notify-form">
+              <div class="field field-wide">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="notify-enabled">
+                  <span><strong>Push-Benachrichtigungen aktivieren</strong></span>
+                </label>
+              </div>
+
+              <div class="field">
+                <label for="notify-provider">Anbieter</label>
+                <select id="notify-provider">
+                  <option value="ntfy">ntfy (ntfy.sh oder eigener ntfy-Server)</option>
+                  <option value="telegram">Telegram Bot</option>
+                  <option value="discord">Discord Webhook</option>
+                  <option value="webhook">Eigener HTTP-Webhook (JSON POST)</option>
+                </select>
+              </div>
+
+              <!-- ntfy -->
+              <div class="field" id="notify-ntfy-url-field">
+                <label for="notify-ntfy-url">ntfy Topic-URL</label>
+                <input type="url" id="notify-ntfy-url" placeholder="https://ntfy.sh/mein-localdns-alert">
+              </div>
+              <div class="field field-wide" id="notify-ntfy-token-field">
+                <label for="notify-ntfy-token">ntfy Access-Token (optional) <span class="muted" id="notify-ntfy-token-hint"></span></label>
+                <input type="password" id="notify-ntfy-token" placeholder="Optionales Bearer-Token (leer lassen zum Behalten)">
+              </div>
+
+              <!-- telegram -->
+              <div class="field hidden" id="notify-tg-chat-field">
+                <label for="notify-tg-chat">Telegram Chat-ID</label>
+                <input type="text" id="notify-tg-chat" placeholder="z. B. 123456789 oder -100...">
+              </div>
+              <div class="field field-wide hidden" id="notify-tg-token-field">
+                <label for="notify-tg-token">Telegram Bot-Token <span class="muted" id="notify-tg-token-hint"></span></label>
+                <input type="password" id="notify-tg-token" placeholder="123456:ABC-DEF... (leer lassen zum Behalten)">
+              </div>
+
+              <!-- discord -->
+              <div class="field field-wide hidden" id="notify-discord-field">
+                <label for="notify-discord-url">Discord Webhook-URL <span class="muted" id="notify-discord-hint"></span></label>
+                <input type="password" id="notify-discord-url" placeholder="https://discord.com/api/webhooks/... (leer lassen zum Behalten)">
+              </div>
+
+              <!-- generic webhook -->
+              <div class="field hidden" id="notify-wh-url-field">
+                <label for="notify-wh-url">Webhook-URL</label>
+                <input type="url" id="notify-wh-url" placeholder="https://example.local/notify">
+              </div>
+              <div class="field field-wide hidden" id="notify-wh-token-field">
+                <label for="notify-wh-token">Bearer-Token (optional) <span class="muted" id="notify-wh-token-hint"></span></label>
+                <input type="password" id="notify-wh-token" placeholder="Optional (leer lassen zum Behalten)">
+              </div>
+
+              <div class="field field-wide">
+                <div class="tls-checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="notify-on-down" checked>
+                    <span>Backend offline (nach 2 Fehlschlägen)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="notify-on-up" checked>
+                    <span>Backend wieder online</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="notify-on-tls" checked>
+                    <span>Let's Encrypt Zertifikat erneuert / Fehler</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="notify-on-rebinding" checked>
+                    <span>DNS-Rebinding-Angriff blockiert</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="notify-on-sync-error" checked>
+                    <span>MikroTik-Sync wiederholt fehlgeschlagen</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="field-actions field-wide">
+                <button type="button" class="btn btn-ghost" id="btn-notify-test">Test-Nachricht senden</button>
+                <button type="submit" class="btn btn-primary">Benachrichtigungen speichern</button>
+              </div>
+            </form>
+
+            <div class="table-wrap" style="margin-top:16px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Zeit</th>
+                    <th>Anbieter</th>
+                    <th>Nachricht</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="notify-history-tbody">
+                  <tr><td colspan="4" class="empty-state">Noch keine Benachrichtigungen versendet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Client Detail Modal ("Wer funkt wohin?") -->
+  <div class="login-overlay hidden" id="client-detail-modal" role="dialog" aria-modal="true" aria-labelledby="client-detail-title">
+    <div class="login-card" style="max-width:760px;width:95vw;max-height:88vh;overflow-y:auto">
+      <div class="card-header" style="margin-bottom:12px">
+        <div>
+          <h2 id="client-detail-title">Geräte-Details</h2>
+          <span class="muted" id="client-detail-sub">—</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <select id="client-detail-range">
+            <option value="24h" selected>Letzte 24 Std.</option>
+            <option value="7d">Letzte 7 Tage</option>
+            <option value="all">Gesamter Verlauf</option>
+          </select>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-client-detail-close">Schließen</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:14px" id="client-detail-kpis">
+        <div class="kpi-card"><div class="kpi-label">Anfragen</div><div class="kpi-value" id="cd-total">0</div></div>
+        <div class="kpi-card"><div class="kpi-label">Blockiert</div><div class="kpi-value" id="cd-blocked">0</div></div>
+        <div class="kpi-card"><div class="kpi-label">Blockrate</div><div class="kpi-value" id="cd-ratio">0%</div></div>
+        <div class="kpi-card"><div class="kpi-label">Cache</div><div class="kpi-value" id="cd-cached">0</div></div>
+      </div>
+
+      <div class="two-col" style="margin-bottom:14px">
+        <div class="card" style="margin:0;padding:14px">
+          <div class="card-header"><h3>Top-Domains</h3></div>
+          <div id="cd-top-domains" class="rank-list"></div>
+        </div>
+        <div class="card" style="margin:0;padding:14px">
+          <div class="card-header"><h3>Top-Geblockte Domains</h3></div>
+          <div id="cd-top-blocked" class="rank-list"></div>
+        </div>
+      </div>
+
+      <div class="card table-card" style="margin:0">
+        <div class="card-header"><h3>Letzte Anfragen dieses Geräts</h3></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Zeit</th>
+                <th>Domain</th>
+                <th>Status</th>
+                <th>Grund / Antwort</th>
+                <th class="col-right">Aktion</th>
+              </tr>
+            </thead>
+            <tbody id="cd-recent-tbody">
+              <tr><td colspan="5" class="empty-state">Lade Daten...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR Code & Mobile Setup Modal -->
+  <div class="login-overlay hidden" id="qr-modal" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+    <div class="login-card qr-modal-card">
+      <div class="card-header" style="margin-bottom:12px">
+        <h2 id="qr-modal-title">Gerät per QR-Code einrichten</h2>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-qr-close">Schließen</button>
+      </div>
+      <div class="pill-group" id="qr-mode-tabs" style="margin-bottom:14px">
+        <button type="button" class="pill active" data-qr-tab="setup">Handy-Seite (1-Tap Kopieren)</button>
+        <button type="button" class="pill" data-qr-tab="android">Android Hostname direkt</button>
+        <button type="button" class="pill" data-qr-tab="ios">iPhone / iPad Profil</button>
+      </div>
+      <div class="qr-box" id="qr-svg-wrap"></div>
+      <p class="muted qr-caption" id="qr-caption"></p>
+      <div class="qr-copy-row">
+        <code class="qr-value" id="qr-copy-value"></code>
+        <button type="button" class="btn btn-sm btn-primary" id="btn-qr-copy">Kopieren</button>
+      </div>
+      <div class="qr-steps" id="qr-steps-box"></div>
+    </div>
+  </div>
+
+  <!-- Login Overlay (shown when Webinterface authentication is enabled) -->
+  <div class="login-overlay hidden" id="login-overlay" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h2 id="login-title">LocalDNS Anmeldung</h2>
+          <p class="muted">Bitte mit Admin-Zugangsdaten anmelden</p>
+        </div>
+      </div>
+      <div class="login-error hidden" id="login-error"></div>
+      <form class="stack-form" id="login-form">
+        <div class="field">
+          <label for="login-username">Benutzername</label>
+          <input type="text" id="login-username" autocomplete="username" value="admin" required>
+        </div>
+        <div class="field">
+          <label for="login-password">Passwort</label>
+          <input type="password" id="login-password" autocomplete="current-password" placeholder="Passwort eingeben" required>
+        </div>
+        <button type="submit" class="btn btn-primary login-submit" id="btn-login-submit">Anmelden</button>
+      </form>
+    </div>
+  </div>
+
+  <nav class="mobile-bottom-nav" aria-label="Schnellnavigation Mobil">
+    <button type="button" class="mobile-tab active" data-mobile-view="dashboard">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>
+      <span>Start</span>
+    </button>
+    <button type="button" class="mobile-tab" data-mobile-view="querylog">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>Live-Log</span>
+    </button>
+    <button type="button" class="mobile-tab" data-mobile-view="devices">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="12" rx="2"/><path d="M6 20h12"/><path d="M12 16v4"/></svg>
+      <span>Geräte</span>
+    </button>
+    <button type="button" class="mobile-tab" data-mobile-view="mikrotik">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="14" width="20" height="6" rx="2"/><path d="M6 14V7"/><path d="M18 14V7"/><circle cx="6" cy="17" r="1"/><circle cx="10" cy="17" r="1"/></svg>
+      <span>MikroTik</span>
+    </button>
+    <button type="button" class="mobile-tab" data-mobile-view="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Setup</span>
+    </button>
+  </nav>
+
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

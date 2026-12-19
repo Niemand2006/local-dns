@@ -1,0 +1,11 @@
+[Unit]
+Description=LocalDNS GitHub Auto-Updater (SHA256-verifiziert)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/local-dns -config /etc/local-dns/config.json -run-update
+TimeoutStartSec=180
+PrivateTmp=true
+ProtectHome=true

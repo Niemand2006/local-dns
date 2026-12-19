@@ -1,0 +1,273 @@
+package de.localdns.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URLEncoder
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+class LocalDnsApi(private val config: ServerConfig) {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val cookieStore = ConcurrentHashMap<String, List<Cookie>>()
+    private val client: OkHttpClient = buildHttpClient(config.trustSelfSigned, cookieStore)
+
+    private fun baseUrl(): String {
+        val raw = config.serverUrl.trim().trimEnd('/')
+        if (raw.isBlank()) throw IOException("Keine Server-URL konfiguriert")
+        return if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "http://$raw"
+    }
+
+    private fun loginSync() {
+        if (config.password.isBlank()) return
+        val payload = JSONObject()
+            .put("username", config.username.ifBlank { "admin" })
+            .put("password", config.password)
+            .toString()
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/auth/login")
+            .header("X-Requested-With", "LocalDNS")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val msg = extractError(resp.body?.string()) ?: "Login fehlgeschlagen (HTTP ${resp.code})"
+                throw IOException(msg)
+            }
+        }
+    }
+
+    private fun executeJson(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        retryAuth: Boolean = true
+    ): JSONObject {
+        val builder = Request.Builder()
+            .url("${baseUrl()}$path")
+            .header("Accept", "application/json")
+            .header("X-Requested-With", "LocalDNS")
+        when (method) {
+            "GET" -> builder.get()
+            "POST" -> builder.post((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            "PUT" -> builder.put((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            "DELETE" -> builder.delete()
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (resp.code == 401 && retryAuth && config.password.isNotBlank()) {
+                loginSync()
+                return executeJson(method, path, body, retryAuth = false)
+            }
+            if (!resp.isSuccessful) {
+                throw IOException(extractError(raw) ?: "HTTP ${resp.code}")
+            }
+            return if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }
+    }
+
+    suspend fun testConnection(): StatusSnapshot = withContext(Dispatchers.IO) {
+        if (config.password.isNotBlank()) {
+            loginSync()
+        }
+        parseStatus(executeJson("GET", "/api/status"))
+    }
+
+    suspend fun fetchStatus(): StatusSnapshot = withContext(Dispatchers.IO) {
+        parseStatus(executeJson("GET", "/api/status"))
+    }
+
+    suspend fun pauseBlocking(durationSeconds: Int): StatusSnapshot = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/blocking/pause", JSONObject().put("duration_seconds", durationSeconds))
+        parseStatus(executeJson("GET", "/api/status"))
+    }
+
+    suspend fun fetchQueries(search: String = "", status: String = ""): List<QueryEntry> =
+        withContext(Dispatchers.IO) {
+            val sb = StringBuilder("/api/queries?limit=80")
+            if (search.isNotBlank()) {
+                sb.append("&q=").append(URLEncoder.encode(search.trim(), "UTF-8"))
+            }
+            if (status.isNotBlank() && status != "all") {
+                sb.append("&status=").append(URLEncoder.encode(status, "UTF-8"))
+            }
+            val root = executeJson("GET", sb.toString())
+            val arr = root.optJSONArray("entries") ?: return@withContext emptyList()
+            val out = ArrayList<QueryEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    QueryEntry(
+                        id = o.optLong("id"),
+                        timestamp = o.optString("timestamp"),
+                        clientIp = o.optString("client_ip"),
+                        clientName = o.optString("client_name"),
+                        domain = o.optString("domain"),
+                        queryType = o.optString("query_type", "A"),
+                        status = o.optString("status"),
+                        reason = o.optString("reason"),
+                        cached = o.optBoolean("cached", false)
+                    )
+                )
+            }
+            out
+        }
+
+    suspend fun allowDomain(domain: String) = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/whitelist", JSONObject().put("domain", domain))
+    }
+
+    suspend fun blockDomain(domain: String) = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/blacklist", JSONObject().put("domain", domain))
+    }
+
+    suspend fun fetchDevices(): List<DeviceItem> = withContext(Dispatchers.IO) {
+        val root = executeJson("GET", "/api/devices")
+        val actObj = root.optJSONObject("client_activity")
+        val byMac = LinkedHashMap<String, DeviceItem>()
+
+        val regArr = root.optJSONArray("devices")
+        if (regArr != null) {
+            for (i in 0 until regArr.length()) {
+                val d = regArr.optJSONObject(i) ?: continue
+                val mac = d.optString("mac").lowercase()
+                val ip = d.optString("last_ip")
+                val act = actObj?.optString(mac).orEmpty().ifBlank { actObj?.optString(ip).orEmpty() }
+                byMac[mac] = DeviceItem(
+                    mac = mac,
+                    name = d.optString("name").ifBlank { ip.ifBlank { mac } },
+                    ip = ip,
+                    vendor = "",
+                    deviceHint = "",
+                    randomMac = false,
+                    registered = true,
+                    lastActivity = act
+                )
+            }
+        }
+
+        val discArr = root.optJSONArray("discovered")
+        if (discArr != null) {
+            for (i in 0 until discArr.length()) {
+                val c = discArr.optJSONObject(i) ?: continue
+                val mac = c.optString("mac").lowercase()
+                val ip = c.optString("ip")
+                val key = mac.ifBlank { ip }
+                val existing = byMac[key]
+                val act = c.optString("last_dns_activity")
+                    .ifBlank { existing?.lastActivity.orEmpty() }
+                byMac[key] = DeviceItem(
+                    mac = mac,
+                    name = existing?.name?.ifBlank { null }
+                        ?: c.optString("name").ifBlank { null }
+                        ?: c.optString("hostname").ifBlank { null }
+                        ?: ip.ifBlank { mac },
+                    ip = ip.ifBlank { existing?.ip.orEmpty() },
+                    vendor = c.optString("vendor"),
+                    deviceHint = c.optString("device_hint"),
+                    randomMac = c.optBoolean("random_mac", false),
+                    registered = existing != null || c.optBoolean("registered", false),
+                    lastActivity = act
+                )
+            }
+        }
+
+        byMac.values.sortedWith(compareBy<DeviceItem> { ipSortKey(it.ip) }.thenBy { it.name.lowercase() })
+    }
+
+    suspend fun createTempAllow(deviceMac: String, durationMinutes: Int = 15) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("domain", "*")
+                .put("device_mac", deviceMac)
+                .put("duration_minutes", durationMinutes)
+                .put("note", "LocalDNS Android App")
+            executeJson("POST", "/api/temp-allows", payload)
+        }
+
+    private fun parseStatus(root: JSONObject): StatusSnapshot {
+        val stats = root.optJSONObject("stats") ?: JSONObject()
+        val cache = root.optJSONObject("cache") ?: JSONObject()
+        return StatusSnapshot(
+            blockingEnabled = root.optBoolean("blocking_enabled", true),
+            blockingActive = root.optBoolean("blocking_active", true),
+            pauseRemainingSec = root.optInt("pause_remaining_sec", 0),
+            blockedDomainsCount = root.optLong("blocked_domains", 0),
+            totalQueries = stats.optLong("total_queries", 0),
+            blockedQueries = stats.optLong("blocked_queries", 0),
+            localQueries = stats.optLong("local_queries", 0),
+            blockRatio = stats.optDouble("block_ratio", 0.0),
+            cacheEnabled = cache.optBoolean("enabled", true),
+            cacheEntries = cache.optInt("entries", 0),
+            cacheHitRatio = cache.optDouble("hit_ratio", 0.0)
+        )
+    }
+
+    private fun extractError(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            JSONObject(raw).optString("error").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    companion object {
+        private fun ipSortKey(ip: String): String {
+            val parts = ip.trim().split(".")
+            if (parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }) {
+                return parts.joinToString(".") { "%03d".format(it.toInt()) }
+            }
+            return "999.$ip"
+        }
+
+        fun buildHttpClient(
+            trustSelfSigned: Boolean,
+            cookieStore: ConcurrentHashMap<String, List<Cookie>>? = null
+        ): OkHttpClient {
+            val builder = OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .writeTimeout(12, TimeUnit.SECONDS)
+
+            if (cookieStore != null) {
+                builder.cookieJar(object : CookieJar {
+                    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                        cookieStore[url.host] = cookies
+                    }
+
+                    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                        return cookieStore[url.host].orEmpty()
+                    }
+                })
+            }
+
+            if (trustSelfSigned) {
+                val trustAll = object : X509TrustManager {
+                    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                }
+                val sslCtx = SSLContext.getInstance("TLS")
+                sslCtx.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
+                builder.sslSocketFactory(sslCtx.socketFactory, trustAll)
+                builder.hostnameVerifier { _, _ -> true }
+            }
+
+            return builder.build()
+        }
+    }
+}

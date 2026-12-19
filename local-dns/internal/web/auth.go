@@ -1,0 +1,650 @@
+package web
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"local-dns/internal/config"
+)
+
+const (
+	sessionCookieName = "localdns_session"
+	sessionTTL        = 24 * time.Hour
+	maxSessions       = 64
+	maxLoginFailures  = 5
+	loginLockWindow   = 10 * time.Minute
+	maxFailedIPs      = 1024
+	minPasswordLen    = 8
+	csrfHeaderName    = "X-Requested-With"
+	csrfHeaderValue   = "LocalDNS"
+)
+
+// dummyBcryptHash is compared when a login username does not match to mitigate timing-based username enumeration.
+var dummyBcryptHash, _ = bcrypt.GenerateFromPassword([]byte("localdns-dummy-timing-guard"), bcrypt.DefaultCost)
+
+type sessionEntry struct {
+	username  string
+	expiresAt time.Time
+}
+
+type loginFailEntry struct {
+	count   int
+	resetAt time.Time
+}
+
+type authManager struct {
+	mu           sync.RWMutex
+	sessions     map[string]sessionEntry
+	failedLogins map[string]loginFailEntry
+}
+
+func newAuthManager() *authManager {
+	return &authManager{
+		sessions:     make(map[string]sessionEntry),
+		failedLogins: make(map[string]loginFailEntry),
+	}
+}
+
+func (a *authManager) CreateSession(username string) (string, time.Time, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", time.Time{}, fmt.Errorf("session token rand: %w", err)
+	}
+	token := hex.EncodeToString(raw[:])
+	now := time.Now().UTC()
+	exp := now.Add(sessionTTL)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	for k, v := range a.sessions {
+		if now.After(v.expiresAt) {
+			delete(a.sessions, k)
+		}
+	}
+	for len(a.sessions) >= maxSessions {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range a.sessions {
+			if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(a.sessions, oldestKey)
+	}
+
+	a.sessions[token] = sessionEntry{username: username, expiresAt: exp}
+	return token, exp, nil
+}
+
+func (a *authManager) ValidateSession(token string) (string, bool) {
+	if len(token) != 64 {
+		return "", false
+	}
+	now := time.Now().UTC()
+
+	a.mu.RLock()
+	entry, ok := a.sessions[token]
+	a.mu.RUnlock()
+	if !ok {
+		return "", false
+	}
+	if now.After(entry.expiresAt) {
+		a.mu.Lock()
+		delete(a.sessions, token)
+		a.mu.Unlock()
+		return "", false
+	}
+	return entry.username, true
+}
+
+func (a *authManager) DeleteSession(token string) {
+	if token == "" {
+		return
+	}
+	a.mu.Lock()
+	delete(a.sessions, token)
+	a.mu.Unlock()
+}
+
+func (a *authManager) InvalidateAllSessions() {
+	a.mu.Lock()
+	a.sessions = make(map[string]sessionEntry)
+	a.mu.Unlock()
+}
+
+func (a *authManager) IsRateLimited(ip string) (bool, time.Duration) {
+	if ip == "" {
+		return false, 0
+	}
+	now := time.Now().UTC()
+	a.mu.RLock()
+	entry, ok := a.failedLogins[ip]
+	a.mu.RUnlock()
+	if !ok {
+		return false, 0
+	}
+	if now.After(entry.resetAt) {
+		a.mu.Lock()
+		if cur, exists := a.failedLogins[ip]; exists && now.After(cur.resetAt) {
+			delete(a.failedLogins, ip)
+		}
+		a.mu.Unlock()
+		return false, 0
+	}
+	if entry.count >= maxLoginFailures {
+		return true, time.Until(entry.resetAt)
+	}
+	return false, 0
+}
+
+func (a *authManager) RecordLoginFailure(ip string) {
+	if ip == "" {
+		return
+	}
+	now := time.Now().UTC()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	entry, ok := a.failedLogins[ip]
+	if !ok || now.After(entry.resetAt) {
+		if len(a.failedLogins) >= maxFailedIPs {
+			for k, v := range a.failedLogins {
+				if now.After(v.resetAt) {
+					delete(a.failedLogins, k)
+				}
+			}
+			if len(a.failedLogins) >= maxFailedIPs {
+				var oldestKey string
+				var oldestReset time.Time
+				for k, v := range a.failedLogins {
+					if oldestKey == "" || v.resetAt.Before(oldestReset) {
+						oldestKey = k
+						oldestReset = v.resetAt
+					}
+				}
+				if oldestKey != "" {
+					delete(a.failedLogins, oldestKey)
+				}
+			}
+		}
+		a.failedLogins[ip] = loginFailEntry{count: 1, resetAt: now.Add(loginLockWindow)}
+		return
+	}
+	entry.count++
+	a.failedLogins[ip] = entry
+}
+
+func (a *authManager) ClearLoginFailures(ip string) {
+	if ip == "" {
+		return
+	}
+	a.mu.Lock()
+	delete(a.failedLogins, ip)
+	a.mu.Unlock()
+}
+
+func extractRemoteIP(remoteAddr string) string {
+	raw := strings.TrimSpace(remoteAddr)
+	if raw == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.Trim(raw, "[]")
+	if idx := strings.IndexByte(raw, '%'); idx >= 0 {
+		raw = raw[:idx]
+	}
+	if addr, err := netip.ParseAddr(raw); err == nil {
+		return addr.Unmap().String()
+	}
+	return raw
+}
+
+// isPrivateOrLoopback reports whether remoteAddr belongs to loopback, RFC1918/ULA private LAN, or link-local ranges.
+func isPrivateOrLoopback(remoteAddr string) bool {
+	ipStr := extractRemoteIP(remoteAddr)
+	if ipStr == "" {
+		return false
+	}
+	addr, err := netip.ParseAddr(ipStr)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
+// effectiveClientIP returns the real client IP for rate-limiting and public-access checks.
+// When the direct peer is a private/loopback reverse proxy (e.g. Caddy on OPNsense) sending X-Forwarded-For,
+// it extracts the rightmost non-private IP (or leftmost IP if all hops are private).
+// For public direct peers, X-Forwarded-For is completely ignored to prevent IP spoofing.
+func effectiveClientIP(r *http.Request) string {
+	directIP := extractRemoteIP(r.RemoteAddr)
+	if !isPrivateOrLoopback(r.RemoteAddr) {
+		return directIP
+	}
+	xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+	if xff == "" {
+		return directIP
+	}
+	parts := strings.Split(xff, ",")
+	var firstValid string
+	for i := len(parts) - 1; i >= 0; i-- {
+		raw := strings.TrimSpace(parts[i])
+		if raw == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(raw)
+		if err != nil {
+			continue
+		}
+		addr = addr.Unmap()
+		if !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() {
+			return addr.String()
+		}
+		firstValid = addr.String()
+	}
+	if firstValid != "" {
+		return firstValid
+	}
+	return directIP
+}
+
+func isEffectiveClientPrivate(r *http.Request) bool {
+	if !isPrivateOrLoopback(r.RemoteAddr) {
+		return false
+	}
+	return isPrivateOrLoopback(effectiveClientIP(r))
+}
+
+func isRequestHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if isPrivateOrLoopback(r.RemoteAddr) {
+		xfp := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+		if strings.EqualFold(xfp, "https") {
+			return true
+		}
+	}
+	return false
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		Expires:  expires,
+		MaxAge:   int(sessionTTL.Seconds()),
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		Secure:   isRequestHTTPS(r),
+	})
+}
+
+func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		Expires:  time.Unix(0, 0),
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		Secure:   isRequestHTTPS(r),
+	})
+}
+
+func readSessionCookie(r *http.Request) string {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(c.Value)
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Security response headers for Admin UI and API.
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		if isRequestHTTPS(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+
+		// Reject raw path-traversal segments before evaluating any route exemptions.
+		if strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.RawPath, "..") {
+			writeError(w, http.StatusBadRequest, "Ungültiger Pfad")
+			return
+		}
+
+		isAPI := strings.HasPrefix(r.URL.Path, "/api/")
+		if isAPI {
+			h.Set("Cache-Control", "no-store")
+		}
+
+		// Public token-authenticated endpoints (/dns-query/<token>, /setup/<token> + /setup.js)
+		// and HMAC-authenticated Multi-Site Cluster endpoints (/api/cluster/sync, /api/cluster/push)
+		// bypass the Admin-UI public-IP guard and Admin session check (they enforce their own cryptographic auth).
+		if strings.HasPrefix(r.URL.Path, "/dns-query/") ||
+			strings.HasPrefix(r.URL.Path, "/setup/") ||
+			r.URL.Path == "/setup.js" ||
+			r.URL.Path == "/api/cluster/sync" ||
+			r.URL.Path == "/api/cluster/push" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// CSRF protection on all state-changing API requests.
+		if isAPI && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete || r.Method == http.MethodPatch) {
+			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+				writeError(w, http.StatusForbidden, "Cross-Site-Anfrage blockiert (CSRF-Schutz)")
+				return
+			}
+			if r.Header.Get(csrfHeaderName) != csrfHeaderValue {
+				writeError(w, http.StatusForbidden, "Fehlender Sicherheits-Header (X-Requested-With: LocalDNS)")
+				return
+			}
+		}
+
+		cfg := s.store.Snapshot()
+		authActive := cfg.Auth.Enabled && cfg.Auth.PasswordHash != ""
+		clientPrivate := isEffectiveClientPrivate(r)
+
+		// Protect unauthenticated Admin UI from public/internet exposure.
+		if !authActive && !clientPrivate {
+			if isAPI {
+				writeError(w, http.StatusForbidden, "Externer Zugriff auf das Admin-Interface ist ohne aktivierten Passwort-Login gesperrt. Bitte im lokalen Netzwerk unter Einstellungen -> Sicherheit ein Passwort festlegen.")
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("<!DOCTYPE html><html lang='de'><head><meta charset='utf-8'><title>403 Zugriff verweigert</title>" +
+				"<style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;margin:0}" +
+				".box{background:#151e30;border:1px solid #23304a;border-radius:12px;padding:28px;max-width:520px}" +
+				"h1{margin:0 0 10px;font-size:20px;color:#f43f5e}p{color:#8b9bb4;line-height:1.5;margin:8px 0}</style></head><body><div class='box'>" +
+				"<h1>403 — Zugriff verweigert</h1>" +
+				"<p>Das LocalDNS Admin-Interface ist aus Sicherheitsgründen von außerhalb des lokalen Netzwerks gesperrt, solange kein Passwort-Login aktiviert ist.</p>" +
+				"<p>Aktiviere im lokalen Netzwerk unter <strong>Einstellungen → Sicherheit &amp; Login</strong> ein Admin-Passwort.</p></div></body></html>"))
+			return
+		}
+
+		// Enforce session authentication on all protected /api/* routes when enabled.
+		if authActive && isAPI {
+			switch r.URL.Path {
+			case "/api/auth/status", "/api/auth/login", "/api/auth/logout":
+				// Public auth endpoints
+			default:
+				if _, ok := s.auth.ValidateSession(readSessionCookie(r)); !ok {
+					writeError(w, http.StatusUnauthorized, "Anmeldung erforderlich")
+					return
+				}
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Snapshot()
+	enabled := cfg.Auth.Enabled && cfg.Auth.PasswordHash != ""
+	authenticated := !enabled
+	username := ""
+
+	if enabled {
+		if u, ok := s.auth.ValidateSession(readSessionCookie(r)); ok {
+			authenticated = true
+			username = u
+		}
+	} else {
+		username = cfg.Auth.Username
+		if username == "" {
+			username = "admin"
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":        enabled,
+		"authenticated":  authenticated,
+		"username":       username,
+		"client_private": isPrivateOrLoopback(r.RemoteAddr),
+	})
+}
+
+func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Snapshot()
+	if !cfg.Auth.Enabled || cfg.Auth.PasswordHash == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated": true,
+			"enabled":       false,
+		})
+		return
+	}
+
+	clientIP := effectiveClientIP(r)
+	if limited, retryAfter := s.auth.IsRateLimited(clientIP); limited {
+		secs := int(retryAfter.Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", secs))
+		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("Zu viele fehlgeschlagene Anmeldeversuche. Bitte in %d Sekunden erneut versuchen.", secs))
+		return
+	}
+
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	expectedUser := cfg.Auth.Username
+	if expectedUser == "" {
+		expectedUser = "admin"
+	}
+	gotUser := strings.TrimSpace(body.Username)
+	userMatch := subtle.ConstantTimeCompare([]byte(gotUser), []byte(expectedUser)) == 1
+
+	hashToCheck := []byte(cfg.Auth.PasswordHash)
+	if !userMatch {
+		hashToCheck = dummyBcryptHash
+	}
+	passErr := bcrypt.CompareHashAndPassword(hashToCheck, []byte(body.Password))
+
+	if !userMatch || passErr != nil {
+		s.auth.RecordLoginFailure(clientIP)
+		log.Printf("[auth] Fehlgeschlagener Login-Versuch von %s (Benutzer: %q)", clientIP, gotUser)
+		writeError(w, http.StatusUnauthorized, "Ungültiger Benutzername oder falsches Passwort")
+		return
+	}
+
+	s.auth.ClearLoginFailures(clientIP)
+	token, exp, err := s.auth.CreateSession(expectedUser)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Sitzung konnte nicht erstellt werden")
+		return
+	}
+	setSessionCookie(w, r, token, exp)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"enabled":       true,
+		"username":      expectedUser,
+	})
+}
+
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if tok := readSessionCookie(r); tok != "" {
+		s.auth.DeleteSession(tok)
+	}
+	clearSessionCookie(w, r)
+	writeJSON(w, http.StatusOK, map[string]any{"logged_out": true})
+}
+
+func (s *Server) handleUpdateAuthPassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled         bool   `json:"enabled"`
+		Username        string `json:"username"`
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	cfg := s.store.Snapshot()
+	currentlyEnabled := cfg.Auth.Enabled && cfg.Auth.PasswordHash != ""
+
+	// Verify current password before modifying or disabling an existing login.
+	if currentlyEnabled {
+		if body.CurrentPassword == "" {
+			writeError(w, http.StatusBadRequest, "Bitte das aktuelle Passwort zur Bestätigung eingeben")
+			return
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(cfg.Auth.PasswordHash), []byte(body.CurrentPassword)); err != nil {
+			writeError(w, http.StatusUnauthorized, "Aktuelles Passwort ist falsch")
+			return
+		}
+	}
+
+	username := strings.TrimSpace(body.Username)
+	if username == "" {
+		username = cfg.Auth.Username
+		if username == "" {
+			username = "admin"
+		}
+	}
+	if len(username) > 64 {
+		writeError(w, http.StatusBadRequest, "Benutzername darf maximal 64 Zeichen lang sein")
+		return
+	}
+
+	if !body.Enabled {
+		if err := s.store.Update(func(c *config.Config) error {
+			c.Auth = config.AuthConfig{
+				Enabled:      false,
+				Username:     username,
+				PasswordHash: "",
+			}
+			return nil
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.auth.InvalidateAllSessions()
+		clearSessionCookie(w, r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":       false,
+			"authenticated": true,
+			"username":      username,
+		})
+		return
+	}
+
+	newHash := cfg.Auth.PasswordHash
+	if body.NewPassword != "" {
+		if len(body.NewPassword) < minPasswordLen {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Passwort muss mindestens %d Zeichen lang sein", minPasswordLen))
+			return
+		}
+		if len(body.NewPassword) > 72 {
+			writeError(w, http.StatusBadRequest, "Passwort darf maximal 72 Zeichen lang sein")
+			return
+		}
+		hashed, err := bcrypt.GenerateFromPassword([]byte(body.NewPassword), bcrypt.DefaultCost)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Passwort-Hash konnte nicht erzeugt werden")
+			return
+		}
+		newHash = string(hashed)
+	} else if newHash == "" {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Bitte ein neues Passwort mit mindestens %d Zeichen angeben", minPasswordLen))
+		return
+	}
+
+	if err := s.store.Update(func(c *config.Config) error {
+		c.Auth = config.AuthConfig{
+			Enabled:      true,
+			Username:     username,
+			PasswordHash: newHash,
+		}
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Rotate sessions on password/auth update and sign the current admin right in.
+	s.auth.InvalidateAllSessions()
+	token, exp, err := s.auth.CreateSession(username)
+	if err == nil {
+		setSessionCookie(w, r, token, exp)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":       true,
+		"authenticated": true,
+		"username":      username,
+	})
+}
+
+// canServeAdminOnPublicPort controls whether a non-proxy request arriving on shared HTTP/HTTPS ports (:80/:443)
+// may reach the admin UI instead of receiving a neutral 404.
+func (s *Server) canServeAdminOnPublicPort(r *http.Request, tlsDomain string) bool {
+	if isEffectiveClientPrivate(r) {
+		return true
+	}
+	normTLS := config.NormalizeDomain(tlsDomain)
+	if normTLS == "" || strings.HasPrefix(normTLS, "*.") {
+		return false
+	}
+	reqHost := r.Host
+	if h, _, err := net.SplitHostPort(reqHost); err == nil {
+		reqHost = h
+	}
+	reqHost = strings.Trim(reqHost, "[]")
+	return config.NormalizeDomain(reqHost) == normTLS
+}
+
+// sanitizeRedirectURI prevents protocol-relative open redirects (e.g. "//evil.com/foo") in Location headers.
+func sanitizeRedirectURI(uri string) string {
+	if uri == "" {
+		return "/"
+	}
+	// Strip CR/LF just in case
+	uri = strings.ReplaceAll(uri, "\r", "")
+	uri = strings.ReplaceAll(uri, "\n", "")
+	for strings.HasPrefix(uri, "//") || strings.HasPrefix(uri, "/\\") {
+		uri = "/" + strings.TrimLeft(uri, "/\\")
+	}
+	if !strings.HasPrefix(uri, "/") {
+		return "/" + uri
+	}
+	return uri
+}

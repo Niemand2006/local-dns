@@ -1,0 +1,46 @@
+# Secrets, local configuration & certificates (NEVER commit!)
+config.json
+*.config.json
+.env
+.env.*
+certs/
+local-dns/certs/
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Runtime caches, logs & backups
+cache/
+local-dns/cache/
+*.log
+*.jsonl
+
+# Build artifacts & binaries
+dist/
+local-dns/dist/
+android-app/dist/
+local-dns/local-dns
+local-dns/local-dns.exe
+*.exe
+*.deb
+*.tar.gz
+*.apk
+*.aab
+
+# Android / Gradle / IDE
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+.idea/
+*.iml
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

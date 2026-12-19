@@ -1,0 +1,729 @@
+package updater
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"local-dns/internal/config"
+	"local-dns/internal/notify"
+)
+
+const (
+	defaultAPIBase     = "https://api.github.com"
+	maxAPIResponseSize = 1 * 1024 * 1024
+	maxSumsSize        = 256 * 1024
+	maxDebDownloadSize = 64 * 1024 * 1024
+	triggerFileName    = ".update-requested"
+	resultFileName     = ".update-result.json"
+)
+
+// Status describes the current update check and installation state for the Web UI.
+type Status struct {
+	Enabled         bool   `json:"enabled"`
+	AutoInstall     bool   `json:"auto_install"`
+	GitHubRepo      string `json:"github_repo"`
+	CurrentVersion  string `json:"current_version"`
+	LatestVersion   string `json:"latest_version,omitempty"`
+	ReleaseURL      string `json:"release_url,omitempty"`
+	ReleaseNotes    string `json:"release_notes,omitempty"`
+	PublishedAt     string `json:"published_at,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	CanSelfUpdate   bool   `json:"can_self_update"`
+	Arch            string `json:"arch"`
+	DebAssetName    string `json:"deb_asset_name,omitempty"`
+	HasSHA256Sums   bool   `json:"has_sha256sums"`
+	LastChecked     string `json:"last_checked,omitempty"`
+	LastError       string `json:"last_error,omitempty"`
+	InstallPending  bool   `json:"install_pending"`
+	LastInstallAt   string `json:"last_install_at,omitempty"`
+	LastInstallMsg  string `json:"last_install_msg,omitempty"`
+	LastInstallErr  string `json:"last_install_err,omitempty"`
+}
+
+type updateRequestFile struct {
+	Version        string `json:"version"`
+	Repo           string `json:"repo"`
+	DebName        string `json:"deb_name"`
+	DebAPIURL      string `json:"deb_api_url"`
+	DebBrowserURL  string `json:"deb_browser_url"`
+	SumsAPIURL     string `json:"sums_api_url"`
+	SumsBrowserURL string `json:"sums_browser_url"`
+	RequestedAt    string `json:"requested_at"`
+}
+
+type updateResultFile struct {
+	Version     string `json:"version"`
+	Success     bool   `json:"success"`
+	Message     string `json:"message,omitempty"`
+	Error       string `json:"error,omitempty"`
+	CompletedAt string `json:"completed_at"`
+}
+
+type ghRelease struct {
+	TagName     string    `json:"tag_name"`
+	HTMLURL     string    `json:"html_url"`
+	Body        string    `json:"body"`
+	PublishedAt string    `json:"published_at"`
+	Draft       bool      `json:"draft"`
+	Prerelease  bool      `json:"prerelease"`
+	Assets      []ghAsset `json:"assets"`
+}
+
+type ghAsset struct {
+	Name               string `json:"name"`
+	URL                string `json:"url"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+// Manager periodically checks GitHub Releases and triggers hardened systemd updates.
+type Manager struct {
+	store          *config.Store
+	currentVersion string
+	notifier       *notify.Manager
+	apiBase        string
+	httpClient     *http.Client
+	arch           string
+	allowInsecure  bool // tests only (httptest local server)
+
+	mu              sync.Mutex
+	latest          *ghRelease
+	debAsset        *ghAsset
+	sumsAsset       *ghAsset
+	lastChecked     time.Time
+	lastError       string
+	lastNotifiedTag string
+	lastAutoTag     string
+	wakeCh          chan struct{}
+}
+
+// New creates a GitHub Releases update manager.
+func New(store *config.Store, currentVersion string, notifier *notify.Manager) *Manager {
+	return &Manager{
+		store:          store,
+		currentVersion: strings.TrimPrefix(strings.TrimSpace(currentVersion), "v"),
+		notifier:       notifier,
+		apiBase:        defaultAPIBase,
+		arch:           runtime.GOARCH,
+		httpClient: &http.Client{
+			Timeout: 20 * time.Second,
+		},
+		wakeCh: make(chan struct{}, 1),
+	}
+}
+
+// Start runs periodic background update checks until ctx is cancelled.
+func (m *Manager) Start(ctx context.Context) {
+	go func() {
+		// Brief startup delay so DNS & networking are fully ready.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(20 * time.Second):
+		}
+
+		for {
+			cfg := m.store.Snapshot().Update
+			if cfg.Enabled && cfg.GitHubRepo != "" {
+				_, _ = m.CheckNow(ctx)
+			}
+
+			hours := cfg.CheckIntervalHours
+			if hours <= 0 {
+				hours = 6
+			}
+			timer := time.NewTimer(time.Duration(hours) * time.Hour)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-m.wakeCh:
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+	}()
+}
+
+// NotifyConfigChanged wakes the background loop after update settings change.
+func (m *Manager) NotifyConfigChanged() {
+	select {
+	case m.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func stateDirForConfig(cfg config.Config) string {
+	cd := strings.TrimSpace(cfg.CacheDir)
+	if cd == "" {
+		return "."
+	}
+	parent := filepath.Dir(filepath.Clean(cd))
+	if parent == "" || parent == "." {
+		return cd
+	}
+	return parent
+}
+
+// CanSelfUpdate reports whether this host supports systemd path-triggered .deb self-updates.
+func CanSelfUpdate() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if os.Getenv("INVOCATION_ID") == "" {
+		return false
+	}
+	if _, err := os.Stat("/usr/bin/dpkg"); err != nil {
+		return false
+	}
+	if _, err := os.Stat("/lib/systemd/system/local-dns-updater.path"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/usr/lib/systemd/system/local-dns-updater.path"); err == nil {
+		return true
+	}
+	return false
+}
+
+// CheckNow queries the configured GitHub repository for the latest release.
+func (m *Manager) CheckNow(ctx context.Context) (Status, error) {
+	snap := m.store.Snapshot()
+	uc := snap.Update
+	if uc.GitHubRepo == "" {
+		err := errors.New("kein GitHub-Repository konfiguriert")
+		m.mu.Lock()
+		m.lastError = err.Error()
+		m.lastChecked = time.Now().UTC()
+		m.mu.Unlock()
+		return m.Status(), err
+	}
+
+	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", strings.TrimRight(m.apiBase, "/"), uc.GitHubRepo)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return m.Status(), err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "LocalDNS/"+m.currentVersion)
+	if uc.GitHubToken != "" {
+		req.Header.Set("Authorization", "Bearer "+uc.GitHubToken)
+	}
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		m.recordCheckErr(fmt.Errorf("GitHub-Abfrage fehlgeschlagen: %w", err))
+		return m.Status(), err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseSize))
+	if err != nil {
+		m.recordCheckErr(err)
+		return m.Status(), err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		err = fmt.Errorf("kein GitHub-Release unter %s gefunden (oder privates Repo ohne Token)", uc.GitHubRepo)
+		m.recordCheckErr(err)
+		return m.Status(), err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		err = fmt.Errorf("GitHub-API Fehler (HTTP %d)", resp.StatusCode)
+		m.recordCheckErr(err)
+		return m.Status(), err
+	}
+
+	var rel ghRelease
+	if err := json.Unmarshal(body, &rel); err != nil {
+		m.recordCheckErr(fmt.Errorf("GitHub-Antwort ungültig: %w", err))
+		return m.Status(), err
+	}
+	if rel.TagName == "" {
+		err = errors.New("GitHub-Release enthält kein tag_name")
+		m.recordCheckErr(err)
+		return m.Status(), err
+	}
+
+	deb, sums := selectReleaseAssets(rel.Assets, m.arch)
+
+	m.mu.Lock()
+	m.latest = &rel
+	m.debAsset = deb
+	m.sumsAsset = sums
+	m.lastChecked = time.Now().UTC()
+	m.lastError = ""
+	newer := CompareVersions(rel.TagName, m.currentVersion) > 0
+	shouldNotify := newer && uc.NotifyOnUpdate && m.lastNotifiedTag != rel.TagName
+	if shouldNotify {
+		m.lastNotifiedTag = rel.TagName
+	}
+	shouldAutoInstall := newer && uc.Enabled && uc.AutoInstall && deb != nil && sums != nil && m.lastAutoTag != rel.TagName && CanSelfUpdate()
+	if shouldAutoInstall {
+		m.lastAutoTag = rel.TagName
+	}
+	m.mu.Unlock()
+
+	if shouldNotify && m.notifier != nil {
+		m.notifier.NotifyAsync(notify.Message{
+			Event: notify.EventUpdate,
+			Level: notify.LevelInfo,
+			Title: fmt.Sprintf("LocalDNS Update verfügbar: %s", rel.TagName),
+			Body:  fmt.Sprintf("Aktuell installiert: v%s · Neu verfügbar: %s (%s)", m.currentVersion, rel.TagName, uc.GitHubRepo),
+		})
+	}
+	if shouldAutoInstall {
+		log.Printf("[updater] Neue Version %s erkannt (aktuell v%s) — stoße automatisches Update an...", rel.TagName, m.currentVersion)
+		if _, ierr := m.RequestInstall(ctx); ierr != nil {
+			log.Printf("[updater] Auto-Update-Trigger fehlgeschlagen: %v", ierr)
+		}
+	}
+
+	return m.Status(), nil
+}
+
+func (m *Manager) recordCheckErr(err error) {
+	m.mu.Lock()
+	m.lastChecked = time.Now().UTC()
+	m.lastError = err.Error()
+	m.mu.Unlock()
+}
+
+// RequestInstall writes the trigger file watched by local-dns-updater.path so systemd
+// performs the SHA256-verified .deb upgrade outside the unprivileged DNS process.
+func (m *Manager) RequestInstall(ctx context.Context) (Status, error) {
+	st := m.Status()
+	if st.LatestVersion == "" {
+		var err error
+		st, err = m.CheckNow(ctx)
+		if err != nil {
+			return st, err
+		}
+	}
+	if !st.UpdateAvailable {
+		return st, fmt.Errorf("LocalDNS ist bereits aktuell (v%s)", m.currentVersion)
+	}
+
+	m.mu.Lock()
+	rel := m.latest
+	deb := m.debAsset
+	sums := m.sumsAsset
+	m.mu.Unlock()
+
+	if rel == nil || deb == nil || sums == nil {
+		return m.Status(), fmt.Errorf("im Release %s fehlen das passende .deb (%s) oder SHA256SUMS.txt", st.LatestVersion, m.arch)
+	}
+
+	snap := m.store.Snapshot()
+	dir := stateDirForConfig(snap)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return m.Status(), fmt.Errorf("Update-Verzeichnis nicht beschreibbar: %w", err)
+	}
+
+	reqPayload := updateRequestFile{
+		Version:        strings.TrimPrefix(rel.TagName, "v"),
+		Repo:           snap.Update.GitHubRepo,
+		DebName:        deb.Name,
+		DebAPIURL:      deb.URL,
+		DebBrowserURL:  deb.BrowserDownloadURL,
+		SumsAPIURL:     sums.URL,
+		SumsBrowserURL: sums.BrowserDownloadURL,
+		RequestedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	raw, err := json.MarshalIndent(reqPayload, "", "  ")
+	if err != nil {
+		return m.Status(), err
+	}
+
+	trigPath := filepath.Join(dir, triggerFileName)
+	tmpPath := trigPath + ".tmp"
+	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+		return m.Status(), fmt.Errorf("Update-Trigger konnte nicht geschrieben werden: %w", err)
+	}
+	if err := os.Rename(tmpPath, trigPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return m.Status(), err
+	}
+
+	log.Printf("[updater] Update auf v%s (%s) angefordert — warte auf local-dns-updater.service...", reqPayload.Version, reqPayload.DebName)
+	return m.Status(), nil
+}
+
+// Status returns the combined live release state and last systemd updater result.
+func (m *Manager) Status() Status {
+	snap := m.store.Snapshot()
+	dir := stateDirForConfig(snap)
+
+	m.mu.Lock()
+	st := Status{
+		Enabled:        snap.Update.Enabled,
+		AutoInstall:    snap.Update.AutoInstall,
+		GitHubRepo:     snap.Update.GitHubRepo,
+		CurrentVersion: "v" + m.currentVersion,
+		CanSelfUpdate:  CanSelfUpdate(),
+		Arch:           m.arch,
+		LastError:      m.lastError,
+	}
+	if !m.lastChecked.IsZero() {
+		st.LastChecked = m.lastChecked.Format(time.RFC3339)
+	}
+	if m.latest != nil {
+		st.LatestVersion = m.latest.TagName
+		st.ReleaseURL = m.latest.HTMLURL
+		st.ReleaseNotes = strings.TrimSpace(m.latest.Body)
+		st.PublishedAt = m.latest.PublishedAt
+		st.UpdateAvailable = CompareVersions(m.latest.TagName, m.currentVersion) > 0
+	}
+	if m.debAsset != nil {
+		st.DebAssetName = m.debAsset.Name
+	}
+	st.HasSHA256Sums = m.sumsAsset != nil
+	m.mu.Unlock()
+
+	if _, err := os.Stat(filepath.Join(dir, triggerFileName)); err == nil {
+		st.InstallPending = true
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, resultFileName)); err == nil {
+		var res updateResultFile
+		if json.Unmarshal(raw, &res) == nil {
+			st.LastInstallAt = res.CompletedAt
+			st.LastInstallMsg = res.Message
+			st.LastInstallErr = res.Error
+		}
+	}
+	return st
+}
+
+func selectReleaseAssets(assets []ghAsset, arch string) (deb *ghAsset, sums *ghAsset) {
+	wantSuffix := "_" + arch + ".deb"
+	for i := range assets {
+		a := assets[i]
+		name := strings.TrimSpace(a.Name)
+		if strings.EqualFold(name, "SHA256SUMS.txt") {
+			cp := a
+			sums = &cp
+		} else if strings.HasPrefix(name, "local-dns_") && strings.HasSuffix(name, wantSuffix) {
+			cp := a
+			deb = &cp
+		}
+	}
+	return deb, sums
+}
+
+// CompareVersions compares two semver strings (with optional leading "v").
+// Returns 1 if a > b, -1 if a < b, 0 if equal.
+func CompareVersions(a, b string) int {
+	pa := parseSemver(a)
+	pb := parseSemver(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] > pb[i] {
+			return 1
+		}
+		if pa[i] < pb[i] {
+			return -1
+		}
+	}
+	return 0
+}
+
+func parseSemver(raw string) [3]int {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "v")
+	s = strings.TrimPrefix(s, "V")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	var out [3]int
+	for i := 0; i < 3 && i < len(parts); i++ {
+		if n, err := strconv.Atoi(parts[i]); err == nil && n >= 0 {
+			out[i] = n
+		}
+	}
+	return out
+}
+
+// RunPendingUpdate executes a queued .deb update from <stateDir>/.update-requested.
+// Invoked by the hardened root-owned local-dns-updater.service via `local-dns -run-update`.
+func RunPendingUpdate(ctx context.Context, cfg config.Config, currentVersion string) error {
+	return runPendingUpdateWithHooks(ctx, cfg, currentVersion, false, func(debPath string) error {
+		cmd := exec.CommandContext(ctx, "/usr/bin/dpkg", "-i", debPath)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("dpkg -i fehlgeschlagen: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	})
+}
+
+func runPendingUpdateWithHooks(
+	ctx context.Context,
+	cfg config.Config,
+	currentVersion string,
+	allowLocalHTTP bool,
+	installDeb func(debPath string) error,
+) error {
+	dir := stateDirForConfig(cfg)
+	trigPath := filepath.Join(dir, triggerFileName)
+	resPath := filepath.Join(dir, resultFileName)
+
+	raw, err := os.ReadFile(trigPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	// Always consume the trigger file so a broken release never causes an endless restart loop.
+	defer func() { _ = os.Remove(trigPath) }()
+
+	var req updateRequestFile
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeUpdateResult(resPath, updateResultFile{
+			Success:     false,
+			Error:       "Ungültige Update-Anfrage: " + err.Error(),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return err
+	}
+
+	if CompareVersions(req.Version, currentVersion) <= 0 {
+		msg := fmt.Sprintf("Version v%s ist bereits installiert", currentVersion)
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     true,
+			Message:     msg,
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return nil
+	}
+
+	token := strings.TrimSpace(cfg.Update.GitHubToken)
+	client := buildVerifiedDownloadClient(allowLocalHTTP)
+
+	sumsURL := pickAssetURL(req.SumsAPIURL, req.SumsBrowserURL, token)
+	debURL := pickAssetURL(req.DebAPIURL, req.DebBrowserURL, token)
+
+	sumsBytes, err := downloadAssetBytes(ctx, client, sumsURL, token, currentVersion, maxSumsSize, allowLocalHTTP)
+	if err != nil {
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     false,
+			Error:       "SHA256SUMS.txt Download fehlgeschlagen: " + err.Error(),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return err
+	}
+	expectedHash, ok := findSHA256ForFile(string(sumsBytes), req.DebName)
+	if !ok {
+		err = fmt.Errorf("keine SHA256-Prüfsumme für %q in SHA256SUMS.txt gefunden", req.DebName)
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     false,
+			Error:       err.Error(),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return err
+	}
+
+	tmpDir, err := os.MkdirTemp("", "localdns-update-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	debPath := filepath.Join(tmpDir, filepath.Base(req.DebName))
+	gotHash, err := downloadAssetToFile(ctx, client, debURL, token, currentVersion, debPath, maxDebDownloadSize, allowLocalHTTP)
+	if err != nil {
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     false,
+			Error:       ".deb Download fehlgeschlagen: " + err.Error(),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return err
+	}
+
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(gotHash)), []byte(strings.ToLower(expectedHash))) != 1 {
+		err = fmt.Errorf("SHA256-Prüfung fehlgeschlagen für %s (erwartet %s, erhalten %s)", req.DebName, expectedHash, gotHash)
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     false,
+			Error:       err.Error(),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return err
+	}
+
+	// Write optimistic result before dpkg restarts local-dns.service; overwrite on install error.
+	if err := installDeb(debPath); err != nil {
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     false,
+			Error:       err.Error(),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return err
+	}
+
+	writeUpdateResult(resPath, updateResultFile{
+		Version:     req.Version,
+		Success:     true,
+		Message:     fmt.Sprintf("Erfolgreich auf v%s aktualisiert (SHA256 verifiziert)", req.Version),
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	return nil
+}
+
+func pickAssetURL(apiURL, browserURL, token string) string {
+	// Private repos require the GitHub API asset endpoint with Accept: application/octet-stream + Bearer token.
+	if token != "" && strings.TrimSpace(apiURL) != "" {
+		return strings.TrimSpace(apiURL)
+	}
+	if strings.TrimSpace(browserURL) != "" {
+		return strings.TrimSpace(browserURL)
+	}
+	return strings.TrimSpace(apiURL)
+}
+
+func isAllowedGitHubURL(raw string, allowLocalHTTP bool) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("ungültige Download-URL %q", raw)
+	}
+	host := strings.ToLower(u.Hostname())
+	if allowLocalHTTP && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+		return nil
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("unsicheres Schema %q (nur https:// erlaubt)", u.Scheme)
+	}
+	if host == "github.com" || host == "api.github.com" || host == "objects.githubusercontent.com" ||
+		host == "release-assets.githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com") {
+		return nil
+	}
+	return fmt.Errorf("Download-Host %q ist nicht erlaubt (nur offizielle GitHub-Hosts)", host)
+}
+
+func buildVerifiedDownloadClient(allowLocalHTTP bool) *http.Client {
+	return &http.Client{
+		Timeout: 120 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("zu viele Weiterleitungen beim Download")
+			}
+			if err := isAllowedGitHubURL(req.URL.String(), allowLocalHTTP); err != nil {
+				return err
+			}
+			// Never leak the GitHub Bearer token to redirected CDN/S3 download hosts.
+			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				req.Header.Del("Authorization")
+			}
+			return nil
+		},
+	}
+}
+
+func newAssetRequest(ctx context.Context, targetURL, token, currentVersion string, allowLocalHTTP bool) (*http.Request, error) {
+	if err := isAllowedGitHubURL(targetURL, allowLocalHTTP); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "LocalDNS/"+currentVersion)
+	req.Header.Set("Accept", "application/octet-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req, nil
+}
+
+func downloadAssetBytes(ctx context.Context, client *http.Client, targetURL, token, currentVersion string, limit int64, allowLocalHTTP bool) ([]byte, error) {
+	req, err := newAssetRequest(ctx, targetURL, token, currentVersion, allowLocalHTTP)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d beim Laden von %s", resp.StatusCode, targetURL)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
+}
+
+func downloadAssetToFile(ctx context.Context, client *http.Client, targetURL, token, currentVersion, destPath string, limit int64, allowLocalHTTP bool) (string, error) {
+	req, err := newAssetRequest(ctx, targetURL, token, currentVersion, allowLocalHTTP)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d beim Laden von %s", resp.StatusCode, targetURL)
+	}
+
+	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if n > limit {
+		return "", fmt.Errorf("Datei überschreitet maximale Größe von %d Bytes", limit)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func findSHA256ForFile(sumsText, filename string) (string, bool) {
+	want := filepath.Base(strings.TrimSpace(filename))
+	for _, line := range strings.Split(sumsText, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		digest := strings.ToLower(fields[0])
+		name := strings.TrimPrefix(fields[1], "*")
+		if len(digest) == 64 && filepath.Base(name) == want {
+			return digest, true
+		}
+	}
+	return "", false
+}
+
+func writeUpdateResult(path string, res updateResultFile) {
+	raw, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, raw, 0o644) == nil {
+		_ = os.Rename(tmp, path)
+	}
+}
