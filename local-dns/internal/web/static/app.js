@@ -287,6 +287,7 @@
     }
     if (view === "cluster") loadCluster();
     if (view === "diagnostics") {
+      loadUpstreamStats();
       const domEl = document.getElementById("diag-reach-domain");
       if (domEl && !domEl.value) {
         api("/api/remote-dns").then((d) => {
@@ -2456,6 +2457,8 @@
     try {
       const data = await api("/api/settings");
       document.getElementById("settings-upstreams").value = (data.upstreams || []).join("\n");
+      const smartEl = document.getElementById("settings-smart-upstream");
+      if (smartEl) smartEl.checked = data.smart_upstream_enabled !== false;
       document.getElementById("settings-blockmode").value = data.block_mode || "null";
       document.getElementById("settings-router").value = data.router_addr || "";
       document.getElementById("settings-autoupdate").value = String(data.auto_update_hours ?? 24);
@@ -4107,6 +4110,80 @@
     }
   }
 
+  function renderUpstreamStats(data) {
+    const tbody = document.getElementById("diag-upstreams-tbody");
+    const badge = document.getElementById("diag-smart-badge");
+    if (!tbody) return;
+    const list = (data && data.upstreams) || [];
+    const smart = Boolean(data && data.smart_upstream_enabled);
+    if (badge) {
+      badge.className = smart ? "badge badge-allowed" : "badge badge-type";
+      badge.textContent = smart ? "Smart-Fastest aktiv" : "Feste Reihenfolge";
+    }
+    if (!list.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Keine Upstream-DNS-Server konfiguriert.</td></tr>`;
+      return;
+    }
+    const protoLabels = { doh: "DoH (HTTPS)", dot: "DoT (TLS)", udp: "UDP/TCP" };
+    tbody.innerHTML = list
+      .map((u) => {
+        const statusParts = [];
+        if (u.preferred) {
+          statusParts.push(`<span class="badge badge-allowed" title="Wird aktuell bevorzugt abgefragt">★ Aktiv</span>`);
+        }
+        if (u.consecutive_failures > 0) {
+          statusParts.push(`<span class="badge badge-blocked" title="${escapeHtml(u.last_error || "Fehler")}">Fehler (${u.consecutive_failures})</span>`);
+        } else if (u.success_count > 0) {
+          statusParts.push(`<span class="badge badge-allowed">OK</span>`);
+        } else {
+          statusParts.push(`<span class="badge badge-type">Ungeprüft</span>`);
+        }
+        const fmtMs = (v, has) => (has ? `${Number(v || 0).toFixed(1)} ms` : "—");
+        const measured = u.success_count > 0;
+        const minMax = measured ? `${Number(u.min_latency_ms).toFixed(1)} / ${Number(u.max_latency_ms).toFixed(1)} ms` : "—";
+        return `
+          <tr>
+            <td class="mono">${escapeHtml(u.address)}</td>
+            <td><span class="badge badge-local">${escapeHtml(protoLabels[u.protocol] || u.protocol)}</span></td>
+            <td><div class="tag-list">${statusParts.join("")}</div></td>
+            <td class="mono"><strong>${fmtMs(u.avg_latency_ms, measured)}</strong></td>
+            <td class="mono">${fmtMs(u.last_latency_ms, measured || u.error_count > 0)}</td>
+            <td class="mono muted">${escapeHtml(minMax)}</td>
+            <td class="mono">${formatNumber(u.success_count || 0)} / ${formatNumber(u.error_count || 0)}</td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  async function loadUpstreamStats() {
+    try {
+      const data = await api("/api/diagnostics/upstreams");
+      renderUpstreamStats(data);
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  function updateMikroTikRedirectWizard() {
+    const outEl = document.getElementById("mt-wiz-output");
+    if (!outEl) return;
+    const ip = (document.getElementById("mt-wiz-ip")?.value || "").trim() || "192.168.1.3";
+    const cidr = (document.getElementById("mt-wiz-cidr")?.value || "").trim() || "192.168.1.0/24";
+    const lines = [
+      `# LocalDNS: Transparente Port-53-Umleitung (RouterOS v7)`,
+      `# 1. LocalDNS selbst von der Umleitung ausnehmen (verhindert Endlosschleife):`,
+      `/ip/firewall/nat/add chain=dstnat action=accept protocol=udp dst-port=53 src-address=${ip} comment="LocalDNS Bypass UDP"`,
+      `/ip/firewall/nat/add chain=dstnat action=accept protocol=tcp dst-port=53 src-address=${ip} comment="LocalDNS Bypass TCP"`,
+      `# 2. Alle uebrigen DNS-Anfragen im Subnetz auf ${ip}:53 umleiten:`,
+      `/ip/firewall/nat/add chain=dstnat action=dst-nat to-addresses=${ip} to-ports=53 protocol=udp dst-port=53 src-address=${cidr} dst-address=!${ip} comment="LocalDNS Redirect UDP"`,
+      `/ip/firewall/nat/add chain=dstnat action=dst-nat to-addresses=${ip} to-ports=53 protocol=tcp dst-port=53 src-address=${cidr} dst-address=!${ip} comment="LocalDNS Redirect TCP"`,
+      `# 3. Hairpin-NAT (damit Clients im selben Subnetz die Antwort akzeptieren):`,
+      `/ip/firewall/nat/add chain=srcnat action=masquerade protocol=udp dst-port=53 src-address=${cidr} dst-address=${ip} comment="LocalDNS Hairpin UDP"`,
+      `/ip/firewall/nat/add chain=srcnat action=masquerade protocol=tcp dst-port=53 src-address=${cidr} dst-address=${ip} comment="LocalDNS Hairpin TCP"`,
+    ];
+    outEl.textContent = lines.join("\n");
+  }
+
   // --- MikroTik RouterOS v7 DHCP, ARP, Neighbors & DNS Sync ---
   function renderMikroTikGroupActions(macLower, ip, curName, hint, sourceLabel, dev, groups) {
     if (!macLower) {
@@ -4466,6 +4543,8 @@
     document.getElementById("mt-register-dns").checked = c.register_dns !== false;
     document.getElementById("mt-bound-only").checked = c.include_bound_only !== false;
     document.getElementById("mt-use-comment").checked = Boolean(c.use_comment_as_name);
+    const wbCb = document.getElementById("mt-write-back-comments");
+    if (wbCb) wbCb.checked = Boolean(c.write_back_comments);
     document.getElementById("mt-sync-static").checked = Boolean(c.sync_static_dns);
     const arpCb = document.getElementById("mt-sync-arp");
     if (arpCb) arpCb.checked = Boolean(c.sync_arp);
@@ -4547,6 +4626,11 @@
     renderMikroTikLeases();
     renderMikroTikARP();
     renderMikroTikNeighbors();
+    const wizIp = document.getElementById("mt-wiz-ip");
+    if (wizIp && !wizIp.value && window.location.hostname && /^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname)) {
+      wizIp.value = window.location.hostname;
+    }
+    updateMikroTikRedirectWizard();
   }
 
   async function loadMikroTik() {
@@ -5526,6 +5610,7 @@
         .value.split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
+      const smartUpstreamEnabled = document.getElementById("settings-smart-upstream")?.checked !== false;
       const blockMode = document.getElementById("settings-blockmode").value;
       const routerAddr = document.getElementById("settings-router").value.trim();
       const autoUpdateHours = parseInt(document.getElementById("settings-autoupdate").value, 10) || 0;
@@ -5554,6 +5639,7 @@
           method: "PUT",
           body: JSON.stringify({
             upstreams,
+            smart_upstream_enabled: smartUpstreamEnabled,
             block_mode: blockMode,
             router_addr: routerAddr,
             auto_update_hours: autoUpdateHours,
@@ -6524,7 +6610,26 @@
       }
     });
 
-    // Diagnose-Center controls (dig lookup & 443/853 reachability self-check)
+    // Diagnose-Center controls (upstream latency monitor, dig lookup & 443/853 reachability self-check)
+    const probeUpBtn = document.getElementById("btn-diag-probe-upstreams");
+    if (probeUpBtn) {
+      probeUpBtn.addEventListener("click", async () => {
+        const orig = probeUpBtn.textContent;
+        probeUpBtn.disabled = true;
+        probeUpBtn.textContent = "Messe...";
+        try {
+          const res = await api("/api/diagnostics/upstreams/probe", { method: "POST" });
+          renderUpstreamStats(res);
+          toast("Upstream-Latenz aktualisiert", "success");
+        } catch (err) {
+          toast(`Messung fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          probeUpBtn.disabled = false;
+          probeUpBtn.textContent = orig;
+        }
+      });
+    }
+
     document.getElementById("diag-dns-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const btn = document.getElementById("btn-diag-dns-run");
@@ -6893,6 +6998,7 @@
         register_dns: document.getElementById("mt-register-dns").checked,
         include_bound_only: document.getElementById("mt-bound-only").checked,
         use_comment_as_name: document.getElementById("mt-use-comment").checked,
+        write_back_comments: Boolean(document.getElementById("mt-write-back-comments") && document.getElementById("mt-write-back-comments").checked),
         sync_static_dns: document.getElementById("mt-sync-static").checked,
         sync_arp: Boolean(document.getElementById("mt-sync-arp") && document.getElementById("mt-sync-arp").checked),
         sync_neighbors: Boolean(document.getElementById("mt-sync-neighbors") && document.getElementById("mt-sync-neighbors").checked),
@@ -6946,6 +7052,24 @@
       renderMikroTikARP();
       renderMikroTikNeighbors();
     });
+
+    const wizIpEl = document.getElementById("mt-wiz-ip");
+    const wizCidrEl = document.getElementById("mt-wiz-cidr");
+    const wizCopyBtn = document.getElementById("btn-mt-wiz-copy");
+    if (wizIpEl) wizIpEl.addEventListener("input", updateMikroTikRedirectWizard);
+    if (wizCidrEl) wizCidrEl.addEventListener("input", updateMikroTikRedirectWizard);
+    if (wizCopyBtn) {
+      wizCopyBtn.addEventListener("click", async () => {
+        const text = document.getElementById("mt-wiz-output")?.textContent || "";
+        try {
+          await navigator.clipboard.writeText(text);
+          toast("RouterOS-v7-Regeln in die Zwischenablage kopiert", "success");
+        } catch (_) {
+          toast("Bitte den Text manuell markieren und kopieren", "error");
+        }
+      });
+    }
+    updateMikroTikRedirectWizard();
 
     const mtArpOnlyStatic = document.getElementById("mt-arp-only-static");
     if (mtArpOnlyStatic) {

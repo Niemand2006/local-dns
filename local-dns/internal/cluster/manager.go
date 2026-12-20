@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	AppVersion          = "1.32.0"
+	AppVersion          = "1.33.0"
 	maxClusterBodyBytes = 8 * 1024 * 1024 // 8 MiB
 	hmacSkewTolerance   = 5 * time.Minute
 	pushDebounceDelay   = 2 * time.Second

@@ -1,6 +1,7 @@
 package mikrotik
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -31,6 +33,7 @@ const (
 
 // LeaseInfo describes a single DHCP lease imported from MikroTik RouterOS.
 type LeaseInfo struct {
+	ID               string `json:"id,omitempty"`
 	IP               string `json:"ip"`
 	MAC              string `json:"mac,omitempty"`
 	HostName         string `json:"host_name,omitempty"`
@@ -121,6 +124,7 @@ type dnsEntry struct {
 }
 
 type routerLeaseJSON struct {
+	ID               string `json:".id"`
 	Address          string `json:"address"`
 	ActiveAddress    string `json:"active-address"`
 	MACAddress       string `json:"mac-address"`
@@ -338,15 +342,7 @@ func (m *Manager) SyncNow(ctx context.Context) (Status, error) {
 		return m.Status(), errors.New("keine Sync-Quelle (DHCP, ARP, Nachbarn oder statisches DNS) aktiviert")
 	}
 
-	client := &http.Client{
-		Timeout: httpTimeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: cfg.InsecureSkipVerify,
-			},
-		},
-	}
+	client := m.newHTTPClient(cfg)
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
@@ -475,6 +471,18 @@ func (m *Manager) recordError(ts, msg string) {
 	}
 }
 
+func (m *Manager) newHTTPClient(cfg config.MikroTikConfig) *http.Client {
+	return &http.Client{
+		Timeout: httpTimeout,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: cfg.InsecureSkipVerify,
+			},
+		},
+	}
+}
+
 func fetchRouterOSJSON[T any](ctx context.Context, client *http.Client, cfg config.MikroTikConfig, endpoint string) ([]T, error) {
 	reqURL := strings.TrimRight(cfg.URL, "/") + endpoint
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
@@ -510,6 +518,79 @@ func fetchRouterOSJSON[T any](ctx context.Context, client *http.Client, cfg conf
 		return nil, fmt.Errorf("ungültige RouterOS-JSON-Antwort (läuft RouterOS v7+ mit aktivem www/www-ssl?): %w", err)
 	}
 	return items, nil
+}
+
+// WriteLeaseComment writes a friendly device name back as the DHCP lease comment on MikroTik RouterOS v7.
+// Requires the RouterOS API user to have "write,rest-api" policy permissions.
+func (m *Manager) WriteLeaseComment(ctx context.Context, rawMAC, comment string) error {
+	cfg := m.store.Snapshot().MikroTik
+	if !cfg.Enabled || strings.TrimSpace(cfg.URL) == "" {
+		return errors.New("MikroTik-Sync ist nicht aktiviert")
+	}
+	normMAC, err := config.NormalizeMAC(rawMAC)
+	if err != nil {
+		return err
+	}
+	comment = strings.TrimSpace(comment)
+	if len(comment) > 128 {
+		comment = comment[:128]
+	}
+
+	m.mu.RLock()
+	var leaseID string
+	for _, l := range m.leases {
+		if strings.EqualFold(l.MAC, normMAC) && l.ID != "" {
+			leaseID = l.ID
+			break
+		}
+	}
+	m.mu.RUnlock()
+
+	if leaseID == "" {
+		return fmt.Errorf("kein MikroTik DHCP-Lease mit ID für MAC %s gefunden (bitte erst synchronisieren)", normMAC)
+	}
+
+	client := m.newHTTPClient(cfg)
+	payload, err := json.Marshal(map[string]string{"comment": comment})
+	if err != nil {
+		return err
+	}
+	reqURL := strings.TrimRight(cfg.URL, "/") + "/rest/ip/dhcp-server/lease/" + url.PathEscape(leaseID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, reqURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(cfg.Username, cfg.Password)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("MikroTik-Verbindung fehlgeschlagen: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("Zugriff verweigert (HTTP %d) — für das Zurückschreiben benötigt der RouterOS-Benutzer die Rechte 'read,write,rest-api'", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(body))
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return fmt.Errorf("RouterOS HTTP %d beim Setzen des Kommentars: %s", resp.StatusCode, msg)
+	}
+
+	m.mu.Lock()
+	for i := range m.leases {
+		if m.leases[i].ID == leaseID {
+			m.leases[i].Comment = comment
+		}
+	}
+	m.mu.Unlock()
+	log.Printf("[mikrotik] DHCP-Kommentar für %s (%s) auf %q gesetzt.", normMAC, leaseID, comment)
+	return nil
 }
 
 type ipFilter struct {
@@ -662,6 +743,7 @@ func processLeases(raw []routerLeaseJSON, cfg config.MikroTikConfig, cidrMatcher
 
 		macInfo := devices.LookupMACInfo(normMAC)
 		leases = append(leases, LeaseInfo{
+			ID:          strings.TrimSpace(item.ID),
 			IP:          ipStr,
 			MAC:         normMAC,
 			HostName:    hostRaw,

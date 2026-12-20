@@ -1209,4 +1209,13 @@ func TestV127DeviceIdentificationAPIs(t *testing.T) {
 		!strings.Contains(updRec.Body.String(), `"has_token":true`) {
 		t.Fatalf("PUT /api/updater failed: %d %s", updRec.Code, updRec.Body.String())
 	}
+
+	// 7. Upstream latency monitor endpoint + smart_upstream_enabled setting
+	upReq := httptest.NewRequest(http.MethodGet, "/api/diagnostics/upstreams", nil)
+	upReq.RemoteAddr = "127.0.0.1:50009"
+	upRec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK || !strings.Contains(upRec.Body.String(), `"smart_upstream_enabled":`) || !strings.Contains(upRec.Body.String(), `"upstreams":[`) {
+		t.Fatalf("GET /api/diagnostics/upstreams failed: %d %s", upRec.Code, upRec.Body.String())
+	}
 }

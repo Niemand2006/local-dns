@@ -26,7 +26,7 @@
         </div>
         <div>
           <div class="brand-title">LocalDNS</div>
-          <div class="brand-sub">Network Control <span class="brand-ver">v1.32</span></div>
+          <div class="brand-sub">Network Control <span class="brand-ver">v1.33</span></div>
         </div>
       </div>
 
@@ -1857,6 +1857,10 @@
                     <span>DHCP-Kommentar statt Hostname als Namen bevorzugen</span>
                   </label>
                   <label class="checkbox-label">
+                    <input type="checkbox" id="mt-write-back-comments">
+                    <span><strong>Namen zurückschreiben</strong> (benannte Geräte als DHCP-Kommentar auf MikroTik speichern — benötigt <code>write</code>-Recht)</span>
+                  </label>
+                  <label class="checkbox-label">
                     <input type="checkbox" id="mt-sync-static">
                     <span>Auch statische MikroTik DNS-Einträge (<code>/rest/ip/dns/static</code>) übernehmen</span>
                   </label>
@@ -1872,13 +1876,31 @@
               </div>
 
               <details class="field field-wide" style="border:1px solid var(--border);border-radius:10px;padding:10px 14px;background:var(--surface-2, rgba(255,255,255,0.02))">
-                <summary style="cursor:pointer;font-weight:600;font-size:13px;user-select:none">MikroTik Einrichtungshilfe: Minimalen Read-Only API-Benutzer anlegen</summary>
+                <summary style="cursor:pointer;font-weight:600;font-size:13px;user-select:none">MikroTik Einrichtungshilfe: API-Benutzer &amp; Transparente Port-53-Umleitung (Wizard)</summary>
                 <div style="margin-top:10px;font-size:13px;line-height:1.55">
-                  <p class="muted" style="margin:0 0 8px">Im MikroTik Terminal (WinBox / SSH) reicht ein reiner Lese-Benutzer (nur <code>read</code> + <code>rest-api</code>):</p>
-                  <pre class="mono" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,0.25);overflow-x:auto">/user/group/add name=localdns-ro policy=read,rest-api
+                  <p class="muted" style="margin:0 0 8px">Im MikroTik Terminal (WinBox / SSH) reicht für den Nur-Lese-Sync <code>read,rest-api</code> (für <strong>„Namen zurückschreiben“</strong> zusätzlich <code>write</code>):</p>
+                  <pre class="mono" style="margin:0 0 14px;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,0.25);overflow-x:auto">/user/group/add name=localdns-ro policy=read,rest-api
 /user/add name=localdns group=localdns-ro password="DEIN-SICHERES-PASSWORT"
+# Optional mit Schreibrecht fuer DHCP-Kommentar-Writeback:
+# /user/group/set localdns-ro policy=read,write,rest-api
 # Sicherstellen, dass www oder www-ssl im LAN aktiv ist:
 /ip/service/print where name~"www"</pre>
+
+                  <p style="margin:0 0 8px"><strong>Transparente Port-53-Umleitung (RouterOS v7 Wizard):</strong> Zwingt Geräte mit hartcodiertem DNS (z. B. Smart-TVs, IoT-Geräte, <code>8.8.8.8</code>) automatisch auf deinen LocalDNS-Server — ohne Schleife für LocalDNS selbst.</p>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:10px">
+                    <div class="field">
+                      <label for="mt-wiz-ip">LocalDNS IP-Adresse</label>
+                      <input type="text" id="mt-wiz-ip" placeholder="z. B. 192.168.1.3">
+                    </div>
+                    <div class="field">
+                      <label for="mt-wiz-cidr">LAN-/VLAN-Subnetz (Quelle)</label>
+                      <input type="text" id="mt-wiz-cidr" value="192.168.1.0/24" placeholder="z. B. 192.168.1.0/24">
+                    </div>
+                    <div class="field" style="justify-content:flex-end">
+                      <button type="button" class="btn btn-ghost" id="btn-mt-wiz-copy">Regeln kopieren</button>
+                    </div>
+                  </div>
+                  <pre class="mono" id="mt-wiz-output" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,0.25);overflow-x:auto;font-size:12px"></pre>
                 </div>
               </details>
 
@@ -1994,8 +2016,39 @@
           </article>
         </section>
 
-        <!-- VIEW: Diagnose-Center (dig DNS Lookup & 443/853 Self-Check) -->
+        <!-- VIEW: Diagnose-Center (dig DNS Lookup, Upstream Latency Monitor & 443/853 Self-Check) -->
         <section class="view" id="view-diagnostics">
+          <article class="card table-card">
+            <div class="card-header">
+              <h2>Upstream-Latenz-Monitor &amp; Smart-Fastest-Upstream</h2>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <span class="badge badge-type" id="diag-smart-badge">Prüfe...</span>
+                <button type="button" class="btn btn-primary" id="btn-diag-probe-upstreams">Jetzt messen</button>
+              </div>
+            </div>
+            <p class="muted card-desc" style="padding:0 22px 10px">
+              Misst laufend Antwortzeit (EWMA-Durchschnitt, Min/Max) und Ausfälle für jeden deiner Upstream-DNS-Server (UDP, DoT, DoH). Bei aktiviertem <strong>Smart-Fastest-Upstream</strong> wird automatisch der schnellste gesunde Server bevorzugt.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Upstream-Server</th>
+                    <th>Protokoll</th>
+                    <th>Status</th>
+                    <th>Ø Latenz</th>
+                    <th>Letzte</th>
+                    <th>Min / Max</th>
+                    <th>OK / Fehler</th>
+                  </tr>
+                </thead>
+                <tbody id="diag-upstreams-tbody">
+                  <tr><td colspan="7" class="empty-state">Noch keine Upstream-Messdaten vorhanden.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
           <article class="card">
             <div class="card-header">
               <h2>DNS-Lookup &amp; CNAME-Cloaking Tester (dig im Browser)</h2>
@@ -2419,6 +2472,10 @@
                       <button type="button" class="chip-btn" data-preset="94.140.14.140:53">AdGuard</button>
                     </div>
                   </div>
+                  <label class="checkbox-label" style="margin-top:10px">
+                    <input type="checkbox" id="settings-smart-upstream" checked>
+                    <span><strong>Smart-Fastest-Upstream:</strong> Automatisch den schnellsten gesunden DNS-Server bevorzugen (bei Ausfall sofort umschalten)</span>
+                  </label>
                 </div>
 
                 <div class="field">

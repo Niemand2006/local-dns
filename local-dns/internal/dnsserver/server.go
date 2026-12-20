@@ -926,7 +926,23 @@ func extractRRValue(rr dns.RR) string {
 }
 
 func (s *Server) forwardUpstream(r *dns.Msg, upstreams []string, preferTCP bool) (*dns.Msg, string, error) {
-	return s.resolver.Exchange(r, upstreams, preferTCP)
+	smart := false
+	if s.store != nil {
+		smart = s.store.Snapshot().SmartUpstreamEnabled
+	}
+	return s.resolver.ExchangeSmart(r, upstreams, preferTCP, smart)
+}
+
+// UpstreamStats returns live EWMA latency and health statistics for all configured upstream DNS servers.
+func (s *Server) UpstreamStats() []UpstreamHealth {
+	cfg := s.store.Snapshot()
+	return s.resolver.HealthStats(cfg.Upstreams, cfg.SmartUpstreamEnabled)
+}
+
+// ProbeUpstreams actively probes all configured upstream DNS servers concurrently and returns updated health stats.
+func (s *Server) ProbeUpstreams() []UpstreamHealth {
+	cfg := s.store.Snapshot()
+	return s.resolver.ProbeAll(cfg.Upstreams, cfg.SmartUpstreamEnabled)
 }
 
 func writeDNSReply(w dns.ResponseWriter, req, resp *dns.Msg) {

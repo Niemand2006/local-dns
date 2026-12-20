@@ -302,3 +302,57 @@ func TestMikroTikARPAndNeighborsSync(t *testing.T) {
 		t.Fatalf("expected static ARP device 192.168.10.50 in host mappings, got %+v", syncedHosts)
 	}
 }
+
+func TestMikroTikWriteLeaseComment(t *testing.T) {
+	var patchedPath, patchedComment string
+	mockRouter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/ip/dhcp-server/lease":
+			_, _ = w.Write([]byte(`[
+				{".id":"*1A","address":"192.168.1.40","mac-address":"AA:BB:CC:11:22:33","host-name":"esp32","status":"bound","server":"dhcp-lan","dynamic":"true"}
+			]`))
+		case r.Method == http.MethodPatch && r.URL.RawPath == "/rest/ip/dhcp-server/lease/%2A1A",
+			r.Method == http.MethodPatch && r.URL.Path == "/rest/ip/dhcp-server/lease/*1A":
+			patchedPath = r.URL.Path
+			buf := make([]byte, 512)
+			n, _ := r.Body.Read(buf)
+			patchedComment = string(buf[:n])
+			_, _ = w.Write([]byte(`{".id":"*1A","comment":"Kueche Sensor"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockRouter.Close()
+
+	store, err := config.Load(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	_ = store.Update(func(c *config.Config) error {
+		c.MikroTik = config.MikroTikConfig{
+			Enabled:          true,
+			URL:              mockRouter.URL,
+			Username:         "localdns",
+			Password:         "pw",
+			SyncDHCPLeases:   true,
+			IncludeBoundOnly: true,
+		}
+		return nil
+	})
+
+	mgr := New(store)
+	st, err := mgr.SyncNow(context.Background())
+	if err != nil || len(st.Leases) != 1 || st.Leases[0].ID != "*1A" {
+		t.Fatalf("SyncNow failed to capture lease .id: err=%v leases=%+v", err, st.Leases)
+	}
+	if err := mgr.WriteLeaseComment(context.Background(), "aa:bb:cc:11:22:33", "Kueche Sensor"); err != nil {
+		t.Fatalf("WriteLeaseComment failed: %v", err)
+	}
+	if patchedPath != "/rest/ip/dhcp-server/lease/*1A" || patchedComment == "" {
+		t.Fatalf("unexpected PATCH request: path=%q body=%q", patchedPath, patchedComment)
+	}
+	stAfter := mgr.Status()
+	if stAfter.Leases[0].Comment != "Kueche Sensor" {
+		t.Fatalf("expected updated cached comment 'Kueche Sensor', got %q", stAfter.Leases[0].Comment)
+	}
+}

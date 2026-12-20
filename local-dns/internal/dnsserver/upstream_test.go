@@ -144,3 +144,51 @@ func TestWildcardLocalRecordsAndConditionalForwarding(t *testing.T) {
 		t.Fatalf("expected reverse PTR forward to router, got %q (%v)", srv, ok)
 	}
 }
+
+func TestSmartUpstreamLatencyOrderingAndFailover(t *testing.T) {
+	slowAddr := startMockUpstream(t, func(w dns.ResponseWriter, r *dns.Msg) {
+		time.Sleep(40 * time.Millisecond)
+		resp := new(dns.Msg)
+		resp.SetReply(r)
+		resp.Answer = append(resp.Answer, &dns.A{
+			Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+			A:   net.ParseIP("1.1.1.1").To4(),
+		})
+		_ = w.WriteMsg(resp)
+	})
+	fastAddr := startMockUpstream(t, func(w dns.ResponseWriter, r *dns.Msg) {
+		resp := new(dns.Msg)
+		resp.SetReply(r)
+		resp.Answer = append(resp.Answer, &dns.A{
+			Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+			A:   net.ParseIP("1.1.1.1").To4(),
+		})
+		_ = w.WriteMsg(resp)
+	})
+
+	res := newUpstreamResolver()
+	upstreams := []string{slowAddr, fastAddr}
+	stats := res.ProbeAll(upstreams, true)
+	if len(stats) != 2 {
+		t.Fatalf("expected 2 upstream stats, got %d", len(stats))
+	}
+	if !stats[1].Preferred || stats[0].Preferred {
+		t.Fatalf("expected fast upstream %s to be preferred over slow %s, got %+v", fastAddr, slowAddr, stats)
+	}
+
+	// Next ExchangeSmart call must hit fastAddr first!
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	_, used, err := res.ExchangeSmart(q, upstreams, false, true)
+	if err != nil || used != fastAddr {
+		t.Fatalf("expected ExchangeSmart to pick fast upstream %s, got used=%q err=%v", fastAddr, used, err)
+	}
+
+	// Simulate 2 consecutive failures on fastAddr -> must automatically demote it behind slowAddr
+	res.recordOutcome(fastAddr, 200, net.ErrClosed)
+	res.recordOutcome(fastAddr, 200, net.ErrClosed)
+	_, used2, err2 := res.ExchangeSmart(q, upstreams, false, true)
+	if err2 != nil || used2 != slowAddr {
+		t.Fatalf("expected automatic failover to slowAddr %s, got used=%q err=%v", slowAddr, used2, err2)
+	}
+}

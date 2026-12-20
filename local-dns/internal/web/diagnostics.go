@@ -79,6 +79,30 @@ func parseHistoryDays(raw string) int {
 
 // --- Built-in Diagnose-Center (dig-style DNS Lookup & External 443/853 Self-Check) ---
 
+func (s *Server) handleGetUpstreamStats(w http.ResponseWriter, r *http.Request) {
+	if s.dns == nil {
+		writeError(w, http.StatusServiceUnavailable, "DNS-Server nicht initialisiert")
+		return
+	}
+	cfg := s.store.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"smart_upstream_enabled": cfg.SmartUpstreamEnabled,
+		"upstreams":              s.dns.UpstreamStats(),
+	})
+}
+
+func (s *Server) handleProbeUpstreams(w http.ResponseWriter, r *http.Request) {
+	if s.dns == nil {
+		writeError(w, http.StatusServiceUnavailable, "DNS-Server nicht initialisiert")
+		return
+	}
+	cfg := s.store.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"smart_upstream_enabled": cfg.SmartUpstreamEnabled,
+		"upstreams":              s.dns.ProbeUpstreams(),
+	})
+}
+
 func (s *Server) handleDiagnosticDNS(w http.ResponseWriter, r *http.Request) {
 	if s.dns == nil {
 		writeError(w, http.StatusServiceUnavailable, "DNS-Server nicht initialisiert")

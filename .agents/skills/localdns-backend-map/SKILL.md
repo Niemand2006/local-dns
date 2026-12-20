@@ -50,7 +50,7 @@ Alle Pfade relativ zu `C:\Users\Christian\antigravity\DNS\local-dns\`.
 - `server.go` (~1.250 Z.): `Server`, UDP/TCP-Handler (inkl. Port-53-ACL), Anti-Bypass-Canaries (Firefox DoH, Apple Private Relay, RFC 9462 DDR), Split-Horizon-Local-Records, Temp-Allows, Gruppen-Whitelist, DNS-Rebinding-Schutz (`FindRebindingIP` + Push-Alerts), CNAME-Cloaking (auch auf Cache-Hits), Conditional Forwarding, Blocking (NULL/`NXDOMAIN`), `DiagnosticLookup`
 - `remote.go` (~400 Z.): DoT-Server (Port 853, max. 512 Conns, Fail2Ban-Hooks) & `ServeDoH` (RFC 8484 mit Token-Auth, `isRemote=true`), `RemoteClientStats`
 - `cache.go` (~440 Z.): `dnsCache` mit Min/Max-TTL-Clamping, Single-Flight-Background-Prefetch, Clear-Generation, RFC 8767 Serve-Stale, 3-Tier-Eviction & `CacheStats`
-- `upstream.go` (~270 Z.): `upstreamResolver` (UDP/TCP, DoT, DoH inkl. Bootstrap-Cache)
+- `upstream.go` (~490 Z.): `upstreamResolver` (UDP/TCP, DoT, DoH inkl. Bootstrap-Cache), EWMA-Latenz-Monitor & Smart-Fastest-Upstream (`ExchangeSmart`, `HealthStats`, `ProbeAll`)
 
 ### `internal/blocklist/`
 - `manager.go` (~670 Z.): `Manager`, `Startup`, `IsWhitelisted`, `IsBlocked`, `CheckDomain`, `ParseDomains` (Hosts, Domains, Wildcards, ABP `||domain^`), Regex-Matching, Parent-Domain-Lookup (`matchParentSet`/`matchParentMap`)

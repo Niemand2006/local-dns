@@ -99,6 +99,7 @@ type MikroTikConfig struct {
 	SyncARP            bool     `json:"sync_arp"`                  // Pull /rest/ip/arp (discovers static-IP devices without DHCP)
 	SyncNeighbors      bool     `json:"sync_neighbors"`            // Pull /rest/ip/neighbor (LLDP/MNDP switches, APs, routers)
 	UseCommentAsName   bool     `json:"use_comment_as_name"`       // Prefer DHCP lease comment over client host-name
+	WriteBackComments  bool     `json:"write_back_comments"`       // Optional: write LocalDNS device names back as DHCP lease comments
 	IncludeBoundOnly   bool     `json:"include_bound_only"`       // Only active (bound) leases vs. all static leases
 	RegisterDNS        bool     `json:"register_dns"`             // Serve synced leases as local A & PTR DNS records
 	AllowedServers     []string `json:"allowed_servers,omitempty"` // Optional whitelist of MikroTik DHCP server names (VLANs)
@@ -619,6 +620,7 @@ type Config struct {
 	DNSAddr                  string               `json:"dns_addr"`
 	WebAddr                  string               `json:"web_addr"`
 	Upstreams                []string             `json:"upstreams"`
+	SmartUpstreamEnabled     bool                 `json:"smart_upstream_enabled"`
 	BlockingEnabled          bool                 `json:"blocking_enabled"`
 	CNAMECloakingEnabled     bool                 `json:"cname_cloaking_enabled"`
 	DNSRebindingProtection   bool                 `json:"dns_rebinding_protection"`
@@ -722,7 +724,8 @@ func DefaultConfig() Config {
 	return Config{
 		DNSAddr:              ":53",
 		WebAddr:              ":8080",
-		Upstreams:            []string{"1.1.1.1:53", "9.9.9.9:53", "8.8.8.8:53"},
+		Upstreams:                []string{"1.1.1.1:53", "9.9.9.9:53", "8.8.8.8:53"},
+		SmartUpstreamEnabled:     true,
 		BlockingEnabled:          true,
 		CNAMECloakingEnabled:     true,
 		DNSRebindingProtection:   true,

@@ -230,7 +230,9 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/cluster/peers", s.handleUpsertClusterPeer)
 	mux.HandleFunc("DELETE /api/cluster/peers/{id}", s.handleDeleteClusterPeer)
 
-	// Diagnose-Center (dig-style DNS lookup & external 443/853 reachability check)
+	// Diagnose-Center (dig-style DNS lookup, upstream latency monitor & external 443/853 reachability check)
+	mux.HandleFunc("GET /api/diagnostics/upstreams", s.handleGetUpstreamStats)
+	mux.HandleFunc("POST /api/diagnostics/upstreams/probe", s.handleProbeUpstreams)
 	mux.HandleFunc("POST /api/diagnostics/dns", s.handleDiagnosticDNS)
 	mux.HandleFunc("POST /api/diagnostics/reachability", s.handleDiagnosticReachability)
 
@@ -257,6 +259,7 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("GET /api/mikrotik", s.handleGetMikroTik)
 	mux.HandleFunc("PUT /api/mikrotik", s.handleUpdateMikroTik)
 	mux.HandleFunc("POST /api/mikrotik/sync", s.handleSyncMikroTikNow)
+	mux.HandleFunc("POST /api/mikrotik/write-comment", s.handleWriteMikroTikComment)
 
 	// Token-protected DoH endpoint (RFC 8484) & short-lived mobile QR setup page
 	dohHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -1184,6 +1187,15 @@ func (s *Server) handleUpsertDevice(w http.ResponseWriter, r *http.Request) {
 
 	s.devices.Rebuild()
 	cfg := s.store.Snapshot()
+	if s.mikrotik != nil && cfg.MikroTik.Enabled && cfg.MikroTik.WriteBackComments && dev.Name != "" {
+		go func(targetMAC, targetName string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			if err := s.mikrotik.WriteLeaseComment(ctx, targetMAC, targetName); err != nil {
+				log.Printf("[mikrotik] Warnung beim Zurückschreiben des Namens für %s: %v", targetMAC, err)
+			}
+		}(dev.MAC, dev.Name)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"devices":         cfg.Devices,
 		"discovered":      s.enrichDiscoveredClients(s.devices.DiscoveredClients()),
@@ -1798,6 +1810,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"https_addr":                    cfg.TLS.HTTPSAddr,
 		"cache_dir":                     cfg.CacheDir,
 		"upstreams":                     cfg.Upstreams,
+		"smart_upstream_enabled":        cfg.SmartUpstreamEnabled,
 		"block_mode":                    cfg.BlockMode,
 		"blocking_enabled":              cfg.BlockingEnabled,
 		"cname_cloaking_enabled":        cfg.CNAMECloakingEnabled,
@@ -1825,6 +1838,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Upstreams                []string `json:"upstreams"`
+		SmartUpstreamEnabled     *bool    `json:"smart_upstream_enabled,omitempty"`
 		BlockMode                string   `json:"block_mode"`
 		BlockingEnabled          *bool    `json:"blocking_enabled,omitempty"`
 		CNAMECloakingEnabled     *bool    `json:"cname_cloaking_enabled,omitempty"`
@@ -1884,6 +1898,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.store.Update(func(c *config.Config) error {
 		c.Upstreams = normalized
+		if body.SmartUpstreamEnabled != nil {
+			c.SmartUpstreamEnabled = *body.SmartUpstreamEnabled
+		}
 		c.BlockMode = body.BlockMode
 		if body.BlockingEnabled != nil {
 			c.BlockingEnabled = *body.BlockingEnabled
@@ -1971,6 +1988,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		"https_addr":                    cfg.TLS.HTTPSAddr,
 		"cache_dir":                     cfg.CacheDir,
 		"upstreams":                     cfg.Upstreams,
+		"smart_upstream_enabled":        cfg.SmartUpstreamEnabled,
 		"block_mode":                    cfg.BlockMode,
 		"blocking_enabled":              cfg.BlockingEnabled,
 		"cname_cloaking_enabled":        cfg.CNAMECloakingEnabled,

@@ -210,3 +210,29 @@ func (s *Server) handleSyncMikroTikNow(w http.ResponseWriter, r *http.Request) {
 		"devices":      snap.Devices,
 	})
 }
+
+func (s *Server) handleWriteMikroTikComment(w http.ResponseWriter, r *http.Request) {
+	if s.mikrotik == nil {
+		writeError(w, http.StatusInternalServerError, "MikroTik-Manager nicht initialisiert")
+		return
+	}
+	var body struct {
+		MAC     string `json:"mac"`
+		Comment string `json:"comment"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.mikrotik.WriteLeaseComment(ctx, body.MAC, body.Comment); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"mac":     strings.ToLower(strings.TrimSpace(body.MAC)),
+		"comment": strings.TrimSpace(body.Comment),
+	})
+}
