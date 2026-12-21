@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	AppVersion          = "1.34.1"
+	AppVersion          = "1.34.2"
 	maxClusterBodyBytes = 8 * 1024 * 1024 // 8 MiB
 	hmacSkewTolerance   = 5 * time.Minute
 	pushDebounceDelay   = 2 * time.Second
@@ -86,7 +86,8 @@ type SyncPayload struct {
 	ProxyRoutes     []config.ProxyRoute       `json:"proxy_routes"`
 	IPFirewall      IPFirewallSnapshot        `json:"ip_firewall"`
 	Notify          *config.NotifyConfig      `json:"notify,omitempty"`
-	TLSCertHash       string             `json:"tls_cert_hash,omitempty"`
+	HetznerDNS      *config.HetznerDNSConfig  `json:"hetzner_dns,omitempty"`
+	TLSCertHash     string                    `json:"tls_cert_hash,omitempty"`
 	ManagedCertHashes map[string]string  `json:"managed_cert_hashes,omitempty"`
 }
 
@@ -434,6 +435,7 @@ func (m *Manager) BuildBundle() SyncBundle {
 			GeoIPCountries:     snap.Proxy.GeoIPCountries,
 		},
 		Notify:            func() *config.NotifyConfig { cp := snap.Notify; return &cp }(),
+		HetznerDNS:        func() *config.HetznerDNSConfig { cp := snap.HetznerDNS; return &cp }(),
 		TLSCertHash:       certHash,
 		ManagedCertHashes: managedHashes,
 	}
@@ -1253,6 +1255,10 @@ func (m *Manager) ApplyBundle(bundle SyncBundle, direction string) (ApplyReport,
 		if scopes.SyncNotify && bundle.Payload.Notify != nil {
 			c.Notify = *bundle.Payload.Notify
 			report.Sections = append(report.Sections, "Benachrichtigungen")
+		}
+		if scopes.SyncHetznerDNS && bundle.Payload.HetznerDNS != nil {
+			c.HetznerDNS = *bundle.Payload.HetznerDNS
+			report.Sections = append(report.Sections, "Hetzner DNS-API")
 		}
 
 		return nil

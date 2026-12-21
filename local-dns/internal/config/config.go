@@ -561,6 +561,7 @@ type ClusterSyncScopes struct {
 	SyncLocalRecords bool `json:"sync_local_records"`
 	SyncProxyRoutes  bool `json:"sync_proxy_routes"`
 	SyncNotify       bool `json:"sync_notify"`
+	SyncHetznerDNS   bool `json:"sync_hetzner_dns"`
 }
 
 // DefaultClusterScopes returns safe defaults for Multi-Site synchronization across different subnets.
