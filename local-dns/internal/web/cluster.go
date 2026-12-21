@@ -57,6 +57,7 @@ func (s *Server) SetCluster(cm *cluster.Manager) {
 			}
 		}
 	})
+	s.bindClusterUpdateTrigger()
 }
 
 // --- Cluster-to-Cluster HMAC-Authenticated Endpoints (Primary <-> Secondary across subnets) ---
@@ -75,6 +76,14 @@ func (s *Server) handleClusterSyncPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cluster.HandleSecondaryPush(w, r)
+}
+
+func (s *Server) handleClusterRemoteUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.cluster == nil {
+		writeError(w, http.StatusServiceUnavailable, "Cluster-Manager nicht initialisiert")
+		return
+	}
+	s.cluster.HandleSecondaryUpdate(w, r)
 }
 
 // --- Admin UI Cluster Management API ---
@@ -199,6 +208,34 @@ func (s *Server) handleClusterSyncNow(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusBadRequest, "Cluster-Synchronisation ist im Standalone-Modus deaktiviert")
 	}
+}
+
+func (s *Server) handleClusterUpdatePeers(w http.ResponseWriter, r *http.Request) {
+	if s.cluster == nil {
+		writeError(w, http.StatusInternalServerError, "Cluster-Manager nicht initialisiert")
+		return
+	}
+	if s.store.Snapshot().Cluster.Role != config.ClusterRolePrimary {
+		writeError(w, http.StatusBadRequest, "Cluster-Update-Kaskade ist nur auf dem Primary-Node verfügbar")
+		return
+	}
+	var body struct {
+		Version string `json:"version,omitempty"`
+	}
+	_ = decodeJSON(w, r, &body)
+	targetVer := strings.TrimSpace(body.Version)
+	if targetVer == "" && s.updater != nil {
+		st := s.updater.Status()
+		if st.LatestVersion != "" {
+			targetVer = st.LatestVersion
+		}
+	}
+	results := s.cluster.TriggerPeerUpdates(r.Context(), targetVer)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"target_version": targetVer,
+		"results":        results,
+		"status":         s.cluster.Status(),
+	})
 }
 
 func (s *Server) handleTriggerClusterFailover(w http.ResponseWriter, r *http.Request) {

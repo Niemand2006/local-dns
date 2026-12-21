@@ -3686,6 +3686,14 @@
       syncBtn.classList.toggle("hidden", role === "standalone");
       syncBtn.textContent = isPrim ? "Alle Push-Nodes synchronisieren" : "Jetzt vom Primary abrufen";
     }
+    const updPeersBtn = document.getElementById("btn-cluster-update-peers");
+    if (updPeersBtn) {
+      updPeersBtn.classList.toggle("hidden", !isPrim);
+    }
+    const settingsUpdPeersBtn = document.getElementById("btn-upd-cluster-peers");
+    if (settingsUpdPeersBtn) {
+      settingsUpdPeersBtn.classList.toggle("hidden", !isPrim);
+    }
   }
 
   function renderCluster(data) {
@@ -3861,6 +3869,7 @@
         push: "Push → Secondary",
         "recv-push": "Push ← Primary",
         "serve-pull": "Pull → Secondary",
+        update: "Remote-Update",
         failover: "DNS-Failover",
       };
       histTbody.innerHTML = hist
@@ -6946,6 +6955,49 @@
 
     document.getElementById("btn-cluster-sync-now").addEventListener("click", (e) => runClusterSyncNow(e.target));
     document.getElementById("btn-cluster-pull-now").addEventListener("click", (e) => runClusterSyncNow(e.target));
+
+    async function runClusterUpdatePeers(btn) {
+      if (!confirm("Auf allen aktivierten Secondary-Cluster-Nodes jetzt das SHA256-verifizierte Auto-Update anstoßen? Die Nodes werden nacheinander mit kurzer Verzögerung neu gestartet.")) {
+        return;
+      }
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Löse Cluster-Updates aus…";
+      try {
+        const res = await api("/api/cluster/update-peers", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        const results = res.results || [];
+        if (!results.length) {
+          toast("Keine aktivierten Secondary-Push-Nodes konfiguriert.", "error");
+        } else {
+          const ok = results.filter((r) => r.success).length;
+          const fail = results.length - ok;
+          if (fail === 0) {
+            toast(`Cluster-Update auf ${ok}/${results.length} Node(s) angestoßen`, "success");
+          } else {
+            const firstErr = results.find((r) => !r.success);
+            toast(`Cluster-Update: ${ok} ok, ${fail} Fehler (${firstErr ? firstErr.peer_name + ": " + firstErr.message : ""})`, "error");
+          }
+        }
+        await loadCluster();
+      } catch (err) {
+        toast("Cluster-Update fehlgeschlagen: " + err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+
+    const clusterUpdPeersBtn = document.getElementById("btn-cluster-update-peers");
+    if (clusterUpdPeersBtn) {
+      clusterUpdPeersBtn.addEventListener("click", (e) => runClusterUpdatePeers(e.target));
+    }
+    const settingsUpdPeersBtn = document.getElementById("btn-upd-cluster-peers");
+    if (settingsUpdPeersBtn) {
+      settingsUpdPeersBtn.addEventListener("click", (e) => runClusterUpdatePeers(e.target));
+    }
 
     document.getElementById("cluster-peer-form").addEventListener("submit", async (e) => {
       e.preventDefault();

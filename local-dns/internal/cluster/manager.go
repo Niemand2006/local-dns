@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	AppVersion          = "1.33.2"
+	AppVersion          = "1.34.0"
 	maxClusterBodyBytes = 8 * 1024 * 1024 // 8 MiB
 	hmacSkewTolerance   = 5 * time.Minute
 	pushDebounceDelay   = 2 * time.Second
@@ -189,8 +189,9 @@ type Manager struct {
 	tlsMgr    *tlsmanager.Manager
 	notifier  *notify.Manager
 	querylog  *querylog.Log
-	dyndns    *dyndns.Updater
-	onApplied func(ApplyReport)
+	dyndns          *dyndns.Updater
+	onApplied       func(ApplyReport)
+	onUpdateTrigger func(ctx context.Context, version string) (string, error)
 
 	applying atomic.Bool
 	syncMu   sync.Mutex // serializes pull/apply operations on Secondary
@@ -230,6 +231,13 @@ func New(store *config.Store, tlsMgr *tlsmanager.Manager, notifier *notify.Manag
 func (m *Manager) SetOnApplied(fn func(ApplyReport)) {
 	m.mu.Lock()
 	m.onApplied = fn
+	m.mu.Unlock()
+}
+
+// SetOnUpdateTrigger registers a callback invoked on a Secondary when the Primary triggers a cluster update.
+func (m *Manager) SetOnUpdateTrigger(fn func(ctx context.Context, version string) (string, error)) {
+	m.mu.Lock()
+	m.onUpdateTrigger = fn
 	m.mu.Unlock()
 }
 
@@ -621,6 +629,79 @@ func (m *Manager) HandleSecondaryPush(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// HandleSecondaryUpdate handles HMAC-signed POST /api/cluster/update on a Secondary node.
+// It triggers the Secondary's own SHA256-verified GitHub auto-updater (local-dns-updater).
+func (m *Manager) HandleSecondaryUpdate(w http.ResponseWriter, r *http.Request) {
+	cfg := m.store.Snapshot().Cluster
+	if cfg.Role != config.ClusterRoleSecondary {
+		http.Error(w, `{"error":"Dieser Node ist kein Cluster-Secondary"}`, http.StatusForbidden)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, `{"error":"Body konnte nicht gelesen werden"}`, http.StatusBadRequest)
+		return
+	}
+	if err := VerifyRequest(r, cfg.SharedSecret, body); err != nil {
+		http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusUnauthorized)
+		return
+	}
+
+	var req struct {
+		Version string `json:"version,omitempty"`
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, `{"error":"Ungültige Update-Anfrage"}`, http.StatusBadRequest)
+			return
+		}
+	}
+
+	m.mu.RLock()
+	fn := m.onUpdateTrigger
+	m.mu.RUnlock()
+	if fn == nil {
+		http.Error(w, `{"error":"Updater ist auf diesem Node nicht verfügbar"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	msg, err := fn(ctx, strings.TrimSpace(req.Version))
+	if err != nil {
+		m.appendHistory(SyncEvent{
+			Timestamp: time.Now().UTC(),
+			Direction: "update",
+			Peer:      formatPeerLabel(r.Header.Get("X-Cluster-Node-Name"), r.Header.Get("X-Cluster-Site"), extractRemoteIP(r.RemoteAddr)),
+			Revision:  strings.TrimSpace(req.Version),
+			Success:   false,
+			Message:   "Remote-Update abgelehnt: " + err.Error(),
+		})
+		http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+		return
+	}
+
+	m.appendHistory(SyncEvent{
+		Timestamp: time.Now().UTC(),
+		Direction: "update",
+		Peer:      formatPeerLabel(r.Header.Get("X-Cluster-Node-Name"), r.Header.Get("X-Cluster-Site"), extractRemoteIP(r.RemoteAddr)),
+		Revision:  strings.TrimSpace(req.Version),
+		Success:   true,
+		Message:   msg,
+	})
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":         true,
+		"node_id":    cfg.NodeID,
+		"node_name":  cfg.NodeName,
+		"site_label": cfg.SiteLabel,
+		"version":    AppVersion,
+		"message":    msg,
+	})
+}
+
 // --- Secondary Pull Client ---
 
 // ResetAppliedRevision clears the cached last-applied revision on a Secondary so the next PullNow
@@ -871,6 +952,109 @@ func (m *Manager) PushAllNow(ctx context.Context) []PushResult {
 		results = append(results, res)
 	}
 	return results
+}
+
+// TriggerPeerUpdates sequentially sends an HMAC-signed POST /api/cluster/update to all enabled Secondary peers.
+// A short stagger delay separates calls so DNS nodes do not restart at the exact same second.
+func (m *Manager) TriggerPeerUpdates(ctx context.Context, targetVersion string) []PushResult {
+	cfg := m.store.Snapshot().Cluster
+	if cfg.Role != config.ClusterRolePrimary {
+		return nil
+	}
+	payload := map[string]string{}
+	if v := strings.TrimSpace(targetVersion); v != "" {
+		payload["version"] = v
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+
+	results := make([]PushResult, 0, len(cfg.Peers))
+	triggered := 0
+	for _, peer := range cfg.Peers {
+		if !peer.Enabled || strings.TrimSpace(peer.URL) == "" {
+			continue
+		}
+		if triggered > 0 {
+			select {
+			case <-ctx.Done():
+				results = append(results, PushResult{PeerID: peer.ID, PeerName: peer.Name, URL: peer.URL, Success: false, Message: "Abgebrochen"})
+				continue
+			case <-time.After(2 * time.Second):
+			}
+		}
+		res := m.triggerPeerUpdate(ctx, cfg, peer, strings.TrimSpace(targetVersion), body)
+		results = append(results, res)
+		triggered++
+	}
+	return results
+}
+
+func (m *Manager) triggerPeerUpdate(ctx context.Context, cfg config.ClusterConfig, peer config.ClusterPeerConfig, targetVersion string, body []byte) PushResult {
+	endpoint := strings.TrimRight(peer.URL, "/") + "/api/cluster/update"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return PushResult{PeerID: peer.ID, PeerName: peer.Name, URL: peer.URL, Success: false, Message: err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	signRequest(req, cfg.SharedSecret, cfg, body)
+
+	client := newClusterHTTPClient(peer.InsecureSkipVerify)
+	client.Timeout = 50 * time.Second
+	resp, err := client.Do(req)
+	if err != nil {
+		m.appendHistory(SyncEvent{
+			Timestamp: time.Now().UTC(),
+			Direction: "update",
+			Peer:      peer.Name,
+			Revision:  targetVersion,
+			Success:   false,
+			Message:   "Update-Trigger fehlgeschlagen: " + err.Error(),
+		})
+		return PushResult{PeerID: peer.ID, PeerName: peer.Name, URL: peer.URL, Success: false, Message: err.Error()}
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &errBody)
+		msg := strings.TrimSpace(errBody.Error)
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		m.appendHistory(SyncEvent{
+			Timestamp: time.Now().UTC(),
+			Direction: "update",
+			Peer:      peer.Name,
+			Revision:  targetVersion,
+			Success:   false,
+			Message:   msg,
+		})
+		return PushResult{PeerID: peer.ID, PeerName: peer.Name, URL: peer.URL, Success: false, Message: msg}
+	}
+
+	var ack struct {
+		Message string `json:"message"`
+		Version string `json:"version"`
+	}
+	_ = json.Unmarshal(raw, &ack)
+	msg := strings.TrimSpace(ack.Message)
+	if msg == "" {
+		msg = "Update wurde auf dem Node angestoßen"
+	}
+	m.appendHistory(SyncEvent{
+		Timestamp: time.Now().UTC(),
+		Direction: "update",
+		Peer:      peer.Name,
+		Revision:  targetVersion,
+		Success:   true,
+		Message:   msg,
+	})
+	return PushResult{PeerID: peer.ID, PeerName: peer.Name, URL: peer.URL, Success: true, Message: msg}
 }
 
 func (m *Manager) pushToPeer(ctx context.Context, cfg config.ClusterConfig, peer config.ClusterPeerConfig, rev string, body []byte) PushResult {

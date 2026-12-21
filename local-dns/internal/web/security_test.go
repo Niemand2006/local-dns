@@ -574,6 +574,15 @@ func TestClusterAPIAndHMACPublicAccess(t *testing.T) {
 	if pubRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 Unauthorized for unsigned cluster sync from public IP, got %d", pubRec.Code)
 	}
+
+	// 4. Public IP calling POST /api/cluster/update WITHOUT valid HMAC is also rejected (403 on primary or 401 on secondary)
+	updReq := httptest.NewRequest(http.MethodPost, "/api/cluster/update", strings.NewReader(`{"version":"v1.34.0"}`))
+	updReq.RemoteAddr = "203.0.113.88:44322"
+	updRec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(updRec, updReq)
+	if updRec.Code != http.StatusForbidden && updRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401/403 for unsigned cluster update from public IP, got %d", updRec.Code)
+	}
 }
 
 func TestDiagnosticsStatsCSVAndGuardEndpoints(t *testing.T) {

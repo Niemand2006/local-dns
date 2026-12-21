@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -323,5 +324,69 @@ func TestMultiSiteFailoverAndClusterStatsAggregation(t *testing.T) {
 	}
 	if len(sites) != 2 {
 		t.Fatalf("expected 2 sites in breakdown, got %+v", sites)
+	}
+}
+
+func TestClusterUpdateCascadeHMACAndCallback(t *testing.T) {
+	secret := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	// Secondary setup
+	dirB := t.TempDir()
+	storeB, _ := config.Load(filepath.Join(dirB, "config.json"))
+	_ = storeB.Update(func(c *config.Config) error {
+		c.Cluster.Role = config.ClusterRoleSecondary
+		c.Cluster.NodeID = "sec-b"
+		c.Cluster.NodeName = "Site-B"
+		c.Cluster.SharedSecret = secret
+		return nil
+	})
+	secMgr := New(storeB, nil, nil)
+	var triggeredVer string
+	var triggerCount int
+	secMgr.SetOnUpdateTrigger(func(_ context.Context, ver string) (string, error) {
+		triggerCount++
+		triggeredVer = ver
+		return "Update auf " + ver + " angestoßen", nil
+	})
+
+	secMux := http.NewServeMux()
+	secMux.HandleFunc("POST /api/cluster/update", secMgr.HandleSecondaryUpdate)
+	secHTTP := httptest.NewServer(secMux)
+	defer secHTTP.Close()
+
+	// 1. Unsigned request is rejected with 401
+	unauthReq, _ := http.NewRequest(http.MethodPost, secHTTP.URL+"/api/cluster/update", strings.NewReader(`{"version":"v1.34.0"}`))
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unsigned request error: %v", err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unsigned /api/cluster/update, got %d", unauthResp.StatusCode)
+	}
+	if triggerCount != 0 {
+		t.Fatalf("callback must not fire on unauthorized request")
+	}
+
+	// 2. Primary triggers sequential peer update via HMAC
+	dirA := t.TempDir()
+	storeA, _ := config.Load(filepath.Join(dirA, "config.json"))
+	_ = storeA.Update(func(c *config.Config) error {
+		c.Cluster.Role = config.ClusterRolePrimary
+		c.Cluster.NodeID = "prim-a"
+		c.Cluster.NodeName = "Site-A"
+		c.Cluster.SharedSecret = secret
+		c.Cluster.Peers = []config.ClusterPeerConfig{
+			{ID: "peer-b", Name: "Site-B", URL: secHTTP.URL, Enabled: true},
+		}
+		return nil
+	})
+	primMgr := New(storeA, nil, nil)
+	results := primMgr.TriggerPeerUpdates(context.Background(), "v1.34.0")
+	if len(results) != 1 || !results[0].Success {
+		t.Fatalf("expected 1 successful peer update result, got %+v", results)
+	}
+	if triggerCount != 1 || triggeredVer != "v1.34.0" {
+		t.Fatalf("expected callback once with v1.34.0, got count=%d ver=%q", triggerCount, triggeredVer)
 	}
 }

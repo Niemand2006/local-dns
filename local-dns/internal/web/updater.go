@@ -13,6 +13,27 @@ import (
 // SetUpdater attaches the GitHub Releases update manager.
 func (s *Server) SetUpdater(u *updater.Manager) {
 	s.updater = u
+	s.bindClusterUpdateTrigger()
+}
+
+func (s *Server) bindClusterUpdateTrigger() {
+	if s.cluster == nil || s.updater == nil {
+		return
+	}
+	u := s.updater
+	s.cluster.SetOnUpdateTrigger(func(ctx context.Context, _ string) (string, error) {
+		st, err := u.CheckNow(ctx)
+		if err != nil {
+			return "", err
+		}
+		if !st.UpdateAvailable {
+			return "Bereits aktuell (" + st.CurrentVersion + ")", nil
+		}
+		if _, err := u.RequestInstall(ctx); err != nil {
+			return "", err
+		}
+		return "Update auf " + st.LatestVersion + " wurde angefordert (local-dns-updater startet neu)", nil
+	})
 }
 
 func (s *Server) handleGetUpdater(w http.ResponseWriter, r *http.Request) {

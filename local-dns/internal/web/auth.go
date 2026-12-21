@@ -346,13 +346,14 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		}
 
 		// Public token-authenticated endpoints (/dns-query/<token>, /setup/<token> + /setup.js)
-		// and HMAC-authenticated Multi-Site Cluster endpoints (/api/cluster/sync, /api/cluster/push)
+		// and HMAC-authenticated Multi-Site Cluster endpoints (/api/cluster/sync, /api/cluster/push, /api/cluster/update)
 		// bypass the Admin-UI public-IP guard and Admin session check (they enforce their own cryptographic auth).
 		if strings.HasPrefix(r.URL.Path, "/dns-query/") ||
 			strings.HasPrefix(r.URL.Path, "/setup/") ||
 			r.URL.Path == "/setup.js" ||
 			r.URL.Path == "/api/cluster/sync" ||
-			r.URL.Path == "/api/cluster/push" {
+			r.URL.Path == "/api/cluster/push" ||
+			r.URL.Path == "/api/cluster/update" {
 			next.ServeHTTP(w, r)
 			return
 		}
