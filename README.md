@@ -1,3 +1,5 @@
+![Built with Google Antigravity](https://img.shields.io/badge/Built%20with-Google%20Antigravity-4285F4?logo=google&logoColor=white)
+
 # LocalDNS — Lokaler DNS-Server, Werbeblocker & Network Control
 
 Kompakter, als einzelne Go-Binary gebauter DNS-Server mit eingebettetem Webinterface (inkl. installierbarer Mobile-PWA), Klick-Blocklisten, Geräte-/Gruppen-Richtlinien, Remote-DNS (DoT/DoH), TLS/ACME-Multi-Zertifikatsverwaltung inkl. 1-Klick-Deploy (FRITZ!Box, OPNsense/Caddy, UniFi Cloud Key, Synology, Proxmox, TrueNAS, Webhook), MikroTik RouterOS v7 Sync, Hetzner-DNS-Manager, Multi-Site-Cluster, automatischen Backups und **GitHub-Auto-Updater**.
