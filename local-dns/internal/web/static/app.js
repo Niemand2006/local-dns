@@ -2605,6 +2605,8 @@
     if (autoEl) autoEl.checked = Boolean(c.auto_install);
     const notEl = document.getElementById("upd-notify");
     if (notEl) notEl.checked = c.notify_on_update !== false;
+    const autoPeersEl = document.getElementById("upd-auto-peers");
+    if (autoPeersEl) autoPeersEl.checked = Boolean(c.auto_update_peers);
 
     const navBadge = document.getElementById("nav-update-badge");
     if (navBadge) {
@@ -2634,11 +2636,23 @@
         ? `<div style="margin-top:6px" class="muted">Letztes Update (${escapeHtml(formatDateTime(st.last_install_at))}): ${escapeHtml(st.last_install_msg)}</div>`
         : "";
 
+    const phaseLabels = {
+      downloading_sums: "1/5 · Lade SHA256SUMS.txt herunter…",
+      downloading_deb: "2/5 · Lade .deb-Paket herunter…",
+      verifying_sha256: "3/5 · Prüfe SHA256-Signatur…",
+      backing_up: "4/5 · Sichere vorherige Binary für Rollback…",
+      installing: "5/5 · Installiere Paket & starte LocalDNS neu…",
+      done: "Fertig — Update erfolgreich installiert",
+      rolled_back: "Rollback ausgeführt — vorherige Version läuft weiter",
+      error: "Fehler beim Update",
+    };
+
     if (st.install_pending) {
+      const pLabel = phaseLabels[st.install_phase] || "Warte auf local-dns-updater…";
       badge.className = "badge badge-error";
       badge.textContent = "Update läuft...";
       box.classList.add("warn");
-      box.innerHTML = `<strong>Update wird installiert:</strong> <code>local-dns-updater</code> lädt das Paket, prüft SHA256 und startet LocalDNS automatisch neu.`;
+      box.innerHTML = `<strong>Update wird installiert:</strong> ${escapeHtml(pLabel)}<div class="muted" style="margin-top:4px;font-size:12px">${escapeHtml(st.last_install_msg || "local-dns-updater lädt das Paket, prüft SHA256 und startet LocalDNS automatisch neu.")}</div>`;
     } else if (st.last_error) {
       badge.className = "badge badge-blocked";
       badge.textContent = "Prüf-Fehler";
@@ -3800,6 +3814,12 @@
             : n.in_sync
             ? `<span class="badge badge-allowed">Synchron</span>`
             : `<span class="badge badge-redirect">Ausstehend</span>`;
+          const versionMismatch = st.version && n.version && n.version !== st.version;
+          const versionBadge = n.version
+            ? versionMismatch
+              ? ` <span class="badge badge-error" title="Version weicht vom Primary (v${escapeHtml(st.version)}) ab">v${escapeHtml(n.version)} ≠ v${escapeHtml(st.version)}</span>`
+              : ` · v${escapeHtml(n.version)}`
+            : "";
           return `
             <tr>
               <td>${onlineBadge}</td>
@@ -3812,7 +3832,7 @@
               <td>
                 <div class="client-cell">
                   <span class="mono">${escapeHtml(n.remote_ip || "—")}</span>
-                  <span class="client-sub-line">${escapeHtml((n.mode || "pull").toUpperCase())}${n.version ? ` · v${escapeHtml(n.version)}` : ""}</span>
+                  <span class="client-sub-line">${escapeHtml((n.mode || "pull").toUpperCase())}${versionBadge}</span>
                 </div>
               </td>
               <td>
@@ -7479,6 +7499,7 @@
           github_token: document.getElementById("upd-token").value.trim(),
           check_interval_hours: parseInt(document.getElementById("upd-interval").value, 10) || 6,
           notify_on_update: document.getElementById("upd-notify").checked,
+          auto_update_peers: Boolean(document.getElementById("upd-auto-peers")?.checked),
         };
         try {
           const res = await api("/api/updater", { method: "PUT", body: JSON.stringify(payload) });
@@ -7517,20 +7538,118 @@
     const updInstallBtn = document.getElementById("btn-upd-install");
     if (updInstallBtn) {
       updInstallBtn.addEventListener("click", async () => {
-        if (!window.confirm("LocalDNS jetzt über GitHub Releases aktualisieren? Der Dienst startet nach SHA256-Prüfung kurz neu.")) {
+        if (!window.confirm("LocalDNS jetzt über GitHub Releases aktualisieren? Der Dienst startet nach SHA256-Prüfung und Rollback-Sicherung kurz neu.")) {
           return;
         }
         updInstallBtn.disabled = true;
         try {
+          const prevVersion = document.querySelector(".brand-ver")?.textContent || "";
           const res = await api("/api/updater/install", { method: "POST" });
+          const targetVersion = (res.status && res.status.latest_version) || "";
           if (res.status) renderUpdater({ status: res.status });
-          toast(res.message || "Update gestartet — Seite lädt in Kürze neu...", "success");
-          setTimeout(() => window.location.reload(), 12000);
+          toast(res.message || "Update gestartet — verfolge Fortschritt live...", "success");
+
+          // Poll /api/updater live so the user sees each phase and reloads automatically once restarted.
+          let attempts = 0;
+          let sawRestart = false;
+          const poll = setInterval(async () => {
+            attempts++;
+            if (attempts > 60) {
+              clearInterval(poll);
+              updInstallBtn.disabled = false;
+              toast("Update-Überwachung abgelaufen — bitte Seite manuell neu laden.", "error");
+              return;
+            }
+            try {
+              const u = await api("/api/updater");
+              renderUpdater(u);
+              const st = u.status || {};
+              if (targetVersion && st.current_version === targetVersion) {
+                clearInterval(poll);
+                toast(`Erfolgreich auf ${st.current_version} aktualisiert — lade Oberfläche neu...`, "success");
+                setTimeout(() => window.location.reload(), 1200);
+                return;
+              }
+              if (sawRestart && !st.install_pending && st.current_version) {
+                clearInterval(poll);
+                if (st.last_install_err) {
+                  toast(st.last_install_err, "error");
+                  updInstallBtn.disabled = false;
+                } else {
+                  toast(`Dienst wieder online (${st.current_version || prevVersion})`, "success");
+                  setTimeout(() => window.location.reload(), 1000);
+                }
+              }
+            } catch (_err) {
+              sawRestart = true;
+              const box = document.getElementById("upd-status-box");
+              if (box) {
+                box.innerHTML = `<strong>Update läuft:</strong> Dienst startet neu — warte auf Rückmeldung...`;
+              }
+            }
+          }, 1500);
         } catch (err) {
           toast(`Update fehlgeschlagen: ${err.message}`, "error");
           updInstallBtn.disabled = false;
         }
       });
+    }
+
+    async function loadDashboardGroups() {
+      const card = document.getElementById("dash-groups-card");
+      const list = document.getElementById("dash-groups-list");
+      if (!card || !list) return;
+      try {
+        const res = await api("/api/groups");
+        const groups = res.groups || [];
+        if (!groups.length) {
+          card.classList.add("hidden");
+          return;
+        }
+        card.classList.remove("hidden");
+        const nowMs = Date.now();
+        list.innerHTML = groups
+          .map((g) => {
+            const bypassMs = g.bypass_until ? Date.parse(g.bypass_until) : 0;
+            const paused = g.bypass_blocklists || bypassMs > nowMs;
+            const badge = g.bypass_blocklists
+              ? `<span class="badge badge-redirect">Dauerhaft frei</span>`
+              : bypassMs > nowMs
+              ? `<span class="badge badge-redirect">Frei bis ${escapeHtml(new Date(bypassMs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }))}</span>`
+              : `<span class="badge badge-allowed">Aktiv</span>`;
+            const controls = g.bypass_blocklists
+              ? ""
+              : bypassMs > nowMs
+              ? `<button type="button" class="btn btn-sm btn-primary" data-grp-pause="${escapeHtml(g.id)}" data-grp-min="0">Aktivieren</button>`
+              : `<button type="button" class="btn btn-sm btn-ghost" data-grp-pause="${escapeHtml(g.id)}" data-grp-min="15">15m</button><button type="button" class="btn btn-sm btn-ghost" data-grp-pause="${escapeHtml(g.id)}" data-grp-min="60">1h</button>`;
+            return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,rgba(255,255,255,0.03))">
+              <strong style="font-size:12.5px">${escapeHtml(g.name)}</strong>
+              ${badge}
+              ${controls}
+            </div>`;
+          })
+          .join("");
+        list.querySelectorAll("[data-grp-pause]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const gid = btn.getAttribute("data-grp-pause");
+            const mins = parseInt(btn.getAttribute("data-grp-min"), 10) || 0;
+            btn.disabled = true;
+            try {
+              await api(`/api/groups/${encodeURIComponent(gid)}/pause`, {
+                method: "POST",
+                body: JSON.stringify({ minutes: mins }),
+              });
+              toast(mins > 0 ? `Gruppe für ${mins} Minuten pausiert` : "Gruppen-Schutz wieder aktiv", "success");
+              await loadDashboardGroups();
+            } catch (err) {
+              toast(err.message, "error");
+              btn.disabled = false;
+            }
+          });
+        });
+      } catch (_err) {
+        // Non-critical dashboard widget
+      }
     }
 
     // Initial auth check, hash shortcut routing, load & live timers
@@ -7543,6 +7662,7 @@
         } else {
           loadStatus();
           loadDeviceDropdown();
+          loadDashboardGroups();
         }
       }
     });

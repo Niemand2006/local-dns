@@ -26,7 +26,7 @@
         </div>
         <div>
           <div class="brand-title">LocalDNS</div>
-          <div class="brand-sub">Network Control <span class="brand-ver">v1.34</span></div>
+          <div class="brand-sub">Network Control <span class="brand-ver">v1.35</span></div>
         </div>
       </div>
 
@@ -260,6 +260,14 @@
               <div class="kpi-sub"><span id="kpi-local-records">0</span> Einträge definiert</div>
             </article>
           </div>
+
+          <article class="card hidden" id="dash-groups-card" style="padding:14px 18px;margin-bottom:16px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+              <strong style="font-size:13.5px">Gruppen-Schnellsteuerung</strong>
+              <span class="muted" style="font-size:12px">1-Klick Pause für einzelne Gruppen ohne Blocklisten global auszuschalten</span>
+            </div>
+            <div id="dash-groups-list" style="display:flex;flex-wrap:wrap;gap:10px"></div>
+          </article>
 
           <article class="card">
             <div class="card-header" style="flex-wrap:wrap;gap:10px">
@@ -2776,6 +2784,10 @@
                   <label class="checkbox-label">
                     <input type="checkbox" id="upd-notify" checked>
                     <span>Push-Benachrichtigung bei neuem Release senden</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="upd-auto-peers">
+                    <span>Nach erfolgreichem Primary-Update automatisch auch Cluster-Nodes aktualisieren</span>
                   </label>
                 </div>
               </div>

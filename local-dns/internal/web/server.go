@@ -118,6 +118,7 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/groups", s.handleCreateGroup)
 	mux.HandleFunc("PUT /api/groups/{id}", s.handleUpdateGroup)
 	mux.HandleFunc("DELETE /api/groups/{id}", s.handleDeleteGroup)
+	mux.HandleFunc("POST /api/groups/{id}/pause", s.handlePauseGroup)
 	mux.HandleFunc("POST /api/groups/{id}/devices", s.handleAddDeviceToGroup)
 	mux.HandleFunc("DELETE /api/groups/{id}/devices/{mac}", s.handleRemoveDeviceFromGroup)
 	mux.HandleFunc("GET /api/devices", s.handleGetDevices)
@@ -1017,6 +1018,49 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"groups":  cfg.Groups,
 		"devices": cfg.Devices,
+	})
+}
+
+func (s *Server) handlePauseGroup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Minutes int `json:"minutes"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Minutes < 0 || body.Minutes > 1440 {
+		writeError(w, http.StatusBadRequest, "Pausendauer muss zwischen 0 und 1440 Minuten liegen")
+		return
+	}
+
+	var bypassUntil string
+	if body.Minutes > 0 {
+		bypassUntil = time.Now().UTC().Add(time.Duration(body.Minutes) * time.Minute).Format(time.RFC3339)
+	}
+
+	err := s.store.Update(func(c *config.Config) error {
+		for i := range c.Groups {
+			if c.Groups[i].ID == id {
+				c.Groups[i].BypassUntil = bypassUntil
+				return nil
+			}
+		}
+		return fmt.Errorf("Gruppe %q nicht gefunden", id)
+	})
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	s.devices.Rebuild()
+	s.dns.ClearCache()
+	cfg := s.store.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"group_id":     id,
+		"bypass_until": bypassUntil,
+		"groups":       cfg.Groups,
 	})
 }
 

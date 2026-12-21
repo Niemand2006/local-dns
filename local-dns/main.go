@@ -169,6 +169,17 @@ func main() {
 	webSrv.SetMikroTik(mtMgr)
 	webSrv.SetCluster(clusterMgr)
 	clusterMgr.Start(rootCtx)
+	clusterMgr.StartHealthMonitor(rootCtx)
+	if updMgr.CheckPostUpdatePeerCascade() {
+		go func() {
+			time.Sleep(5 * time.Second)
+			log.Printf("[updater] Auto-Update-Kaskade: aktualisiere Cluster-Nodes auf v%s...", cluster.AppVersion)
+			results := clusterMgr.TriggerPeerUpdates(rootCtx, "v"+cluster.AppVersion)
+			for _, r := range results {
+				log.Printf("[updater] Cluster-Peer %s: success=%v msg=%s", r.PeerName, r.Success, r.Message)
+			}
+		}()
+	}
 
 	if err := webSrv.ApplyTLS(rootCtx); err != nil {
 		log.Printf("[main] Warnung beim Starten von HTTPS/Proxy-Listener: %v (HTTP-Fallback auf %s bleibt aktiv)", err, cfg.WebAddr)

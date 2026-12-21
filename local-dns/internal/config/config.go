@@ -157,6 +157,7 @@ type UpdateConfig struct {
 	GitHubToken        string `json:"github_token,omitempty"` // optional read-only token for private repos
 	CheckIntervalHours int    `json:"check_interval_hours"`   // default 6
 	NotifyOnUpdate     bool   `json:"notify_on_update"`
+	AutoUpdatePeers    bool   `json:"auto_update_peers"`      // on Primary: automatically trigger Secondary cluster updates after upgrading
 }
 
 // DefaultDNSAllowedCIDRs returns the default private LAN / VPN / loopback subnets permitted on plain port 53.
@@ -471,6 +472,7 @@ type Group struct {
 	CustomBlocked     []string       `json:"custom_blocked"`
 	CustomAllowed     []string       `json:"custom_allowed,omitempty"`
 	BypassBlocklists  bool           `json:"bypass_blocklists"`
+	BypassUntil       string         `json:"bypass_until,omitempty"` // RFC3339 temporary pause timestamp for dashboard quick-toggle
 	SafeSearch        bool           `json:"safe_search"`
 	YouTubeRestricted string         `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
 	Schedule          *GroupSchedule `json:"schedule,omitempty"`

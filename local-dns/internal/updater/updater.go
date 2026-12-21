@@ -32,12 +32,16 @@ const (
 	maxDebDownloadSize = 64 * 1024 * 1024
 	triggerFileName    = ".update-requested"
 	resultFileName     = ".update-result.json"
+	lastVersionFile    = ".last-started-version"
+	rollbackDirName    = "rollback"
+	rollbackBinaryName = "local-dns.prev"
 )
 
 // Status describes the current update check and installation state for the Web UI.
 type Status struct {
 	Enabled         bool   `json:"enabled"`
 	AutoInstall     bool   `json:"auto_install"`
+	AutoUpdatePeers bool   `json:"auto_update_peers"`
 	GitHubRepo      string `json:"github_repo"`
 	CurrentVersion  string `json:"current_version"`
 	LatestVersion   string `json:"latest_version,omitempty"`
@@ -52,6 +56,7 @@ type Status struct {
 	LastChecked     string `json:"last_checked,omitempty"`
 	LastError       string `json:"last_error,omitempty"`
 	InstallPending  bool   `json:"install_pending"`
+	InstallPhase    string `json:"install_phase,omitempty"`
 	LastInstallAt   string `json:"last_install_at,omitempty"`
 	LastInstallMsg  string `json:"last_install_msg,omitempty"`
 	LastInstallErr  string `json:"last_install_err,omitempty"`
@@ -71,6 +76,7 @@ type updateRequestFile struct {
 type updateResultFile struct {
 	Version     string `json:"version"`
 	Success     bool   `json:"success"`
+	Phase       string `json:"phase,omitempty"`
 	Message     string `json:"message,omitempty"`
 	Error       string `json:"error,omitempty"`
 	CompletedAt string `json:"completed_at"`
@@ -374,13 +380,14 @@ func (m *Manager) Status() Status {
 
 	m.mu.Lock()
 	st := Status{
-		Enabled:        snap.Update.Enabled,
-		AutoInstall:    snap.Update.AutoInstall,
-		GitHubRepo:     snap.Update.GitHubRepo,
-		CurrentVersion: "v" + m.currentVersion,
-		CanSelfUpdate:  CanSelfUpdate(),
-		Arch:           m.arch,
-		LastError:      m.lastError,
+		Enabled:         snap.Update.Enabled,
+		AutoInstall:     snap.Update.AutoInstall,
+		AutoUpdatePeers: snap.Update.AutoUpdatePeers,
+		GitHubRepo:      snap.Update.GitHubRepo,
+		CurrentVersion:  "v" + m.currentVersion,
+		CanSelfUpdate:   CanSelfUpdate(),
+		Arch:            m.arch,
+		LastError:       m.lastError,
 	}
 	if !m.lastChecked.IsZero() {
 		st.LastChecked = m.lastChecked.Format(time.RFC3339)
@@ -404,12 +411,29 @@ func (m *Manager) Status() Status {
 	if raw, err := os.ReadFile(filepath.Join(dir, resultFileName)); err == nil {
 		var res updateResultFile
 		if json.Unmarshal(raw, &res) == nil {
+			st.InstallPhase = res.Phase
 			st.LastInstallAt = res.CompletedAt
 			st.LastInstallMsg = res.Message
 			st.LastInstallErr = res.Error
 		}
 	}
 	return st
+}
+
+// CheckPostUpdatePeerCascade records the current binary version in the state directory and
+// returns true if this startup represents an upgrade from a previous version and AutoUpdatePeers is enabled.
+func (m *Manager) CheckPostUpdatePeerCascade() bool {
+	snap := m.store.Snapshot()
+	dir := stateDirForConfig(snap)
+	_ = os.MkdirAll(dir, 0o750)
+	markerPath := filepath.Join(dir, lastVersionFile)
+	prevRaw, _ := os.ReadFile(markerPath)
+	prev := strings.TrimSpace(string(prevRaw))
+	_ = os.WriteFile(markerPath, []byte(m.currentVersion+"\n"), 0o640)
+	if prev == "" || CompareVersions(m.currentVersion, prev) <= 0 {
+		return false
+	}
+	return snap.Update.AutoUpdatePeers && snap.Cluster.Role == config.ClusterRolePrimary
 }
 
 func selectReleaseAssets(assets []ghAsset, arch string) (deb *ghAsset, sums *ghAsset) {
@@ -464,14 +488,57 @@ func parseSemver(raw string) [3]int {
 // RunPendingUpdate executes a queued .deb update from <stateDir>/.update-requested.
 // Invoked by the hardened root-owned local-dns-updater.service via `local-dns -run-update`.
 func RunPendingUpdate(ctx context.Context, cfg config.Config, currentVersion string) error {
-	return runPendingUpdateWithHooks(ctx, cfg, currentVersion, false, func(debPath string) error {
+	return runPendingUpdateWithHooksAndRollback(ctx, cfg, currentVersion, false, func(debPath string) error {
 		cmd := exec.CommandContext(ctx, "/usr/bin/dpkg", "-i", debPath)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("dpkg -i fehlgeschlagen: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 		return nil
+	}, func() error {
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			if err := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "local-dns").Run(); err == nil {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				return errors.New("local-dns Dienst wurde nach dem Update nicht rechtzeitig aktiv")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(1 * time.Second):
+			}
+		}
+	}, func(backupPath, targetPath string) error {
+		if err := copyFile(backupPath, targetPath, 0o755); err != nil {
+			return err
+		}
+		return exec.CommandContext(ctx, "systemctl", "restart", "local-dns").Run()
 	})
+}
+
+func copyFile(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".rollback.tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 func runPendingUpdateWithHooks(
@@ -480,6 +547,18 @@ func runPendingUpdateWithHooks(
 	currentVersion string,
 	allowLocalHTTP bool,
 	installDeb func(debPath string) error,
+) error {
+	return runPendingUpdateWithHooksAndRollback(ctx, cfg, currentVersion, allowLocalHTTP, installDeb, nil, nil)
+}
+
+func runPendingUpdateWithHooksAndRollback(
+	ctx context.Context,
+	cfg config.Config,
+	currentVersion string,
+	allowLocalHTTP bool,
+	installDeb func(debPath string) error,
+	verifyHealthy func() error,
+	restoreBackup func(backupPath, targetPath string) error,
 ) error {
 	dir := stateDirForConfig(cfg)
 	trigPath := filepath.Join(dir, triggerFileName)
@@ -499,6 +578,7 @@ func runPendingUpdateWithHooks(
 	if err := json.Unmarshal(raw, &req); err != nil {
 		writeUpdateResult(resPath, updateResultFile{
 			Success:     false,
+			Phase:       "error",
 			Error:       "Ungültige Update-Anfrage: " + err.Error(),
 			CompletedAt: time.Now().UTC().Format(time.RFC3339),
 		})
@@ -510,6 +590,7 @@ func runPendingUpdateWithHooks(
 		writeUpdateResult(resPath, updateResultFile{
 			Version:     req.Version,
 			Success:     true,
+			Phase:       "done",
 			Message:     msg,
 			CompletedAt: time.Now().UTC().Format(time.RFC3339),
 		})
@@ -522,11 +603,18 @@ func runPendingUpdateWithHooks(
 	sumsURL := pickAssetURL(req.SumsAPIURL, req.SumsBrowserURL, token)
 	debURL := pickAssetURL(req.DebAPIURL, req.DebBrowserURL, token)
 
+	writeUpdateResult(resPath, updateResultFile{
+		Version:     req.Version,
+		Phase:       "downloading_sums",
+		Message:     "Lade SHA256SUMS.txt herunter...",
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+	})
 	sumsBytes, err := downloadAssetBytes(ctx, client, sumsURL, token, currentVersion, maxSumsSize, allowLocalHTTP)
 	if err != nil {
 		writeUpdateResult(resPath, updateResultFile{
 			Version:     req.Version,
 			Success:     false,
+			Phase:       "error",
 			Error:       "SHA256SUMS.txt Download fehlgeschlagen: " + err.Error(),
 			CompletedAt: time.Now().UTC().Format(time.RFC3339),
 		})
@@ -538,6 +626,7 @@ func runPendingUpdateWithHooks(
 		writeUpdateResult(resPath, updateResultFile{
 			Version:     req.Version,
 			Success:     false,
+			Phase:       "error",
 			Error:       err.Error(),
 			CompletedAt: time.Now().UTC().Format(time.RFC3339),
 		})
@@ -550,35 +639,20 @@ func runPendingUpdateWithHooks(
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
+	writeUpdateResult(resPath, updateResultFile{
+		Version:     req.Version,
+		Phase:       "downloading_deb",
+		Message:     fmt.Sprintf("Lade Paket %s herunter...", req.DebName),
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+	})
 	debPath := filepath.Join(tmpDir, filepath.Base(req.DebName))
 	gotHash, err := downloadAssetToFile(ctx, client, debURL, token, currentVersion, debPath, maxDebDownloadSize, allowLocalHTTP)
 	if err != nil {
 		writeUpdateResult(resPath, updateResultFile{
 			Version:     req.Version,
 			Success:     false,
+			Phase:       "error",
 			Error:       ".deb Download fehlgeschlagen: " + err.Error(),
-			CompletedAt: time.Now().UTC().Format(time.RFC3339),
-		})
-		return err
-	}
-
-	if subtle.ConstantTimeCompare([]byte(strings.ToLower(gotHash)), []byte(strings.ToLower(expectedHash))) != 1 {
-		err = fmt.Errorf("SHA256-Prüfung fehlgeschlagen für %s (erwartet %s, erhalten %s)", req.DebName, expectedHash, gotHash)
-		writeUpdateResult(resPath, updateResultFile{
-			Version:     req.Version,
-			Success:     false,
-			Error:       err.Error(),
-			CompletedAt: time.Now().UTC().Format(time.RFC3339),
-		})
-		return err
-	}
-
-	// Write optimistic result before dpkg restarts local-dns.service; overwrite on install error.
-	if err := installDeb(debPath); err != nil {
-		writeUpdateResult(resPath, updateResultFile{
-			Version:     req.Version,
-			Success:     false,
-			Error:       err.Error(),
 			CompletedAt: time.Now().UTC().Format(time.RFC3339),
 		})
 		return err
@@ -586,7 +660,93 @@ func runPendingUpdateWithHooks(
 
 	writeUpdateResult(resPath, updateResultFile{
 		Version:     req.Version,
+		Phase:       "verifying_sha256",
+		Message:     "Prüfe SHA256-Signatur...",
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(gotHash)), []byte(strings.ToLower(expectedHash))) != 1 {
+		err = fmt.Errorf("SHA256-Prüfung fehlgeschlagen für %s (erwartet %s, erhalten %s)", req.DebName, expectedHash, gotHash)
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     false,
+			Phase:       "error",
+			Error:       err.Error(),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return err
+	}
+
+	// Backup current binary for automatic rollback if install or post-restart healthcheck fails.
+	rollbackDir := filepath.Join(dir, rollbackDirName)
+	backupPath := filepath.Join(rollbackDir, rollbackBinaryName)
+	exePath, _ := os.Executable()
+	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
+		exePath = resolved
+	}
+	hasBackup := false
+	if exePath != "" {
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Phase:       "backing_up",
+			Message:     "Sichere vorherige Binary für Rollback...",
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		if mkErr := os.MkdirAll(rollbackDir, 0o750); mkErr == nil {
+			if cpErr := copyFile(exePath, backupPath, 0o755); cpErr == nil {
+				hasBackup = true
+			}
+		}
+	}
+
+	writeUpdateResult(resPath, updateResultFile{
+		Version:     req.Version,
+		Phase:       "installing",
+		Message:     fmt.Sprintf("Installiere v%s & starte Dienst neu...", req.Version),
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	if err := installDeb(debPath); err != nil {
+		if hasBackup && restoreBackup != nil {
+			if rerr := restoreBackup(backupPath, exePath); rerr == nil {
+				writeUpdateResult(resPath, updateResultFile{
+					Version:     req.Version,
+					Success:     false,
+					Phase:       "rolled_back",
+					Error:       fmt.Sprintf("Update fehlgeschlagen (automatisch auf vorherige Version zurückgerollt): %v", err),
+					CompletedAt: time.Now().UTC().Format(time.RFC3339),
+				})
+				return err
+			}
+		}
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     false,
+			Phase:       "error",
+			Error:       err.Error(),
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return err
+	}
+
+	if verifyHealthy != nil {
+		if herr := verifyHealthy(); herr != nil {
+			if hasBackup && restoreBackup != nil {
+				_ = restoreBackup(backupPath, exePath)
+			}
+			writeUpdateResult(resPath, updateResultFile{
+				Version:     req.Version,
+				Success:     false,
+				Phase:       "rolled_back",
+				Error:       fmt.Sprintf("Healthcheck nach Update fehlgeschlagen — automatischer Rollback ausgeführt: %v", herr),
+				CompletedAt: time.Now().UTC().Format(time.RFC3339),
+			})
+			return herr
+		}
+	}
+
+	writeUpdateResult(resPath, updateResultFile{
+		Version:     req.Version,
 		Success:     true,
+		Phase:       "done",
 		Message:     fmt.Sprintf("Erfolgreich auf v%s aktualisiert (SHA256 verifiziert)", req.Version),
 		CompletedAt: time.Now().UTC().Format(time.RFC3339),
 	})

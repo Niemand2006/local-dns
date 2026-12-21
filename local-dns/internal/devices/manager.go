@@ -73,6 +73,7 @@ type compiledGroupPolicy struct {
 	groupName         string
 	schedule          *config.GroupSchedule
 	bypassBlocklists  bool
+	bypassUntil       time.Time
 	safeSearch        bool
 	youtubeRestricted string
 	blockedDomains    map[string]string // normalized domain -> reason
@@ -149,11 +150,18 @@ func (m *Manager) Rebuild() {
 			}
 		}
 
+		var bypassUntil time.Time
+		if raw := strings.TrimSpace(grp.BypassUntil); raw != "" {
+			if t, err := time.Parse(time.RFC3339, raw); err == nil {
+				bypassUntil = t
+			}
+		}
 		cg := compiledGroupPolicy{
 			groupID:           grp.ID,
 			groupName:         grp.Name,
 			schedule:          schedCopy,
 			bypassBlocklists:  grp.BypassBlocklists,
+			bypassUntil:       bypassUntil,
 			safeSearch:        grp.SafeSearch,
 			youtubeRestricted: config.NormalizeYouTubeRestrict(grp.YouTubeRestricted),
 			blockedDomains:    make(map[string]string),
@@ -469,7 +477,7 @@ func applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDomain string, n
 		if !grp.schedule.IsActiveAt(now) {
 			continue
 		}
-		if grp.bypassBlocklists {
+		if grp.bypassBlocklists || (!grp.bypassUntil.IsZero() && grp.bypassUntil.After(now)) {
 			decision.BypassBlocklists = true
 		}
 		if grp.safeSearch {
