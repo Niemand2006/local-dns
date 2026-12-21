@@ -390,3 +390,54 @@ func TestClusterUpdateCascadeHMACAndCallback(t *testing.T) {
 		t.Fatalf("expected callback once with v1.34.0, got count=%d ver=%q", triggerCount, triggeredVer)
 	}
 }
+
+func TestClusterSyncNotifyScope(t *testing.T) {
+	dirA := t.TempDir()
+	storeA, _ := config.Load(filepath.Join(dirA, "config.json"))
+	_ = storeA.Update(func(c *config.Config) error {
+		c.Cluster.Role = config.ClusterRolePrimary
+		c.Notify = config.NotifyConfig{
+			Enabled:        true,
+			Provider:       "discord",
+			DiscordWebhook: "https://discord.com/api/webhooks/123456/abcdef",
+		}
+		return nil
+	})
+	primMgr := New(storeA, nil, nil)
+	bundle := primMgr.BuildBundle()
+
+	dirB := t.TempDir()
+	storeB, _ := config.Load(filepath.Join(dirB, "config.json"))
+	_ = storeB.Update(func(c *config.Config) error {
+		c.Cluster.Role = config.ClusterRoleSecondary
+		c.Cluster.Scopes.SyncNotify = false
+		c.Notify = config.NotifyConfig{
+			Enabled:  false,
+			Provider: "ntfy",
+		}
+		return nil
+	})
+	secMgr := New(storeB, nil, nil)
+
+	// 1. Default (SyncNotify=false): Secondary keeps local notify config
+	if _, err := secMgr.ApplyBundle(bundle, "pull"); err != nil {
+		t.Fatalf("ApplyBundle failed: %v", err)
+	}
+	if storeB.Snapshot().Notify.DiscordWebhook != "" {
+		t.Fatalf("expected Discord webhook not to sync when SyncNotify=false")
+	}
+
+	// 2. Enabled (SyncNotify=true): Secondary receives Discord webhook from Primary
+	_ = storeB.Update(func(c *config.Config) error {
+		c.Cluster.Scopes.SyncNotify = true
+		return nil
+	})
+	secMgr.ResetAppliedRevision()
+	if _, err := secMgr.ApplyBundle(bundle, "pull"); err != nil {
+		t.Fatalf("ApplyBundle with SyncNotify=true failed: %v", err)
+	}
+	got := storeB.Snapshot().Notify
+	if !got.Enabled || got.Provider != "discord" || got.DiscordWebhook != "https://discord.com/api/webhooks/123456/abcdef" {
+		t.Fatalf("unexpected synced Notify config: %+v", got)
+	}
+}

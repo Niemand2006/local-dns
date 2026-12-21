@@ -560,6 +560,7 @@ type ClusterSyncScopes struct {
 	SyncTLSCert      bool `json:"sync_tls_cert"`
 	SyncLocalRecords bool `json:"sync_local_records"`
 	SyncProxyRoutes  bool `json:"sync_proxy_routes"`
+	SyncNotify       bool `json:"sync_notify"`
 }
 
 // DefaultClusterScopes returns safe defaults for Multi-Site synchronization across different subnets.

@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	AppVersion          = "1.34.0"
+	AppVersion          = "1.34.1"
 	maxClusterBodyBytes = 8 * 1024 * 1024 // 8 MiB
 	hmacSkewTolerance   = 5 * time.Minute
 	pushDebounceDelay   = 2 * time.Second
@@ -84,7 +84,8 @@ type SyncPayload struct {
 	Upstreams       []string                  `json:"upstreams"`
 	LocalRecords    []config.LocalRecord      `json:"local_records"`
 	ProxyRoutes     []config.ProxyRoute       `json:"proxy_routes"`
-	IPFirewall        IPFirewallSnapshot `json:"ip_firewall"`
+	IPFirewall      IPFirewallSnapshot        `json:"ip_firewall"`
+	Notify          *config.NotifyConfig      `json:"notify,omitempty"`
 	TLSCertHash       string             `json:"tls_cert_hash,omitempty"`
 	ManagedCertHashes map[string]string  `json:"managed_cert_hashes,omitempty"`
 }
@@ -432,6 +433,7 @@ func (m *Manager) BuildBundle() SyncBundle {
 			GeoIPMode:          snap.Proxy.GeoIPMode,
 			GeoIPCountries:     snap.Proxy.GeoIPCountries,
 		},
+		Notify:            func() *config.NotifyConfig { cp := snap.Notify; return &cp }(),
 		TLSCertHash:       certHash,
 		ManagedCertHashes: managedHashes,
 	}
@@ -1247,6 +1249,10 @@ func (m *Manager) ApplyBundle(bundle SyncBundle, direction string) (ApplyReport,
 			report.IPFirewallChanged = true
 			report.GeoIPChanged = fw.GeoIPEnabled
 			report.Sections = append(report.Sections, "IP-Firewall & GeoIP")
+		}
+		if scopes.SyncNotify && bundle.Payload.Notify != nil {
+			c.Notify = *bundle.Payload.Notify
+			report.Sections = append(report.Sections, "Benachrichtigungen")
 		}
 
 		return nil

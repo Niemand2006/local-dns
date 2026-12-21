@@ -3739,6 +3739,7 @@
     document.getElementById("scope-upstreams").checked = sc.sync_upstreams !== false;
     document.getElementById("scope-tls-cert").checked = sc.sync_tls_cert !== false;
     document.getElementById("scope-local-records").checked = Boolean(sc.sync_local_records);
+    document.getElementById("scope-notify").checked = Boolean(sc.sync_notify);
 
     const fo = cfg.failover || {};
     document.getElementById("cluster-fo-enabled").checked = Boolean(fo.enabled);
@@ -6897,6 +6898,7 @@
               sync_upstreams: document.getElementById("scope-upstreams").checked,
               sync_tls_cert: document.getElementById("scope-tls-cert").checked,
               sync_local_records: document.getElementById("scope-local-records").checked,
+              sync_notify: document.getElementById("scope-notify").checked,
             },
             failover: {
               enabled: document.getElementById("cluster-fo-enabled").checked,
