@@ -141,6 +141,10 @@ func (s *Server) handleUpdateCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.cluster != nil && (prev.Scopes != cand.Scopes || prev.PrimaryURL != cand.PrimaryURL || prev.Role != cand.Role) {
+		s.cluster.ResetAppliedRevision()
+	}
+
 	s.handleGetCluster(w, r)
 }
 
@@ -171,6 +175,7 @@ func (s *Server) handleClusterSyncNow(w http.ResponseWriter, r *http.Request) {
 	role := s.store.Snapshot().Cluster.Role
 	switch role {
 	case config.ClusterRoleSecondary:
+		s.cluster.ResetAppliedRevision()
 		rep, err := s.cluster.PullNow(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{

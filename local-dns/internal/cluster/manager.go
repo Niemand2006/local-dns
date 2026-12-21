@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	AppVersion          = "1.33.1"
+	AppVersion          = "1.33.2"
 	maxClusterBodyBytes = 8 * 1024 * 1024 // 8 MiB
 	hmacSkewTolerance   = 5 * time.Minute
 	pushDebounceDelay   = 2 * time.Second
@@ -622,6 +622,14 @@ func (m *Manager) HandleSecondaryPush(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Secondary Pull Client ---
+
+// ResetAppliedRevision clears the cached last-applied revision on a Secondary so the next PullNow
+// fetches and applies the full bundle (e.g. after toggling SyncScopes or clicking manual sync).
+func (m *Manager) ResetAppliedRevision() {
+	m.mu.Lock()
+	m.lastAppliedRev = ""
+	m.mu.Unlock()
+}
 
 // PullNow fetches the latest SyncBundle from the configured Primary and applies enabled SyncScopes.
 func (m *Manager) PullNow(ctx context.Context) (ApplyReport, error) {
