@@ -441,3 +441,50 @@ func TestClusterSyncNotifyScope(t *testing.T) {
 		t.Fatalf("unexpected synced Notify config: %+v", got)
 	}
 }
+
+func TestClusterSyncHetznerDNSScope(t *testing.T) {
+	dirA := t.TempDir()
+	storeA, _ := config.Load(filepath.Join(dirA, "config.json"))
+	_ = storeA.Update(func(c *config.Config) error {
+		c.Cluster.Role = config.ClusterRolePrimary
+		c.HetznerDNS = config.HetznerDNSConfig{
+			Mode:  "cloud",
+			Token: "hetzner-test-token-123456",
+		}
+		return nil
+	})
+	primMgr := New(storeA, nil, nil)
+	bundle := primMgr.BuildBundle()
+
+	dirB := t.TempDir()
+	storeB, _ := config.Load(filepath.Join(dirB, "config.json"))
+	_ = storeB.Update(func(c *config.Config) error {
+		c.Cluster.Role = config.ClusterRoleSecondary
+		c.Cluster.Scopes.SyncHetznerDNS = false
+		c.HetznerDNS = config.HetznerDNSConfig{Mode: "legacy", Token: ""}
+		return nil
+	})
+	secMgr := New(storeB, nil, nil)
+
+	// 1. Default (SyncHetznerDNS=false): Secondary keeps local Hetzner config
+	if _, err := secMgr.ApplyBundle(bundle, "pull"); err != nil {
+		t.Fatalf("ApplyBundle failed: %v", err)
+	}
+	if storeB.Snapshot().HetznerDNS.Token != "" {
+		t.Fatalf("expected Hetzner token not to sync when SyncHetznerDNS=false")
+	}
+
+	// 2. Enabled (SyncHetznerDNS=true): Secondary receives Mode & Token from Primary
+	_ = storeB.Update(func(c *config.Config) error {
+		c.Cluster.Scopes.SyncHetznerDNS = true
+		return nil
+	})
+	secMgr.ResetAppliedRevision()
+	if _, err := secMgr.ApplyBundle(bundle, "pull"); err != nil {
+		t.Fatalf("ApplyBundle with SyncHetznerDNS=true failed: %v", err)
+	}
+	got := storeB.Snapshot().HetznerDNS
+	if got.Mode != "cloud" || got.Token != "hetzner-test-token-123456" {
+		t.Fatalf("unexpected synced HetznerDNS config: %+v", got)
+	}
+}
