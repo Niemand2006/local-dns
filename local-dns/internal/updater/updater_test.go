@@ -27,6 +27,24 @@ func TestCompareVersions(t *testing.T) {
 	}
 }
 
+func TestStateDirForRelativeCacheDir(t *testing.T) {
+	base := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if err := os.Chdir(base); err != nil {
+		t.Fatalf("Chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	got := stateDirForConfig(config.Config{CacheDir: "cache"})
+	absBase, _ := filepath.Abs(base)
+	if !strings.EqualFold(filepath.Clean(got), filepath.Clean(absBase)) {
+		t.Fatalf("stateDirForConfig(\"cache\") = %q, want %q", got, absBase)
+	}
+}
+
 func TestCheckRequestAndVerifiedInstall(t *testing.T) {
 	debPayload := []byte("fake-deb-binary-content-v1.33.0")
 	sumBytes := sha256.Sum256(debPayload)

@@ -174,9 +174,13 @@ func stateDirForConfig(cfg config.Config) string {
 	if cd == "" {
 		return "."
 	}
-	parent := filepath.Dir(filepath.Clean(cd))
-	if parent == "" || parent == "." {
-		return cd
+	cleaned := filepath.Clean(cd)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	parent := filepath.Dir(cleaned)
+	if parent == "" || parent == "." || parent == cleaned {
+		return cleaned
 	}
 	return parent
 }

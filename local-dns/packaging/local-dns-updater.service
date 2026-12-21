@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+WorkingDirectory=/var/lib/local-dns
 ExecStart=/usr/bin/local-dns -config /etc/local-dns/config.json -run-update
 TimeoutStartSec=180
 PrivateTmp=true

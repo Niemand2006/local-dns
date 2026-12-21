@@ -1,0 +1,34 @@
+﻿# Cache, Blocklisten & Query-Logs
+cache/
+local-dns/cache/
+*.log
+*.jsonl
+stats-history.json
+
+# Build-Artefakte & Releases
+dist/
+local-dns/dist/
+*.exe
+*.deb
+*.tar.gz
+*.apk
+
+# Android Build-Ordner
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+
+# Sensible Daten, Zertifikate & Backups
+.env
+*.env
+certs/
+local-dns/certs/
+*.key
+*.pem
+*.crt
+backups/
+local-dns/backups/
+
+# Versionskontrolle & Temporäres
+.git/
+tmp/
