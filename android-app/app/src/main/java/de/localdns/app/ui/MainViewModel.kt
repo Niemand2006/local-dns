@@ -3,12 +3,15 @@ package de.localdns.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import de.localdns.app.data.ClusterSummary
 import de.localdns.app.data.ConfigStore
 import de.localdns.app.data.DeviceItem
+import de.localdns.app.data.GroupItem
 import de.localdns.app.data.LocalDnsApi
 import de.localdns.app.data.QueryEntry
 import de.localdns.app.data.ServerConfig
 import de.localdns.app.data.StatusSnapshot
+import de.localdns.app.data.UpdaterSummary
 import de.localdns.app.widget.LocalDnsWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +25,9 @@ data class UiState(
     val querySearch: String = "",
     val queryFilter: String = "all",
     val devices: List<DeviceItem> = emptyList(),
+    val groups: List<GroupItem> = emptyList(),
+    val cluster: ClusterSummary = ClusterSummary(),
+    val updater: UpdaterSummary = UpdaterSummary(),
     val loading: Boolean = false,
     val message: String? = null,
     val error: String? = null
@@ -76,7 +82,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val st = api.fetchStatus()
-                _ui.update { it.copy(status = st, loading = false) }
+                val groups = runCatching { api.fetchGroups() }.getOrDefault(_ui.value.groups)
+                val cluster = runCatching { api.fetchClusterSummary() }.getOrDefault(_ui.value.cluster)
+                val updater = runCatching { api.fetchUpdaterSummary() }.getOrDefault(_ui.value.updater)
+                _ui.update {
+                    it.copy(
+                        status = st,
+                        groups = groups,
+                        cluster = cluster,
+                        updater = updater,
+                        loading = false
+                    )
+                }
                 LocalDnsWidgetProvider.requestRefreshAll(getApplication())
             } catch (e: Exception) {
                 _ui.update { it.copy(loading = false, error = e.message ?: "Server nicht erreichbar") }
@@ -168,6 +185,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 api.createTempAllow(device.mac, minutes)
                 _ui.update { it.copy(message = "${device.name} für $minutes Min. freigegeben") }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun tempAllowDomain(domain: String, minutes: Int = 15) {
+        viewModelScope.launch {
+            try {
+                api.createTempAllowDomain(domain, minutes)
+                _ui.update { it.copy(message = "$domain für $minutes Min. freigegeben") }
+                refreshQueries()
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun pauseGroup(group: GroupItem, minutes: Int) {
+        viewModelScope.launch {
+            try {
+                val updated = api.pauseGroup(group.id, minutes)
+                val msg = if (minutes > 0) "${group.name} für $minutes Min. pausiert" else "${group.name} wieder aktiv"
+                _ui.update { it.copy(groups = updated, message = msg) }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun triggerServerUpdate() {
+        viewModelScope.launch {
+            try {
+                val msg = api.triggerServerUpdate()
+                _ui.update { it.copy(message = msg) }
+                refreshDashboard()
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun triggerClusterPeerUpdates() {
+        viewModelScope.launch {
+            try {
+                val msg = api.triggerClusterPeerUpdates()
+                _ui.update { it.copy(message = msg) }
+                refreshDashboard()
             } catch (e: Exception) {
                 _ui.update { it.copy(error = e.message) }
             }

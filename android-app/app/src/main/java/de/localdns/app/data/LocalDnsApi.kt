@@ -198,6 +198,111 @@ class LocalDnsApi(private val config: ServerConfig) {
             executeJson("POST", "/api/temp-allows", payload)
         }
 
+    suspend fun createTempAllowDomain(domain: String, durationMinutes: Int = 15) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("domain", domain)
+                .put("duration_minutes", durationMinutes)
+                .put("note", "LocalDNS Android App")
+            executeJson("POST", "/api/temp-allows", payload)
+        }
+
+    suspend fun fetchGroups(): List<GroupItem> = withContext(Dispatchers.IO) {
+        val root = executeJson("GET", "/api/groups")
+        val arr = root.optJSONArray("groups") ?: return@withContext emptyList()
+        val out = ArrayList<GroupItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val g = arr.optJSONObject(i) ?: continue
+            out.add(
+                GroupItem(
+                    id = g.optString("id"),
+                    name = g.optString("name"),
+                    bypassBlocklists = g.optBoolean("bypass_blocklists", false),
+                    bypassUntil = g.optString("bypass_until")
+                )
+            )
+        }
+        out
+    }
+
+    suspend fun pauseGroup(groupId: String, minutes: Int): List<GroupItem> = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(groupId, "UTF-8")
+        val root = executeJson("POST", "/api/groups/$encoded/pause", JSONObject().put("minutes", minutes))
+        val arr = root.optJSONArray("groups") ?: return@withContext emptyList()
+        val out = ArrayList<GroupItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val g = arr.optJSONObject(i) ?: continue
+            out.add(
+                GroupItem(
+                    id = g.optString("id"),
+                    name = g.optString("name"),
+                    bypassBlocklists = g.optBoolean("bypass_blocklists", false),
+                    bypassUntil = g.optString("bypass_until")
+                )
+            )
+        }
+        out
+    }
+
+    suspend fun fetchClusterSummary(): ClusterSummary = withContext(Dispatchers.IO) {
+        val root = executeJson("GET", "/api/cluster")
+        val cfg = root.optJSONObject("config") ?: JSONObject()
+        val st = root.optJSONObject("status") ?: JSONObject()
+        val peers = cfg.optJSONArray("peers")
+        val nodesArr = st.optJSONArray("nodes")
+        val nodes = ArrayList<ClusterNodeItem>()
+        if (nodesArr != null) {
+            for (i in 0 until nodesArr.length()) {
+                val n = nodesArr.optJSONObject(i) ?: continue
+                nodes.add(
+                    ClusterNodeItem(
+                        nodeId = n.optString("node_id"),
+                        nodeName = n.optString("node_name").ifBlank { n.optString("node_id") },
+                        online = n.optBoolean("online", false),
+                        inSync = n.optBoolean("in_sync", false),
+                        version = n.optString("version"),
+                        lastError = n.optString("last_error")
+                    )
+                )
+            }
+        }
+        ClusterSummary(
+            role = cfg.optString("role", "standalone"),
+            version = st.optString("version"),
+            peerCount = peers?.length() ?: 0,
+            nodes = nodes
+        )
+    }
+
+    suspend fun fetchUpdaterSummary(): UpdaterSummary = withContext(Dispatchers.IO) {
+        val root = executeJson("GET", "/api/updater")
+        val st = root.optJSONObject("status") ?: JSONObject()
+        UpdaterSummary(
+            currentVersion = st.optString("current_version"),
+            latestVersion = st.optString("latest_version"),
+            updateAvailable = st.optBoolean("update_available", false),
+            canSelfUpdate = st.optBoolean("can_self_update", false),
+            installPending = st.optBoolean("install_pending", false),
+            installPhase = st.optString("install_phase"),
+            lastInstallErr = st.optString("last_install_err")
+        )
+    }
+
+    suspend fun triggerServerUpdate(): String = withContext(Dispatchers.IO) {
+        val root = executeJson("POST", "/api/updater/install")
+        root.optString("message").ifBlank { "Update wurde gestartet" }
+    }
+
+    suspend fun triggerClusterPeerUpdates(): String = withContext(Dispatchers.IO) {
+        val root = executeJson("POST", "/api/cluster/update-peers")
+        val arr = root.optJSONArray("results") ?: return@withContext "Keine aktivierten Cluster-Peers"
+        var ok = 0
+        for (i in 0 until arr.length()) {
+            if (arr.optJSONObject(i)?.optBoolean("success", false) == true) ok++
+        }
+        "Cluster-Update auf $ok/${arr.length()} Node(s) angestoßen"
+    }
+
     private fun parseStatus(root: JSONObject): StatusSnapshot {
         val stats = root.optJSONObject("stats") ?: JSONObject()
         val cache = root.optJSONObject("cache") ?: JSONObject()

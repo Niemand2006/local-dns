@@ -1,5 +1,6 @@
 package de.localdns.app.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
@@ -57,10 +59,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.localdns.app.data.DeviceItem
+import de.localdns.app.data.GroupItem
 import de.localdns.app.data.QueryEntry
 import de.localdns.app.data.ServerConfig
 import de.localdns.app.service.LocalDnsVpnService
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -165,6 +171,9 @@ fun LocalDnsApp(
                     vpnRunning = vpnRunning,
                     vpnStatus = vpnStatus,
                     onPause = { vm.setPause(it) },
+                    onPauseGroup = { g, m -> vm.pauseGroup(g, m) },
+                    onTriggerUpdate = { vm.triggerServerUpdate() },
+                    onTriggerPeerUpdates = { vm.triggerClusterPeerUpdates() },
                     onToggleVpn = onToggleVpn,
                     onOpenSetup = { tab = 3 }
                 )
@@ -172,7 +181,8 @@ fun LocalDnsApp(
                     ui = ui,
                     onFilterChange = { q, s -> vm.updateQueryFilter(q, s) },
                     onAllow = { vm.allowDomain(it) },
-                    onBlock = { vm.blockDomain(it) }
+                    onBlock = { vm.blockDomain(it) },
+                    onTempAllow = { vm.tempAllowDomain(it, 15) }
                 )
                 2 -> DevicesScreen(
                     devices = ui.devices,
@@ -194,6 +204,9 @@ private fun DashboardScreen(
     vpnRunning: Boolean,
     vpnStatus: String,
     onPause: (Int) -> Unit,
+    onPauseGroup: (GroupItem, Int) -> Unit,
+    onTriggerUpdate: () -> Unit,
+    onTriggerPeerUpdates: () -> Unit,
     onToggleVpn: (Boolean) -> Unit,
     onOpenSetup: () -> Unit
 ) {
@@ -282,6 +295,107 @@ private fun DashboardScreen(
             )
         }
 
+        // Gruppen-Schnellsteuerung (Punkt 1)
+        if (ui.groups.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Gruppen-Schnellsteuerung", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    ui.groups.forEach { g ->
+                        val bypassMs = remember(g.bypassUntil) {
+                            runCatching { Instant.parse(g.bypassUntil).toEpochMilli() }.getOrDefault(0L)
+                        }
+                        val isTempPaused = bypassMs > System.currentTimeMillis()
+                        val sub = when {
+                            g.bypassBlocklists -> "Dauerhaft frei"
+                            isTempPaused -> "Frei bis ${SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(bypassMs))}"
+                            else -> "Aktiv"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(g.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(
+                                    sub,
+                                    color = if (g.bypassBlocklists || isTempPaused) AmberWarn else EmeraldGreen,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (!g.bypassBlocklists) {
+                                if (isTempPaused) {
+                                    TextButton(onClick = { onPauseGroup(g, 0) }) {
+                                        Text("Aktivieren", color = EmeraldGreen, fontSize = 12.sp)
+                                    }
+                                } else {
+                                    TextButton(onClick = { onPauseGroup(g, 15) }) {
+                                        Text("15m", color = AccentCyan, fontSize = 12.sp)
+                                    }
+                                    TextButton(onClick = { onPauseGroup(g, 60) }) {
+                                        Text("1h", color = AccentCyan, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cluster-Status & 1-Klick-Update (Punkt 2)
+        if (ui.cluster.role != "standalone" || ui.updater.updateAvailable || ui.updater.installPending) {
+            Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text("Cluster & Updates", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        if (ui.updater.currentVersion.isNotBlank()) {
+                            Text(ui.updater.currentVersion, fontFamily = FontFamily.Monospace, color = TextMuted, fontSize = 11.sp)
+                        }
+                    }
+                    if (ui.cluster.role == "primary") {
+                        if (ui.cluster.nodes.isEmpty()) {
+                            Text("Keine Secondary-Nodes verbunden.", color = TextMuted, fontSize = 12.sp)
+                        } else {
+                            ui.cluster.nodes.forEach { n ->
+                                val mismatch = ui.cluster.version.isNotBlank() && n.version.isNotBlank() && n.version != ui.cluster.version
+                                val stateText = when {
+                                    !n.online -> "Offline"
+                                    n.lastError.isNotBlank() -> "Fehler"
+                                    n.inSync -> "Synchron"
+                                    else -> "Ausstehend"
+                                }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(n.nodeName, fontWeight = FontWeight.Medium, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    Text(
+                                        if (mismatch) "$stateText · v${n.version} ≠ v${ui.cluster.version}" else if (n.version.isNotBlank()) "$stateText · v${n.version}" else stateText,
+                                        color = if (!n.online || n.lastError.isNotBlank() || mismatch) AmberWarn else EmeraldGreen,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (ui.updater.installPending) {
+                        Text("Update läuft (${ui.updater.installPhase.ifBlank { "bitte warten" }})…", color = AmberWarn, fontSize = 12.sp)
+                    } else if (ui.updater.updateAvailable) {
+                        Text("Neue Version verfügbar: ${ui.updater.latestVersion}", color = EmeraldGreen, fontSize = 12.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (ui.updater.updateAvailable && ui.updater.canSelfUpdate && !ui.updater.installPending) {
+                            Button(onClick = onTriggerUpdate, modifier = Modifier.weight(1f)) {
+                                Text("Update ${ui.updater.latestVersion}", fontSize = 12.sp)
+                            }
+                        }
+                        if (ui.cluster.role == "primary" && ui.cluster.peerCount > 0) {
+                            OutlinedButton(onClick = onTriggerPeerUpdates, modifier = Modifier.weight(1f)) {
+                                Text("Cluster updaten", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Optional DoH VPN Tunnel card
         Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
             Row(
@@ -322,14 +436,17 @@ private fun KpiCard(title: String, value: String, color: Color, modifier: Modifi
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QueriesScreen(
     ui: UiState,
     onFilterChange: (String, String) -> Unit,
     onAllow: (String) -> Unit,
-    onBlock: (String) -> Unit
+    onBlock: (String) -> Unit,
+    onTempAllow: (String) -> Unit
 ) {
     var search by remember { mutableStateOf(ui.querySearch) }
+    var selected by remember { mutableStateOf<QueryEntry?>(null) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
         OutlinedTextField(
@@ -355,14 +472,64 @@ private fun QueriesScreen(
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(ui.queries, key = { it.id }) { entry ->
-                QueryRow(entry, onAllow, onBlock)
+                QueryRow(entry, onAllow, onBlock, onSelect = { selected = entry })
+            }
+        }
+    }
+
+    selected?.let { entry ->
+        ModalBottomSheet(
+            onDismissRequest = { selected = null },
+            containerColor = SurfaceElevated
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(entry.domain, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                Text(
+                    "${entry.clientName.ifBlank { entry.clientIp }} · ${entry.queryType} · ${entry.status}",
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+                Button(
+                    onClick = {
+                        onAllow(entry.domain)
+                        selected = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Domain erlauben (Whitelist)", color = BgDark, fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    onClick = {
+                        onTempAllow(entry.domain)
+                        selected = null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Für 15 Min. freigeben (Temp-Allow)") }
+                Button(
+                    onClick = {
+                        onBlock(entry.domain)
+                        selected = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RoseDanger),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Domain blockieren (Blacklist)", color = TextPrimary, fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
 }
 
 @Composable
-private fun QueryRow(entry: QueryEntry, onAllow: (String) -> Unit, onBlock: (String) -> Unit) {
+private fun QueryRow(
+    entry: QueryEntry,
+    onAllow: (String) -> Unit,
+    onBlock: (String) -> Unit,
+    onSelect: () -> Unit
+) {
     val isBlocked = entry.status == "blocked"
     val statusColor = when (entry.status) {
         "blocked" -> RoseDanger
@@ -370,7 +537,10 @@ private fun QueryRow(entry: QueryEntry, onAllow: (String) -> Unit, onBlock: (Str
         "error" -> AmberWarn
         else -> EmeraldGreen
     }
-    Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CardDark),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect)
+    ) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
