@@ -25,8 +25,13 @@ Das Frontend unter `static/` wird über `//go:embed` direkt in die Go-Binary ein
 - **`tls_certs.go`** (~310 Z.) — `/api/tls/certificates` CRUD, `/obtain` & `/default` für die einheitliche Zertifikatsverwaltung sowie `buildCertOptions` für HTTPS-/Deploy-Dropdowns.
 - **`systemlog.go`** (~68 Z.) — `/api/logs`, `/api/logs/download` & `/api/logs/clear` für den System-Log-Viewer.
 - **`query_features.go`** (~400 Z.) — `/api/temp-allows*` (temporäre Freigaben), `/api/clients/stats` (Geräte-Detailansicht), Query-Filter-Parser & `/api/queries/stream` (SSE-Live-Stream mit `ResponseController`-Deadlines, Per-IP-Limit & Reset bei Reload/Shutdown).
-- **`backups.go`** (~125 Z.) — `/api/backups*` (Auto-Backup-Zeitplan, Rotation, manueller Snapshot, Download, 1-Klick-Restore & Löschen).
-- **`server_test.go` / `security_test.go`** — API- & Sicherheits-Tests (`go test ./internal/web/...`).
+- **`backups.go`** (~128 Z.) — `/api/backups*` (Auto-Backup-Zeitplan, Rotation, manueller Snapshot, Download, 1-Klick-Restore & Löschen).
+- **`api_tokens.go`** — Scoped Bearer API-Tokens (`/api/auth/tokens*`, SHA-256 gehasht in `AuthConfig.APITokens`, Scope-Prüfung `read:status`, `read:queries`, `write:pause`, `write:temp-allow`).
+- **`audit.go`** — Config-Audit-Log Ring-Buffer (`GET /api/audit`) & Snapshot-Diff (`GET /api/backups/diff?name=...`) mit Secret-Maskierung.
+- **`diagnose_client.go`** — 60s-Geräte-Diagnose (`GET /api/clients/diagnose?client=...&window_sec=60`, gruppiert nach Domain & Treffer-Quelle).
+- **`tls_verify.go`** — Live-TLS-Prüfung für Cert-Deploy-Ziele (`POST /api/tls/deploy/targets/{id}/verify` mit SHA-256-Abgleich).
+- **`static/features.js`** — Modulares Frontend für Command-Palette (`Strg+K`), 60s-Diagnose-Modal, TLS-Verify, Cluster-Komplett-Update (`Primary → Secondaries`), API-Tokens & Audit-Log/Diff.
+- **`server_test.go` / `security_test.go` / `features_test.go`** — API-, Sicherheits- & Feature-Tests (`go test ./internal/web/...`).
 
 ### `server.go` (~3.070 Zeilen) — Abschnitts-Index
 

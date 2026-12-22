@@ -358,6 +358,23 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// Scoped Bearer API tokens (Home Assistant, Homepage, Dashy, scripts).
+		// Bearer tokens are immune to browser cookie CSRF, so they bypass X-Requested-With when valid and authorized.
+		if isAPI {
+			if tokPresent, tokOK, tokErr := s.validateBearerToken(r); tokPresent {
+				if !tokOK {
+					status := http.StatusUnauthorized
+					if strings.Contains(tokErr, "Berechtigung") {
+						status = http.StatusForbidden
+					}
+					writeError(w, status, tokErr)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+
 		// CSRF protection on all state-changing API requests.
 		if isAPI && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete || r.Method == http.MethodPatch) {
 			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
@@ -552,6 +569,7 @@ func (s *Server) handleUpdateAuthPassword(w http.ResponseWriter, r *http.Request
 				Enabled:      false,
 				Username:     username,
 				PasswordHash: "",
+				APITokens:    c.Auth.APITokens,
 			}
 			return nil
 		}); err != nil {
@@ -594,6 +612,7 @@ func (s *Server) handleUpdateAuthPassword(w http.ResponseWriter, r *http.Request
 			Enabled:      true,
 			Username:     username,
 			PasswordHash: newHash,
+			APITokens:    c.Auth.APITokens,
 		}
 		return nil
 	}); err != nil {

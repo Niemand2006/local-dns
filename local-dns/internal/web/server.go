@@ -59,6 +59,7 @@ type Server struct {
 	backupMgr   *config.BackupManager
 	updater     *updater.Manager
 	auth        *authManager
+	audit       *configAuditTracker
 	setupTokens *setupTokenStore
 
 	tlsMu            sync.Mutex
@@ -86,6 +87,7 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 		notifier:    notifier,
 		querylog:    ql,
 		auth:        newAuthManager(),
+		audit:       newConfigAuditTracker(store.Snapshot()),
 		setupTokens: newSetupTokenStore(),
 		hetznerDNS:  hetznerdns.NewClient(),
 		sseStopCh:   make(chan struct{}),
@@ -94,14 +96,24 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	if dnsSrv != nil && proxyRouter != nil {
 		dnsSrv.SetSuspiciousCallback(proxyRouter.RecordSuspicious)
 	}
+	store.AddOnChange(func() {
+		if s.audit != nil {
+			s.audit.Record(store.Snapshot())
+		}
+	})
 
 	mux := http.NewServeMux()
 
-	// Authentication & Session management
+	// Authentication, Session management & Scoped API Tokens
 	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("PUT /api/auth/password", s.handleUpdateAuthPassword)
+	mux.HandleFunc("GET /api/auth/tokens", s.handleListAPITokens)
+	mux.HandleFunc("POST /api/auth/tokens", s.handleCreateAPIToken)
+	mux.HandleFunc("DELETE /api/auth/tokens/{id}", s.handleDeleteAPIToken)
+	mux.HandleFunc("GET /api/audit", s.handleGetAuditLog)
+	mux.HandleFunc("GET /api/clients/diagnose", s.handleDiagnoseClient)
 
 	// Overview, global toggle, timed pause & cache
 	mux.HandleFunc("GET /api/status", s.handleStatus)
@@ -195,12 +207,14 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/tls/deploy/targets", s.handleUpsertTLSDeployTarget)
 	mux.HandleFunc("DELETE /api/tls/deploy/targets/{id}", s.handleDeleteTLSDeployTarget)
 	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/run", s.handleRunTLSDeployTarget)
+	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/verify", s.handleVerifyTLSDeployTarget)
 	mux.HandleFunc("GET /api/notify", s.handleGetNotify)
 	mux.HandleFunc("PUT /api/notify", s.handleUpdateNotify)
 	mux.HandleFunc("POST /api/notify/test", s.handleTestNotify)
 	mux.HandleFunc("GET /api/backup/export", s.handleBackupExport)
 	mux.HandleFunc("POST /api/backup/import", s.handleBackupImport)
 	mux.HandleFunc("GET /api/backups", s.handleGetBackups)
+	mux.HandleFunc("GET /api/backups/diff", s.handleBackupDiff)
 	mux.HandleFunc("PUT /api/backups/config", s.handleUpdateBackupConfig)
 	mux.HandleFunc("POST /api/backups/run", s.handleRunBackupNow)
 	mux.HandleFunc("GET /api/backups/{name}/download", s.handleDownloadBackupSnapshot)

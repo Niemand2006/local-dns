@@ -35,6 +35,7 @@ data class UiState(
     val updatePollActive: Boolean = false,
     val updateRestarting: Boolean = false,
     val clusterUpdating: Boolean = false,
+    val clusterUpdatePhase: String = "",
     val clusterUpdateResults: List<ClusterUpdateResult> = emptyList(),
     val loading: Boolean = false,
     val message: String? = null,
@@ -256,7 +257,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun triggerServerUpdate() {
-        if (!_ui.value.config.isConfigured || _ui.value.updatePollActive) return
+        if (!_ui.value.config.isConfigured || _ui.value.updatePollActive || _ui.value.clusterUpdating) return
         val previousVersion = _ui.value.updater.currentVersion
         val targetVersion = _ui.value.updater.latestVersion
         _ui.update { it.copy(error = null, updateRestarting = false) }
@@ -276,106 +277,150 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startUpdatePolling(targetVersion: String, previousVersion: String) {
-        updatePollJob?.cancel()
-        _ui.update { it.copy(updatePollActive = true, updateRestarting = false) }
-        updatePollJob = viewModelScope.launch {
-            val maxAttempts = 40 // ~100 seconds
-            var sawRestart = false
-            for (attempt in 1..maxAttempts) {
-                delay(2500L)
-                val res = runCatching { api.fetchUpdaterSummary() }
-                if (res.isFailure) {
-                    sawRestart = true
-                    _ui.update { it.copy(updateRestarting = true) }
-                    continue
-                }
-                val st = res.getOrThrow()
-                _ui.update { it.copy(updater = st, updateRestarting = false) }
+    private suspend fun awaitServerUpdateCompletion(
+        targetVersion: String,
+        previousVersion: String
+    ): Pair<Boolean, String> {
+        val maxAttempts = 40 // ~100 seconds
+        var sawRestart = false
+        for (attempt in 1..maxAttempts) {
+            delay(2500L)
+            val res = runCatching { api.fetchUpdaterSummary() }
+            if (res.isFailure) {
+                sawRestart = true
+                _ui.update { it.copy(updateRestarting = true) }
+                continue
+            }
+            val st = res.getOrThrow()
+            _ui.update { it.copy(updater = st, updateRestarting = false) }
 
-                val normCurrent = st.currentVersion.trim().removePrefix("v")
-                val normPrev = previousVersion.trim().removePrefix("v")
-                val normTarget = targetVersion.trim().removePrefix("v")
-                val versionChanged = normCurrent.isNotBlank() && (
-                    (normTarget.isNotBlank() && normCurrent == normTarget) ||
-                    (normPrev.isNotBlank() && normCurrent != normPrev)
-                )
+            val normCurrent = st.currentVersion.trim().removePrefix("v")
+            val normPrev = previousVersion.trim().removePrefix("v")
+            val normTarget = targetVersion.trim().removePrefix("v")
+            val versionChanged = normCurrent.isNotBlank() && (
+                (normTarget.isNotBlank() && normCurrent == normTarget) ||
+                (normPrev.isNotBlank() && normCurrent != normPrev)
+            )
 
-                if (versionChanged) {
-                    _ui.update {
-                        it.copy(
-                            updatePollActive = false,
-                            updateRestarting = false,
-                            message = "Erfolgreich auf ${st.currentVersion} aktualisiert!"
-                        )
+            if (versionChanged) {
+                return true to "Erfolgreich auf ${st.currentVersion} aktualisiert!"
+            }
+
+            if (!st.installPending) {
+                when (st.installPhase) {
+                    "rolled_back" -> {
+                        return false to st.lastInstallErr.ifBlank { "Update fehlgeschlagen — automatischer Rollback ausgeführt." }
                     }
-                    refreshDashboard()
-                    return@launch
-                }
-
-                if (!st.installPending) {
-                    when (st.installPhase) {
-                        "rolled_back" -> {
-                            _ui.update {
-                                it.copy(
-                                    updatePollActive = false,
-                                    updateRestarting = false,
-                                    error = st.lastInstallErr.ifBlank { "Update fehlgeschlagen — automatischer Rollback ausgeführt." }
-                                )
-                            }
-                            return@launch
-                        }
-                        "error" -> {
-                            _ui.update {
-                                it.copy(
-                                    updatePollActive = false,
-                                    updateRestarting = false,
-                                    error = st.lastInstallErr.ifBlank { "Update fehlgeschlagen." }
-                                )
-                            }
-                            return@launch
-                        }
-                        "done" -> {
-                            if (sawRestart || attempt >= 2) {
-                                _ui.update {
-                                    it.copy(
-                                        updatePollActive = false,
-                                        updateRestarting = false,
-                                        message = st.lastInstallMsg.ifBlank { "Update abgeschlossen (${st.currentVersion})." }
-                                    )
-                                }
-                                refreshDashboard()
-                                return@launch
-                            }
+                    "error" -> {
+                        return false to st.lastInstallErr.ifBlank { "Update fehlgeschlagen." }
+                    }
+                    "done" -> {
+                        if (sawRestart || attempt >= 2) {
+                            return true to st.lastInstallMsg.ifBlank { "Update abgeschlossen (${st.currentVersion})." }
                         }
                     }
                 }
             }
+        }
+        return false to "Zeitüberschreitung beim Warten auf den Update-Abschluss. Bitte Status aktualisieren."
+    }
+
+    private fun startUpdatePolling(targetVersion: String, previousVersion: String) {
+        updatePollJob?.cancel()
+        _ui.update { it.copy(updatePollActive = true, updateRestarting = false) }
+        updatePollJob = viewModelScope.launch {
+            val (ok, msg) = awaitServerUpdateCompletion(targetVersion, previousVersion)
             _ui.update {
-                it.copy(
-                    updatePollActive = false,
-                    updateRestarting = false,
-                    error = "Zeitüberschreitung beim Warten auf den Update-Abschluss. Bitte Status aktualisieren."
-                )
+                if (ok) {
+                    it.copy(updatePollActive = false, updateRestarting = false, message = msg)
+                } else {
+                    it.copy(updatePollActive = false, updateRestarting = false, error = msg)
+                }
+            }
+            if (ok) {
+                refreshDashboard()
             }
         }
     }
 
     fun triggerClusterPeerUpdates() {
-        if (!_ui.value.config.isConfigured || _ui.value.clusterUpdating) return
-        _ui.update { it.copy(clusterUpdating = true, error = null) }
-        viewModelScope.launch {
+        if (!_ui.value.config.isConfigured || _ui.value.clusterUpdating || _ui.value.updatePollActive) return
+        val upd = _ui.value.updater
+        val shouldUpdatePrimaryFirst = upd.updateAvailable &&
+            upd.canSelfUpdate &&
+            upd.hasSha256Sums &&
+            upd.debAssetName.isNotBlank() &&
+            !upd.installPending
+
+        updatePollJob?.cancel()
+        _ui.update {
+            it.copy(
+                clusterUpdating = true,
+                clusterUpdatePhase = if (shouldUpdatePrimaryFirst) "Schritt 1/2: Aktualisiere Primary…" else "Aktualisiere Secondary-Nodes…",
+                clusterUpdateResults = emptyList(),
+                error = null
+            )
+        }
+
+        updatePollJob = viewModelScope.launch {
+            if (shouldUpdatePrimaryFirst) {
+                val previousVersion = upd.currentVersion
+                val targetVersion = upd.latestVersion
+                _ui.update { it.copy(updatePollActive = true, updateRestarting = false) }
+                try {
+                    val st = api.triggerServerUpdate()
+                    _ui.update {
+                        it.copy(
+                            updater = st,
+                            message = "Cluster-Update 1/2: Primary auf ${targetVersion.ifBlank { "neue Version" }}…"
+                        )
+                    }
+                } catch (e: Exception) {
+                    _ui.update {
+                        it.copy(
+                            clusterUpdating = false,
+                            clusterUpdatePhase = "",
+                            updatePollActive = false,
+                            updateRestarting = false,
+                            error = "Primary-Update konnte nicht gestartet werden: ${e.message}"
+                        )
+                    }
+                    return@launch
+                }
+
+                val (ok, msg) = awaitServerUpdateCompletion(targetVersion, previousVersion)
+                _ui.update { it.copy(updatePollActive = false, updateRestarting = false) }
+                if (!ok) {
+                    _ui.update {
+                        it.copy(
+                            clusterUpdating = false,
+                            clusterUpdatePhase = "",
+                            error = "Primary-Update abgebrochen (Secondaries wurden nicht gestartet): $msg"
+                        )
+                    }
+                    return@launch
+                }
+
+                _ui.update {
+                    it.copy(
+                        clusterUpdatePhase = "Schritt 2/2: Aktualisiere Secondary-Nodes…",
+                        message = "$msg Starte jetzt Secondary-Nodes…"
+                    )
+                }
+            }
+
             try {
                 val results = api.triggerClusterPeerUpdates()
                 val ok = results.count { it.success }
                 val summary = if (results.isEmpty()) {
                     "Keine aktivierten Cluster-Peers"
                 } else {
-                    "Cluster-Update auf $ok/${results.size} Node(s) angestoßen"
+                    "Cluster-Update auf $ok/${results.size} Secondary-Node(s) angestoßen"
                 }
                 _ui.update {
                     it.copy(
                         clusterUpdating = false,
+                        clusterUpdatePhase = "",
                         clusterUpdateResults = results,
                         message = summary
                     )
@@ -383,7 +428,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(4000L)
                 refreshDashboard()
             } catch (e: Exception) {
-                _ui.update { it.copy(clusterUpdating = false, error = e.message) }
+                _ui.update {
+                    it.copy(
+                        clusterUpdating = false,
+                        clusterUpdatePhase = "",
+                        error = "Secondary-Updates fehlgeschlagen: ${e.message}"
+                    )
+                }
             }
         }
     }

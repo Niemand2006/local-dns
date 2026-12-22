@@ -1,0 +1,588 @@
+/* LocalDNS Extended Web UI Features:
+ * 1. 60s Client Diagnose ("Warum geht diese Seite nicht?")
+ * 2. Global Command Palette (Ctrl+K / Cmd+K)
+ * 3. Live TLS Verification for Cert-Deploy targets
+ * 4. Cluster Full Update Cascade (Primary -> Secondaries)
+ * 5. Scoped API Tokens management
+ * 6. Config Audit Log & Backup Snapshot Diff
+ */
+(function () {
+  "use strict";
+
+  const CSRF = { "X-Requested-With": "LocalDNS" };
+
+  function esc(v) {
+    return String(v == null ? "" : v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function notify(msg, type) {
+    if (typeof window.toast === "function") {
+      window.toast(msg, type || "info");
+    }
+  }
+
+  async function apiFetch(url, opts) {
+    const o = Object.assign({ method: "GET", headers: {} }, opts || {});
+    o.headers = Object.assign({}, CSRF, o.headers || {});
+    if (o.body && typeof o.body !== "string") {
+      o.headers["Content-Type"] = "application/json";
+      o.body = JSON.stringify(o.body);
+    }
+    const resp = await fetch(url, o);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || "HTTP " + resp.status);
+    }
+    return data;
+  }
+
+  function fmtDateTime(iso) {
+    if (!iso) return "—";
+    try {
+      return new Date(iso).toLocaleString("de-DE", {
+        day: "2-digit", month: "2-digit", year: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit"
+      });
+    } catch (_) {
+      return iso;
+    }
+  }
+
+  // --- Feature 1: 60s Client Diagnose ---
+  let diagClient = "";
+  let diagLabel = "";
+  let diagWindowSec = 60;
+
+  async function openClientDiagnose(client, label, windowSec) {
+    diagClient = client;
+    diagLabel = label || client;
+    diagWindowSec = windowSec || 60;
+    const modal = document.getElementById("client-diagnose-modal");
+    const title = document.getElementById("diag-client-title");
+    const sub = document.getElementById("diag-client-subtitle");
+    if (!modal) return;
+    title.textContent = "Diagnose: " + diagLabel;
+    sub.textContent = "Geblockte DNS-Anfragen der letzten " + (diagWindowSec >= 60 ? (diagWindowSec / 60) + " Min." : diagWindowSec + " Sek.") + " (" + diagClient + ")";
+    document.querySelectorAll("#diag-client-windows .pill").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.window) === diagWindowSec);
+    });
+    modal.classList.remove("hidden");
+    await refreshClientDiagnose();
+  }
+
+  async function refreshClientDiagnose() {
+    const body = document.getElementById("diag-client-body");
+    if (!body || !diagClient) return;
+    body.innerHTML = '<div class="empty-state">Lade geblockte Anfragen…</div>';
+    try {
+      const data = await apiFetch("/api/clients/diagnose?client=" + encodeURIComponent(diagClient) + "&window_sec=" + diagWindowSec);
+      const list = data.domains || [];
+      if (list.length === 0) {
+        body.innerHTML = '<div class="empty-state">Keine geblockten Domains in diesem Zeitfenster gefunden.</div>';
+        return;
+      }
+      const rows = list.map((d) =>
+        '<tr>' +
+          '<td><code>' + esc(d.domain) + '</code><div class="muted" style="font-size:11.5px">' + esc(d.reason || "Blocklist") + ' · ' + esc(d.query_type || "A") + '</div></td>' +
+          '<td style="text-align:center"><strong>' + esc(d.count) + '×</strong></td>' +
+          '<td class="col-right" style="white-space:nowrap">' +
+            '<button type="button" class="btn btn-sm btn-ghost" data-diag-temp="' + esc(d.domain) + '">15m frei</button> ' +
+            '<button type="button" class="btn btn-sm btn-primary" data-diag-allow="' + esc(d.domain) + '">Erlauben</button>' +
+          '</td>' +
+        '</tr>'
+      ).join("");
+      body.innerHTML =
+        '<table class="data-table"><thead><tr><th>Domain &amp; Treffer-Quelle</th><th style="text-align:center">Anzahl</th><th class="col-right">Aktion</th></tr></thead><tbody>' +
+        rows + '</tbody></table>';
+      body.querySelectorAll("[data-diag-temp]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const dom = btn.dataset.diagTemp;
+          try {
+            await apiFetch("/api/temp-allows", { method: "POST", body: { domain: dom, duration_minutes: 15, note: "60s-Diagnose" } });
+            notify(dom + " für 15 Min. freigegeben", "success");
+            btn.disabled = true;
+            btn.textContent = "Frei (15m)";
+          } catch (e) { notify(e.message, "error"); }
+        });
+      });
+      body.querySelectorAll("[data-diag-allow]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const dom = btn.dataset.diagAllow;
+          try {
+            await apiFetch("/api/whitelist", { method: "POST", body: { domain: dom } });
+            notify(dom + " zur Whitelist hinzugefügt", "success");
+            btn.disabled = true;
+            btn.textContent = "Erlaubt";
+          } catch (e) { notify(e.message, "error"); }
+        });
+      });
+    } catch (e) {
+      body.innerHTML = '<div class="empty-state" style="color:var(--danger,#f43f5e)">' + esc(e.message) + '</div>';
+    }
+  }
+
+  function injectDeviceDiagnoseButtons() {
+    document.querySelectorAll("#discovered-devices-tbody tr, #registered-devices-tbody tr").forEach((tr) => {
+      if (tr.querySelector(".btn-dev-diag") || tr.querySelector(".empty-state")) return;
+      const actionTd = tr.querySelector("td.col-right") || tr.lastElementChild;
+      if (!actionTd) return;
+      const ipMatch = (tr.textContent || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/);
+      if (!ipMatch) return;
+      const ip = ipMatch[0];
+      const nameCell = tr.children[0];
+      const label = (nameCell ? nameCell.textContent.trim().split("\n")[0] : ip) || ip;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm btn-ghost btn-dev-diag";
+      btn.textContent = "60s";
+      btn.title = "60s-Diagnose: Geblockte Domains dieses Geräts anzeigen";
+      btn.style.marginRight = "4px";
+      btn.addEventListener("click", () => openClientDiagnose(ip, label, 60));
+      actionTd.insertBefore(btn, actionTd.firstChild);
+    });
+  }
+
+  // --- Feature 2: Global Command Palette (Ctrl+K) ---
+  const STATIC_COMMANDS = [
+    { group: "Navigation", label: "Dashboard", view: "dashboard" },
+    { group: "Navigation", label: "Blocklisten", view: "blocklists" },
+    { group: "Navigation", label: "Geräte & Gruppen", view: "devices" },
+    { group: "Navigation", label: "Query-Log (Live)", view: "querylog" },
+    { group: "Navigation", label: "Whitelist & Sperrlisten", view: "domains" },
+    { group: "Navigation", label: "Lokale DNS-Einträge", view: "localrecords" },
+    { group: "Navigation", label: "Unterwegs / DynDNS / IP-Schutz", view: "remote" },
+    { group: "Navigation", label: "Multi-Site Cluster", view: "cluster" },
+    { group: "Navigation", label: "Hetzner DNS Manager", view: "hetznerdns" },
+    { group: "Navigation", label: "MikroTik RouterOS v7", view: "mikrotik" },
+    { group: "Navigation", label: "Diagnose-Center", view: "diagnostics" },
+    { group: "Navigation", label: "System-Log & Audit-Log", view: "systemlog" },
+    { group: "Navigation", label: "Zertifikate & 1-Klick-Deploy", view: "certificates" },
+    { group: "Navigation", label: "Einstellungen, API-Tokens & Backups", view: "settings" },
+    { group: "Aktion", label: "Blocker 15 Minuten pausieren", run: async () => { await apiFetch("/api/blocking/pause", { method: "POST", body: { duration_seconds: 900 } }); notify("Blocker für 15 Min. pausiert", "success"); } },
+    { group: "Aktion", label: "Blocker sofort fortsetzen", run: async () => { await apiFetch("/api/blocking/pause", { method: "POST", body: { duration_seconds: 0 } }); notify("Blocker wieder aktiv", "success"); } },
+    { group: "Aktion", label: "DNS-Cache leeren", run: async () => { await apiFetch("/api/cache/clear", { method: "POST" }); notify("DNS-Cache geleert", "success"); } },
+    { group: "Aktion", label: "Nach Server-Update suchen", run: async () => { const d = await apiFetch("/api/updater/check", { method: "POST" }); const st = d.status || {}; notify(st.update_available ? "Update verfügbar: " + st.latest_version : "Aktuell (" + (st.current_version || "—") + ")", "success"); } },
+    { group: "Aktion", label: "Manuelles Config-Backup erstellen", run: async () => { await apiFetch("/api/backups/run", { method: "POST" }); notify("Backup-Snapshot erstellt", "success"); } }
+  ];
+
+  let cmdIndex = 0;
+  let cmdFiltered = [];
+
+  function switchToView(viewName) {
+    const navBtn = document.querySelector('.nav-item[data-view="' + viewName + '"], [data-view="' + viewName + '"]');
+    if (navBtn) {
+      navBtn.click();
+    } else if (typeof window.switchView === "function") {
+      window.switchView(viewName);
+    }
+  }
+
+  function openCommandPalette() {
+    const modal = document.getElementById("cmd-palette-modal");
+    const input = document.getElementById("cmd-palette-input");
+    if (!modal || !input) return;
+    modal.classList.remove("hidden");
+    input.value = "";
+    cmdIndex = 0;
+    renderCommandPalette("");
+    setTimeout(() => input.focus(), 20);
+  }
+
+  function closeCommandPalette() {
+    const modal = document.getElementById("cmd-palette-modal");
+    if (modal) modal.classList.add("hidden");
+  }
+
+  function renderCommandPalette(q) {
+    const listEl = document.getElementById("cmd-palette-list");
+    if (!listEl) return;
+    const needle = (q || "").trim().toLowerCase();
+    cmdFiltered = STATIC_COMMANDS.filter((c) => !needle || c.label.toLowerCase().includes(needle) || c.group.toLowerCase().includes(needle));
+    if (cmdIndex >= cmdFiltered.length) cmdIndex = 0;
+    if (cmdFiltered.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">Kein passender Befehl gefunden.</div>';
+      return;
+    }
+    listEl.innerHTML = cmdFiltered.map((c, i) =>
+      '<button type="button" class="cmd-item' + (i === cmdIndex ? ' active' : '') + '" data-cmd-idx="' + i + '">' +
+        '<span>' + esc(c.label) + '</span>' +
+        '<span class="cmd-group">' + esc(c.group) + '</span>' +
+      '</button>'
+    ).join("");
+    listEl.querySelectorAll("[data-cmd-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => executeCommand(Number(btn.dataset.cmdIdx)));
+    });
+  }
+
+  async function executeCommand(idx) {
+    const item = cmdFiltered[idx];
+    if (!item) return;
+    closeCommandPalette();
+    if (item.view) {
+      switchToView(item.view);
+    } else if (item.run) {
+      try { await item.run(); } catch (e) { notify(e.message, "error"); }
+    }
+  }
+
+  // --- Feature 3: Live TLS Verification for Cert-Deploy targets ---
+  async function verifyDeployTargetTLS(targetId, targetName) {
+    const modal = document.getElementById("tls-verify-modal");
+    const title = document.getElementById("tls-verify-title");
+    const body = document.getElementById("tls-verify-body");
+    if (!modal || !body) return;
+    title.textContent = "Live-TLS-Prüfung: " + (targetName || targetId);
+    body.innerHTML = '<div class="empty-state">Führe TLS-Handshake durch…</div>';
+    modal.classList.remove("hidden");
+    try {
+      const res = await apiFetch("/api/tls/deploy/targets/" + encodeURIComponent(targetId) + "/verify", { method: "POST" });
+      if (!res.reachable) {
+        body.innerHTML = '<div class="badge-error-box">' + esc(res.error || "Zielhost nicht erreichbar") + '</div>';
+        return;
+      }
+      const matchBadge = res.local_fingerprint_sha256
+        ? (res.matches_local
+            ? '<span class="badge badge-ok">✓ Identisch mit lokalem Zertifikat</span>'
+            : '<span class="badge badge-warn">⚠ Abweichung vom lokalen Zertifikat</span>')
+        : '<span class="badge badge-type">Kein lokales Vergleichszertifikat</span>';
+      body.innerHTML =
+        '<div style="display:grid;gap:8px;font-size:13px">' +
+          '<div>' + matchBadge + '</div>' +
+          '<div><strong>Endpunkt:</strong> <code>' + esc(res.host) + ':' + esc(res.port) + '</code></div>' +
+          '<div><strong>CN / Subject:</strong> ' + esc(res.subject_cn || "—") + '</div>' +
+          '<div><strong>Aussteller:</strong> ' + esc(res.issuer || "—") + '</div>' +
+          '<div><strong>Restlaufzeit:</strong> ' + esc(res.days_left) + ' Tage (bis ' + esc(fmtDateTime(res.not_after)) + ')</div>' +
+          (res.dns_names && res.dns_names.length ? '<div><strong>SANs:</strong> <code>' + esc(res.dns_names.join(", ")) + '</code></div>' : '') +
+          '<div><strong>SHA256 (Live):</strong> <code style="font-size:11px;word-break:break-all">' + esc(res.fingerprint_sha256 || "—") + '</code></div>' +
+        '</div>';
+    } catch (e) {
+      body.innerHTML = '<div class="empty-state" style="color:var(--danger,#f43f5e)">' + esc(e.message) + '</div>';
+    }
+  }
+
+  function injectTLSVerifyButtons() {
+    document.querySelectorAll("#deploy-targets-tbody tr").forEach((tr) => {
+      if (tr.querySelector(".btn-tls-verify") || tr.querySelector(".empty-state")) return;
+      const runBtn = tr.querySelector("[data-deploy-run], [data-action='deploy-run'], button");
+      const idSource = tr.querySelector("[data-id], [data-deploy-id], [data-deploy-run], [data-target-id]");
+      let targetId = "";
+      if (idSource) {
+        targetId = idSource.dataset.deployId || idSource.dataset.deployRun || idSource.dataset.targetId || idSource.dataset.id || "";
+      }
+      if (!targetId) return;
+      const actionTd = tr.querySelector("td.col-right") || tr.lastElementChild;
+      if (!actionTd) return;
+      const nameCell = tr.children[0];
+      const name = (nameCell ? nameCell.textContent.trim().split("\n")[0] : targetId);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm btn-ghost btn-tls-verify";
+      btn.textContent = "TLS prüfen";
+      btn.style.marginRight = "4px";
+      btn.addEventListener("click", () => verifyDeployTargetTLS(targetId, name));
+      actionTd.insertBefore(btn, actionTd.firstChild || runBtn);
+    });
+  }
+
+  // --- Feature 4: Cluster Full Update Cascade (Primary -> Secondaries) ---
+  async function runClusterFullUpdate() {
+    const modal = document.getElementById("cluster-update-modal");
+    const body = document.getElementById("cluster-update-body");
+    if (!modal || !body) return;
+    modal.classList.remove("hidden");
+    body.innerHTML = '<div class="muted">Prüfe Primary-Status…</div>';
+
+    try {
+      const updData = await apiFetch("/api/updater");
+      const st = updData.status || {};
+      const canPrimary = st.update_available && st.can_self_update && st.has_sha256sums && st.deb_asset_name;
+
+      if (canPrimary) {
+        const prevVer = (st.current_version || "").replace(/^v/, "");
+        const targetVer = (st.latest_version || "").replace(/^v/, "");
+        body.innerHTML = '<div class="muted"><strong>Schritt 1/2:</strong> Starte Primary-Update auf <code>' + esc(st.latest_version) + '</code>…</div>';
+        await apiFetch("/api/updater/install", { method: "POST" });
+
+        let primaryOk = false;
+        let lastErr = "";
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => setTimeout(r, 2500));
+          try {
+            const poll = await apiFetch("/api/updater");
+            const pst = poll.status || {};
+            const curVer = (pst.current_version || "").replace(/^v/, "");
+            body.innerHTML = '<div class="muted"><strong>Schritt 1/2:</strong> Primary-Update läuft (<code>' + esc(pst.install_phase || "warte") + '</code>)…</div>';
+            if (curVer && ((targetVer && curVer === targetVer) || (prevVer && curVer !== prevVer))) {
+              primaryOk = true;
+              break;
+            }
+            if (!pst.install_pending && (pst.install_phase === "error" || pst.install_phase === "rolled_back")) {
+              lastErr = pst.last_install_err || "Primary-Update fehlgeschlagen";
+              break;
+            }
+          } catch (_) {
+            body.innerHTML = '<div class="muted"><strong>Schritt 1/2:</strong> Primary startet neu — warte auf Verbindung…</div>';
+          }
+        }
+        if (!primaryOk) {
+          body.innerHTML = '<div style="color:var(--danger,#f43f5e)">Primary-Update abgebrochen (Secondaries wurden nicht gestartet): ' + esc(lastErr || "Zeitüberschreitung") + '</div>';
+          return;
+        }
+      }
+
+      body.innerHTML = '<div class="muted"><strong>Schritt 2/2:</strong> Stoße Secondary-Nodes an…</div>';
+      const peerRes = await apiFetch("/api/cluster/update-peers", { method: "POST" });
+      const results = peerRes.results || [];
+      if (results.length === 0) {
+        body.innerHTML = '<div class="badge badge-ok">Primary ist aktuell. Keine aktivierten Secondary-Nodes vorhanden.</div>';
+        return;
+      }
+      const rows = results.map((r) =>
+        '<div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid var(--border)">' +
+          '<strong>' + esc(r.peer_name || r.peer_id) + '</strong>' +
+          '<span style="color:' + (r.success ? "#10b981" : "#f43f5e") + '">' + esc(r.message || (r.success ? "Gestartet" : "Fehler")) + '</span>' +
+        '</div>'
+      ).join("");
+      body.innerHTML =
+        '<div class="badge badge-ok" style="margin-bottom:6px">' + (canPrimary ? "Primary &amp; Secondaries angestoßen" : "Primary bereits aktuell · Secondaries angestoßen") + '</div>' +
+        rows;
+    } catch (e) {
+      body.innerHTML = '<div style="color:var(--danger,#f43f5e)">' + esc(e.message) + '</div>';
+    }
+  }
+
+  // --- Feature 5: Scoped API Tokens ---
+  async function loadAPITokens() {
+    const tbody = document.getElementById("api-tokens-tbody");
+    const count = document.getElementById("api-tokens-count");
+    if (!tbody) return;
+    try {
+      const data = await apiFetch("/api/auth/tokens");
+      const list = data.tokens || [];
+      if (count) count.textContent = list.length + (list.length === 1 ? " Token" : " Tokens");
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Noch keine API-Tokens erstellt.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list.map((t) =>
+        '<tr>' +
+          '<td><strong>' + esc(t.name) + '</strong></td>' +
+          '<td><code>' + esc(t.prefix) + '</code></td>' +
+          '<td>' + (t.scopes || []).map((s) => '<span class="badge badge-type" style="margin-right:4px">' + esc(s) + '</span>').join("") + '</td>' +
+          '<td class="muted">' + esc(t.last_used_at ? fmtDateTime(t.last_used_at) : "Nie") + '</td>' +
+          '<td class="col-right"><button type="button" class="btn btn-sm btn-danger-ghost" data-del-token="' + esc(t.id) + '">Widerrufen</button></td>' +
+        '</tr>'
+      ).join("");
+      tbody.querySelectorAll("[data-del-token]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch("/api/auth/tokens/" + encodeURIComponent(btn.dataset.delToken), { method: "DELETE" });
+            notify("API-Token widerrufen", "success");
+            loadAPITokens();
+          } catch (e) { notify(e.message, "error"); }
+        });
+      });
+    } catch (_) {}
+  }
+
+  // --- Feature 6: Config Audit Log & Backup Diff ---
+  async function loadAuditLog() {
+    const listEl = document.getElementById("audit-log-list");
+    if (!listEl) return;
+    try {
+      const data = await apiFetch("/api/audit");
+      const entries = data.entries || [];
+      if (entries.length === 0) {
+        listEl.innerHTML = '<div class="empty-state">Noch keine Konfigurationsänderungen seit dem letzten Start protokolliert.</div>';
+        return;
+      }
+      listEl.innerHTML = entries.map((e) => {
+        const badges = (e.sections || []).map((s) => '<span class="badge badge-type">' + esc(s) + '</span>').join(" ");
+        const diffs = (e.changes || []).map((c) =>
+          '<div class="audit-diff-row"><code>' + esc(c.path) + '</code>: ' +
+          '<span class="audit-before">' + esc(c.before || "—") + '</span> → ' +
+          '<span class="audit-after">' + esc(c.after || "—") + '</span></div>'
+        ).join("");
+        return '<div class="audit-entry">' +
+          '<div class="audit-entry-head"><span>' + esc(fmtDateTime(e.timestamp)) + '</span><span>' + badges + '</span></div>' +
+          diffs +
+        '</div>';
+      }).join("");
+    } catch (_) {}
+  }
+
+  async function openBackupDiff(name) {
+    const modal = document.getElementById("backup-diff-modal");
+    const title = document.getElementById("backup-diff-title");
+    const body = document.getElementById("backup-diff-body");
+    if (!modal || !body) return;
+    title.textContent = "Diff: " + name + " → Live-Config";
+    body.innerHTML = '<div class="empty-state">Berechne Unterschiede…</div>';
+    modal.classList.remove("hidden");
+    try {
+      const data = await apiFetch("/api/backups/diff?name=" + encodeURIComponent(name));
+      const changes = data.changes || [];
+      if (changes.length === 0) {
+        body.innerHTML = '<div class="empty-state">Keine Unterschiede zur aktuellen Live-Konfiguration.</div>';
+        return;
+      }
+      body.innerHTML = changes.map((c) =>
+        '<div class="audit-diff-row" style="padding:6px 0;border-bottom:1px solid var(--border)">' +
+          '<code>' + esc(c.path) + '</code><br>' +
+          '<span class="audit-before">Snapshot: ' + esc(c.before || "—") + '</span><br>' +
+          '<span class="audit-after">Live: ' + esc(c.after || "—") + '</span>' +
+        '</div>'
+      ).join("");
+    } catch (e) {
+      body.innerHTML = '<div class="empty-state" style="color:var(--danger,#f43f5e)">' + esc(e.message) + '</div>';
+    }
+  }
+
+  function injectBackupDiffButtons() {
+    document.querySelectorAll("#backup-list-tbody tr, #backups-tbody tr").forEach((tr) => {
+      if (tr.querySelector(".btn-backup-diff") || tr.querySelector(".empty-state")) return;
+      const dl = tr.querySelector('a[href*="/api/backups/"]');
+      if (!dl) return;
+      const m = (dl.getAttribute("href") || "").match(/\/api\/backups\/([^/]+)\/download/);
+      if (!m) return;
+      const name = decodeURIComponent(m[1]);
+      const actionTd = tr.querySelector("td.col-right") || tr.lastElementChild;
+      if (!actionTd) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm btn-ghost btn-backup-diff";
+      btn.textContent = "Diff";
+      btn.style.marginRight = "4px";
+      btn.addEventListener("click", () => openBackupDiff(name));
+      actionTd.insertBefore(btn, actionTd.firstChild);
+    });
+  }
+
+  // --- Wiring ---
+  function initFeatures() {
+    // Ctrl+K / Cmd+K Command Palette
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openCommandPalette();
+      } else if (e.key === "Escape") {
+        ["cmd-palette-modal", "client-diagnose-modal", "tls-verify-modal", "cluster-update-modal", "backup-diff-modal"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.classList.add("hidden");
+        });
+      }
+    });
+    const cmdBtn = document.getElementById("btn-cmd-palette");
+    if (cmdBtn) cmdBtn.addEventListener("click", openCommandPalette);
+    const cmdInput = document.getElementById("cmd-palette-input");
+    if (cmdInput) {
+      cmdInput.addEventListener("input", () => { cmdIndex = 0; renderCommandPalette(cmdInput.value); });
+      cmdInput.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") { e.preventDefault(); cmdIndex = (cmdIndex + 1) % Math.max(1, cmdFiltered.length); renderCommandPalette(cmdInput.value); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); cmdIndex = (cmdIndex - 1 + Math.max(1, cmdFiltered.length)) % Math.max(1, cmdFiltered.length); renderCommandPalette(cmdInput.value); }
+        else if (e.key === "Enter") { e.preventDefault(); executeCommand(cmdIndex); }
+      });
+    }
+    const cmdModal = document.getElementById("cmd-palette-modal");
+    if (cmdModal) cmdModal.addEventListener("click", (e) => { if (e.target === cmdModal) closeCommandPalette(); });
+
+    // Modal close buttons
+    const closeMap = {
+      "btn-close-client-diag": "client-diagnose-modal",
+      "btn-close-tls-verify": "tls-verify-modal",
+      "btn-close-cluster-upd": "cluster-update-modal",
+      "btn-close-backup-diff": "backup-diff-modal"
+    };
+    Object.keys(closeMap).forEach((btnId) => {
+      const btn = document.getElementById(btnId);
+      const modal = document.getElementById(closeMap[btnId]);
+      if (btn && modal) btn.addEventListener("click", () => modal.classList.add("hidden"));
+      if (modal) modal.addEventListener("click", (e) => { if (e.target === modal) modal.classList.add("hidden"); });
+    });
+
+    // Client Diagnose window pills & refresh
+    document.querySelectorAll("#diag-client-windows .pill").forEach((pill) => {
+      pill.addEventListener("click", () => openClientDiagnose(diagClient, diagLabel, Number(pill.dataset.window)));
+    });
+    const diagRefresh = document.getElementById("btn-refresh-client-diag");
+    if (diagRefresh) diagRefresh.addEventListener("click", refreshClientDiagnose);
+
+    // Cluster Full Update button
+    const clusterAllBtn = document.getElementById("btn-cluster-update-all");
+    if (clusterAllBtn) clusterAllBtn.addEventListener("click", runClusterFullUpdate);
+
+    // API Token form
+    const tokForm = document.getElementById("api-token-form");
+    if (tokForm) {
+      tokForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const name = document.getElementById("api-token-name").value.trim();
+        const scopes = Array.from(document.querySelectorAll(".api-token-scope:checked")).map((c) => c.value);
+        try {
+          const data = await apiFetch("/api/auth/tokens", { method: "POST", body: { name, scopes } });
+          document.getElementById("api-token-name").value = "";
+          const box = document.getElementById("api-token-created-box");
+          const val = document.getElementById("api-token-created-value");
+          if (box && val) {
+            val.textContent = data.token || "";
+            box.classList.remove("hidden");
+          }
+          notify("API-Token erstellt", "success");
+          loadAPITokens();
+        } catch (err) {
+          notify(err.message, "error");
+        }
+      });
+    }
+    const copyTokBtn = document.getElementById("btn-copy-api-token");
+    if (copyTokBtn) {
+      copyTokBtn.addEventListener("click", async () => {
+        const val = document.getElementById("api-token-created-value");
+        if (!val || !val.textContent) return;
+        try {
+          await navigator.clipboard.writeText(val.textContent);
+          notify("Token kopiert", "success");
+        } catch (_) {
+          notify("Bitte manuell kopieren", "error");
+        }
+      });
+    }
+
+    // Audit Log refresh
+    const auditBtn = document.getElementById("btn-audit-refresh");
+    if (auditBtn) auditBtn.addEventListener("click", loadAuditLog);
+
+    // Load lazy data when views open
+    document.querySelectorAll("[data-view]").forEach((nav) => {
+      nav.addEventListener("click", () => {
+        const v = nav.dataset.view;
+        if (v === "settings") setTimeout(loadAPITokens, 150);
+        if (v === "systemlog") setTimeout(loadAuditLog, 150);
+      });
+    });
+
+    // Observe dynamic tables to attach 60s Diagnose / TLS Verify / Backup Diff buttons
+    const observer = new MutationObserver(() => {
+      injectDeviceDiagnoseButtons();
+      injectTLSVerifyButtons();
+      injectBackupDiffButtons();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    injectDeviceDiagnoseButtons();
+    injectTLSVerifyButtons();
+    injectBackupDiffButtons();
+    loadAPITokens();
+    loadAuditLog();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initFeatures);
+  } else {
+    initFeatures();
+  }
+})();

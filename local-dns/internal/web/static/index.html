@@ -154,6 +154,9 @@
           <span class="badge badge-type hidden" id="cluster-role-pill" title="Aktive Multi-Site Cluster-Rolle"></span>
         </div>
         <div class="topbar-right">
+          <button class="btn btn-sm btn-ghost cmd-palette-trigger" id="btn-cmd-palette" type="button" title="Schnellsuche & Befehle (Strg+K)">
+            <span>Suche</span> <kbd class="kbd-hint">Strg+K</kbd>
+          </button>
           <button class="btn btn-sm btn-primary hidden" id="btn-resume-blocking">Jetzt fortsetzen</button>
 
           <div class="pause-menu-wrap" id="pause-menu-wrap">
@@ -1520,6 +1523,7 @@
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
                   <button type="button" class="btn btn-ghost hidden" id="btn-cluster-sync-now">Jetzt synchronisieren</button>
                   <button type="button" class="btn btn-ghost hidden" id="btn-cluster-update-peers">Update auf Cluster-Nodes starten</button>
+                  <button type="button" class="btn btn-primary" id="btn-cluster-update-all" title="Aktualisiert erst den Primary und danach alle Secondary-Nodes">Cluster komplett updaten (Primary → Secondaries)</button>
                   <button type="submit" class="btn btn-primary">Cluster-Einstellungen speichern</button>
                 </div>
               </div>
@@ -2203,6 +2207,19 @@
               </table>
             </div>
           </article>
+
+          <article class="card" style="margin-top:16px">
+            <div class="card-header">
+              <h2>Konfigurations-Audit-Log (Änderungsverlauf)</h2>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-audit-refresh">Aktualisieren</button>
+            </div>
+            <p class="muted card-desc">
+              Protokolliert Änderungen an der <code>config.json</code> mit maskierten Geheimnissen (Passwörter, Tokens, Secrets werden niemals angezeigt).
+            </p>
+            <div id="audit-log-list" class="audit-list">
+              <div class="empty-state">Noch keine Konfigurationsänderungen seit dem letzten Start protokolliert.</div>
+            </div>
+          </article>
         </section>
 
         <!-- VIEW: Certificates -->
@@ -2643,6 +2660,57 @@
                     <button type="submit" class="btn btn-primary">Anmelde-Schutz speichern</button>
                   </div>
                 </form>
+              </article>
+
+              <article class="card" id="card-api-tokens">
+                <div class="card-header">
+                  <h2>Scoped API-Tokens (Automation &amp; Widgets)</h2>
+                  <span class="badge badge-type" id="api-tokens-count">0 Tokens</span>
+                </div>
+                <p class="muted card-desc">
+                  Erstelle zeitlos widerrufbare Bearer-Tokens (<code>Authorization: Bearer ldns_...</code>) mit minimalen Rechten für Home Assistant, Dashy, Homepage oder eigene Skripte. Nur der SHA256-Hash wird gespeichert.
+                </p>
+                <form class="form-grid" id="api-token-form" style="margin-bottom:14px">
+                  <div class="field field-wide">
+                    <label for="api-token-name">Name (z. B. Home Assistant)</label>
+                    <input type="text" id="api-token-name" maxlength="64" placeholder="Home Assistant" required>
+                  </div>
+                  <div class="field field-wide">
+                    <label>Berechtigungen (Scopes)</label>
+                    <div class="tls-checkbox-row" style="flex-wrap:wrap;gap:12px">
+                      <label class="checkbox-label"><input type="checkbox" class="api-token-scope" value="read:status" checked> <span><code>read:status</code> (Status, Stats, Geräte)</span></label>
+                      <label class="checkbox-label"><input type="checkbox" class="api-token-scope" value="read:queries"> <span><code>read:queries</code> (Query-Log &amp; Diagnose)</span></label>
+                      <label class="checkbox-label"><input type="checkbox" class="api-token-scope" value="write:pause"> <span><code>write:pause</code> (Pausieren/Fortsetzen)</span></label>
+                      <label class="checkbox-label"><input type="checkbox" class="api-token-scope" value="write:temp-allow"> <span><code>write:temp-allow</code> (15m Freigaben)</span></label>
+                    </div>
+                  </div>
+                  <div class="field-actions field-wide">
+                    <button type="submit" class="btn btn-primary">Token erstellen</button>
+                  </div>
+                </form>
+                <div id="api-token-created-box" class="token-reveal-box hidden">
+                  <div class="muted" style="margin-bottom:6px"><strong>Token nur einmal sichtbar!</strong> Bitte jetzt kopieren:</div>
+                  <div style="display:flex;gap:8px;align-items:center">
+                    <code id="api-token-created-value" style="word-break:break-all;flex:1"></code>
+                    <button type="button" class="btn btn-sm btn-primary" id="btn-copy-api-token">Kopieren</button>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Präfix</th>
+                        <th>Scopes</th>
+                        <th>Zuletzt genutzt</th>
+                        <th class="col-right">Aktion</th>
+                      </tr>
+                    </thead>
+                    <tbody id="api-tokens-tbody">
+                      <tr><td colspan="5" class="empty-state">Noch keine API-Tokens erstellt.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
               </article>
 
               <article class="card">
@@ -3126,6 +3194,73 @@
 
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
+  <!-- Global Command Palette (Ctrl+K) -->
+  <div class="modal-backdrop hidden" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-label="Schnellsuche & Befehle">
+    <div class="cmd-palette-box">
+      <div class="cmd-palette-header">
+        <input type="search" id="cmd-palette-input" placeholder="View, Aktion, Gerät oder DNS-Eintrag suchen…" autocomplete="off">
+        <kbd class="kbd-hint">ESC</kbd>
+      </div>
+      <div class="cmd-palette-list" id="cmd-palette-list"></div>
+    </div>
+  </div>
+
+  <!-- 60s Client Diagnose Modal -->
+  <div class="modal-backdrop hidden" id="client-diagnose-modal" role="dialog" aria-modal="true" aria-label="Geräte-Diagnose">
+    <div class="modal-card" style="max-width:680px;width:95%">
+      <div class="card-header">
+        <div>
+          <h2 id="diag-client-title">Geräte-Diagnose (letzte 60 Sek.)</h2>
+          <p class="muted" id="diag-client-subtitle" style="margin:2px 0 0;font-size:12.5px">Warum wurde eine Seite blockiert?</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-close-client-diag">Schließen</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+        <div class="pill-group" id="diag-client-windows">
+          <button type="button" class="pill active" data-window="60">60 Sek.</button>
+          <button type="button" class="pill" data-window="300">5 Min.</button>
+          <button type="button" class="pill" data-window="900">15 Min.</button>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-refresh-client-diag">Aktualisieren</button>
+      </div>
+      <div id="diag-client-body" style="max-height:55vh;overflow-y:auto"></div>
+    </div>
+  </div>
+
+  <!-- TLS Live Verify Result Modal -->
+  <div class="modal-backdrop hidden" id="tls-verify-modal" role="dialog" aria-modal="true" aria-label="Live-TLS-Prüfung">
+    <div class="modal-card" style="max-width:540px;width:95%">
+      <div class="card-header">
+        <h2 id="tls-verify-title">Live-TLS-Prüfung</h2>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-close-tls-verify">Schließen</button>
+      </div>
+      <div id="tls-verify-body"></div>
+    </div>
+  </div>
+
+  <!-- Cluster Full Update Modal (Primary -> Secondaries) -->
+  <div class="modal-backdrop hidden" id="cluster-update-modal" role="dialog" aria-modal="true" aria-label="Cluster-Update">
+    <div class="modal-card" style="max-width:540px;width:95%">
+      <div class="card-header">
+        <h2>Cluster komplett aktualisieren</h2>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-close-cluster-upd">Schließen</button>
+      </div>
+      <div id="cluster-update-body" style="display:grid;gap:10px"></div>
+    </div>
+  </div>
+
+  <!-- Backup Diff Modal -->
+  <div class="modal-backdrop hidden" id="backup-diff-modal" role="dialog" aria-modal="true" aria-label="Backup-Diff">
+    <div class="modal-card" style="max-width:680px;width:95%">
+      <div class="card-header">
+        <h2 id="backup-diff-title">Snapshot-Vergleich</h2>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-close-backup-diff">Schließen</button>
+      </div>
+      <div id="backup-diff-body" style="max-height:60vh;overflow-y:auto"></div>
+    </div>
+  </div>
+
   <script src="/app.js"></script>
+  <script src="/features.js"></script>
 </body>
 </html>

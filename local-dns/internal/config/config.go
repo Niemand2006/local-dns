@@ -50,11 +50,24 @@ const (
 	ClusterRoleSecondary  = "secondary"
 )
 
+// APIToken represents a scoped, revocable bearer token for automations (Home Assistant, Homepage, Dashy, scripts).
+// Only the SHA-256 hash of the token is persisted; the plaintext value is shown once upon creation.
+type APIToken struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Prefix     string   `json:"prefix"`
+	TokenHash  string   `json:"token_hash"`
+	Scopes     []string `json:"scopes"`
+	CreatedAt  string   `json:"created_at"`
+	LastUsedAt string   `json:"last_used_at,omitempty"`
+}
+
 // AuthConfig holds optional password protection for the web dashboard and management API.
 type AuthConfig struct {
-	Enabled      bool   `json:"enabled"`
-	Username     string `json:"username"`
-	PasswordHash string `json:"password_hash,omitempty"`
+	Enabled      bool       `json:"enabled"`
+	Username     string     `json:"username"`
+	PasswordHash string     `json:"password_hash,omitempty"`
+	APITokens    []APIToken `json:"api_tokens,omitempty"`
 }
 
 // RemoteDNSClient represents a single mobile/remote device allowed to use DoT (Android Private DNS) or DoH.

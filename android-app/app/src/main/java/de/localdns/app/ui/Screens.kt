@@ -222,6 +222,7 @@ private fun DashboardScreen(
     val st = ui.status
     var showReleaseNotes by remember { mutableStateOf(false) }
     var showUpdateConfirm by remember { mutableStateOf(false) }
+    var showClusterUpdateConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -409,13 +410,20 @@ private fun DashboardScreen(
                 }
 
                 // Active update progress
-                if (isUpdating) {
-                    val phaseLabel = if (ui.updateRestarting) {
-                        "Server startet neu — warte auf Verbindung…"
-                    } else {
-                        updaterPhaseLabel(upd.installPhase)
+                if (isUpdating || ui.clusterUpdating) {
+                    val phaseLabel = when {
+                        ui.clusterUpdatePhase.isNotBlank() && ui.updateRestarting ->
+                            "${ui.clusterUpdatePhase} (Server startet neu…)"
+                        ui.clusterUpdatePhase.isNotBlank() && isUpdating ->
+                            "${ui.clusterUpdatePhase} — ${updaterPhaseLabel(upd.installPhase)}"
+                        ui.clusterUpdatePhase.isNotBlank() ->
+                            ui.clusterUpdatePhase
+                        ui.updateRestarting ->
+                            "Server startet neu — warte auf Verbindung…"
+                        else ->
+                            updaterPhaseLabel(upd.installPhase)
                     }
-                    val phaseProgress = updaterPhaseProgress(upd.installPhase)
+                    val phaseProgress = if (isUpdating) updaterPhaseProgress(upd.installPhase) else null
                     Text(phaseLabel, color = AmberWarn, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     if (ui.updateRestarting || phaseProgress == null) {
                         LinearProgressIndicator(
@@ -528,7 +536,7 @@ private fun DashboardScreen(
                         }
                         if (ui.cluster.role == "primary" && ui.cluster.peerCount > 0) {
                             OutlinedButton(
-                                onClick = onTriggerPeerUpdates,
+                                onClick = { showClusterUpdateConfirm = true },
                                 enabled = !ui.clusterUpdating && !isUpdating,
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -540,12 +548,40 @@ private fun DashboardScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                 }
-                                Text(if (ui.clusterUpdating) "Startet…" else "Cluster updaten", fontSize = 12.sp)
+                                Text(if (ui.clusterUpdating) "Läuft…" else "Cluster updaten", fontSize = 12.sp)
                             }
                         }
                     }
                 }
             }
+        }
+
+        if (showClusterUpdateConfirm) {
+            AlertDialog(
+                onDismissRequest = { showClusterUpdateConfirm = false },
+                containerColor = SurfaceElevated,
+                title = { Text("Cluster aktualisieren?") },
+                text = {
+                    Text(
+                        if (canInstallNow) {
+                            "Zuerst wird der Primary auf ${upd.latestVersion} aktualisiert (inkl. SHA256-Prüfung, Backup/Rollback & Neustart). Sobald er wieder erreichbar ist, werden automatisch alle aktivierten Secondary-Nodes nacheinander angestoßen."
+                        } else {
+                            "Der Primary ist bereits aktuell (oder unterstützt kein Selbst-Update). Es werden jetzt alle aktivierten Secondary-Nodes nacheinander aktualisiert."
+                        },
+                        fontSize = 13.sp,
+                        color = TextMuted
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showClusterUpdateConfirm = false
+                        onTriggerPeerUpdates()
+                    }) { Text("Cluster updaten") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClusterUpdateConfirm = false }) { Text("Abbrechen") }
+                }
+            )
         }
 
         if (showUpdateConfirm) {
