@@ -345,24 +345,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerClusterPeerUpdates() {
         if (!_ui.value.config.isConfigured || _ui.value.clusterUpdating || _ui.value.updatePollActive) return
-        val upd = _ui.value.updater
-        val shouldUpdatePrimaryFirst = upd.updateAvailable &&
-            upd.canSelfUpdate &&
-            upd.hasSha256Sums &&
-            upd.debAssetName.isNotBlank() &&
-            !upd.installPending
 
         updatePollJob?.cancel()
         _ui.update {
             it.copy(
                 clusterUpdating = true,
-                clusterUpdatePhase = if (shouldUpdatePrimaryFirst) "Schritt 1/2: Aktualisiere Primary…" else "Aktualisiere Secondary-Nodes…",
+                clusterUpdatePhase = "Prüfe Primary & verfügbare Updates…",
                 clusterUpdateResults = emptyList(),
                 error = null
             )
         }
 
         updatePollJob = viewModelScope.launch {
+            var upd = _ui.value.updater
+            if (upd.latestVersion.isBlank()) {
+                val checked = runCatching { api.checkForUpdates() }.getOrNull()
+                if (checked != null) {
+                    upd = checked
+                    _ui.update { it.copy(updater = checked) }
+                }
+            }
+            val shouldUpdatePrimaryFirst = upd.updateAvailable &&
+                upd.canSelfUpdate &&
+                upd.hasSha256Sums &&
+                upd.debAssetName.isNotBlank() &&
+                !upd.installPending
+
+            _ui.update {
+                it.copy(
+                    clusterUpdatePhase = if (shouldUpdatePrimaryFirst) "Schritt 1/2: Aktualisiere Primary…" else "Schritt 2/2: Aktualisiere Secondary-Nodes…"
+                )
+            }
             if (shouldUpdatePrimaryFirst) {
                 val previousVersion = upd.currentVersion
                 val targetVersion = upd.latestVersion

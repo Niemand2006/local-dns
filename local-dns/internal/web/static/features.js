@@ -295,11 +295,20 @@
     const body = document.getElementById("cluster-update-body");
     if (!modal || !body) return;
     modal.classList.remove("hidden");
-    body.innerHTML = '<div class="muted">Prüfe Primary-Status…</div>';
+    body.innerHTML = '<div class="muted">Prüfe Primary-Status &amp; GitHub Releases…</div>';
 
     try {
-      const updData = await apiFetch("/api/updater");
-      const st = updData.status || {};
+      let updData = await apiFetch("/api/updater");
+      let st = updData.status || {};
+      if (!st.latest_version) {
+        try {
+          updData = await apiFetch("/api/updater/check", { method: "POST" });
+          st = updData.status || {};
+        } catch (chkErr) {
+          body.innerHTML = '<div style="color:var(--danger,#f43f5e)">GitHub-Update-Prüfung fehlgeschlagen: ' + esc(chkErr.message) + '</div>';
+          return;
+        }
+      }
       const canPrimary = st.update_available && st.can_self_update && st.has_sha256sums && st.deb_asset_name;
 
       if (canPrimary) {
@@ -309,8 +318,9 @@
         await apiFetch("/api/updater/install", { method: "POST" });
 
         let primaryOk = false;
+        let sawRestart = false;
         let lastErr = "";
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 45; i++) {
           await new Promise((r) => setTimeout(r, 2500));
           try {
             const poll = await apiFetch("/api/updater");
@@ -325,7 +335,12 @@
               lastErr = pst.last_install_err || "Primary-Update fehlgeschlagen";
               break;
             }
+            if (sawRestart && !pst.install_pending && pst.install_phase === "done") {
+              primaryOk = true;
+              break;
+            }
           } catch (_) {
+            sawRestart = true;
             body.innerHTML = '<div class="muted"><strong>Schritt 1/2:</strong> Primary startet neu — warte auf Verbindung…</div>';
           }
         }
@@ -333,13 +348,15 @@
           body.innerHTML = '<div style="color:var(--danger,#f43f5e)">Primary-Update abgebrochen (Secondaries wurden nicht gestartet): ' + esc(lastErr || "Zeitüberschreitung") + '</div>';
           return;
         }
+      } else if (st.update_available && !st.can_self_update) {
+        body.innerHTML = '<div style="color:var(--warn,#f59e0b);margin-bottom:6px">Primary kann auf diesem Host nicht automatisch aktualisiert werden (kein aktiver systemd-Updater). Aktualisiere Secondary-Nodes…</div>';
       }
 
-      body.innerHTML = '<div class="muted"><strong>Schritt 2/2:</strong> Stoße Secondary-Nodes an…</div>';
+      body.innerHTML += '<div class="muted"><strong>Schritt 2/2:</strong> Stoße Secondary-Nodes an…</div>';
       const peerRes = await apiFetch("/api/cluster/update-peers", { method: "POST" });
       const results = peerRes.results || [];
       if (results.length === 0) {
-        body.innerHTML = '<div class="badge badge-ok">Primary ist aktuell. Keine aktivierten Secondary-Nodes vorhanden.</div>';
+        body.innerHTML = '<div class="badge badge-ok">Primary ist aktuell (' + esc(st.current_version || "—") + '). Keine aktivierten Secondary-Push-Nodes konfiguriert.</div>';
         return;
       }
       const rows = results.map((r) =>

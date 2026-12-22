@@ -524,7 +524,7 @@ private fun DashboardScreen(
                     }
                 }
 
-                if ((upd.updateAvailable && upd.releaseNotes.isNotBlank()) || (ui.cluster.role == "primary" && ui.cluster.peerCount > 0)) {
+                if ((upd.updateAvailable && upd.releaseNotes.isNotBlank()) || ui.cluster.role == "primary") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         if (upd.updateAvailable && upd.releaseNotes.isNotBlank()) {
                             TextButton(
@@ -534,7 +534,7 @@ private fun DashboardScreen(
                                 Text("Release-Notes", color = AccentCyan, fontSize = 12.sp)
                             }
                         }
-                        if (ui.cluster.role == "primary" && ui.cluster.peerCount > 0) {
+                        if (ui.cluster.role == "primary") {
                             OutlinedButton(
                                 onClick = { showClusterUpdateConfirm = true },
                                 enabled = !ui.clusterUpdating && !isUpdating,
@@ -548,7 +548,7 @@ private fun DashboardScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                 }
-                                Text(if (ui.clusterUpdating) "Läuft…" else "Cluster updaten", fontSize = 12.sp)
+                                Text(if (ui.clusterUpdating) "Läuft…" else "Cluster komplett updaten", fontSize = 12.sp)
                             }
                         }
                     }

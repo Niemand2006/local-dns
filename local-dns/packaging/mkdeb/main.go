@@ -108,7 +108,8 @@ func buildLinuxBinary(goArch, goArm string) ([]byte, error) {
 	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("local-dns-linux-%s-%d", goArch, time.Now().UnixNano()))
 	defer os.Remove(tmpFile)
 
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", tmpFile, ".")
+	ldflags := fmt.Sprintf("-s -w -X local-dns/internal/cluster.AppVersion=%s", strings.TrimPrefix(*version, "v"))
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags="+ldflags, "-o", tmpFile, ".")
 	env := append(os.Environ(),
 		"GOOS=linux",
 		"GOARCH="+goArch,

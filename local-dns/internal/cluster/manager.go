@@ -30,8 +30,10 @@ import (
 	"local-dns/internal/tlsmanager"
 )
 
+// AppVersion is the running LocalDNS version. Release builds override it via -ldflags -X.
+var AppVersion = "1.36.1"
+
 const (
-	AppVersion          = "1.35.0"
 	maxClusterBodyBytes = 8 * 1024 * 1024 // 8 MiB
 	hmacSkewTolerance   = 5 * time.Minute
 	pushDebounceDelay   = 2 * time.Second
