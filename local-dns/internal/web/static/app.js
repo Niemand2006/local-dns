@@ -332,6 +332,10 @@
   async function loadStatus() {
     try {
       const data = await api("/api/status");
+      const brandVer = document.querySelector(".brand-ver");
+      if (brandVer && data.version) {
+        brandVer.textContent = data.version;
+      }
       updateGlobalHeader(data);
 
       const stats = data.stats || {};
@@ -2609,6 +2613,10 @@
     if (autoPeersEl) autoPeersEl.checked = Boolean(c.auto_update_peers);
 
     const navBadge = document.getElementById("nav-update-badge");
+    const brandVer = document.querySelector(".brand-ver");
+    if (brandVer && st.current_version) {
+      brandVer.textContent = st.current_version;
+    }
     if (navBadge) {
       if (st.update_available && st.latest_version) {
         navBadge.textContent = st.latest_version;

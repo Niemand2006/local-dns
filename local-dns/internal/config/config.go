@@ -2985,6 +2985,7 @@ func cloneConfig(src Config) Config {
 			CustomBlocked:     append([]string(nil), g.CustomBlocked...),
 			CustomAllowed:     append([]string(nil), g.CustomAllowed...),
 			BypassBlocklists:  g.BypassBlocklists,
+			BypassUntil:       g.BypassUntil,
 			SafeSearch:        g.SafeSearch,
 			YouTubeRestricted: g.YouTubeRestricted,
 			Schedule:          schedCopy,

@@ -697,6 +697,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
+		"version":                   "v" + cluster.AppVersion,
 		"blocking_enabled":          cfg.BlockingEnabled,
 		"blocking_active":           cfg.IsBlockingActive(now),
 		"paused":                    paused,

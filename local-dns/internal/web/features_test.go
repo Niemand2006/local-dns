@@ -222,3 +222,46 @@ func TestProbeLiveTLSTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestPauseGroupEndpoint(t *testing.T) {
+	srv, store, _ := newTestFeatureServer(t)
+	if err := store.Update(func(c *config.Config) error {
+		c.Groups = []config.Group{{ID: "kids", Name: "Kinder"}}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed group: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/groups/kids/pause", bytes.NewBufferString(`{"minutes":15}`))
+	req.SetPathValue("id", "kids")
+	rec := httptest.NewRecorder()
+	srv.handlePauseGroup(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pause group status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		BypassUntil string         `json:"bypass_until"`
+		Groups      []config.Group `json:"groups"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.BypassUntil == "" || len(resp.Groups) != 1 || resp.Groups[0].BypassUntil == "" {
+		t.Fatalf("expected bypass_until to be set, got %+v", resp)
+	}
+	if _, err := time.Parse(time.RFC3339, resp.BypassUntil); err != nil {
+		t.Fatalf("bypass_until not valid RFC3339: %q (%v)", resp.BypassUntil, err)
+	}
+
+	// Resume group with minutes: 0
+	req2 := httptest.NewRequest(http.MethodPost, "/api/groups/kids/pause", bytes.NewBufferString(`{"minutes":0}`))
+	req2.SetPathValue("id", "kids")
+	rec2 := httptest.NewRecorder()
+	srv.handlePauseGroup(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("resume group status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	if store.Snapshot().Groups[0].BypassUntil != "" {
+		t.Fatalf("expected bypass_until cleared after minutes=0")
+	}
+}
