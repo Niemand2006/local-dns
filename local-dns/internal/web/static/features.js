@@ -481,6 +481,71 @@
     });
   }
 
+  // --- Feature 7: Cluster Node Versions Table in #view-updates ---
+  async function loadUpdateNodeVersions() {
+    const tbody = document.getElementById("upd-nodes-tbody");
+    const countEl = document.getElementById("upd-nodes-count");
+    if (!tbody) return;
+    try {
+      const [clusterData, updData] = await Promise.all([
+        apiFetch("/api/cluster"),
+        apiFetch("/api/updater").catch(() => ({}))
+      ]);
+      const cfg = clusterData.config || {};
+      const st = clusterData.status || {};
+      const updSt = updData.status || {};
+      const latestNorm = (updSt.latest_version || "").replace(/^v/, "");
+      const selfVer = (st.version || updSt.current_version || "").replace(/^v/, "");
+      const refVer = latestNorm || selfVer;
+
+      const rows = [];
+      const selfRole = cfg.role === "primary" ? "Primary (dieser Server)" : cfg.role === "secondary" ? "Secondary (dieser Server)" : "Standalone (dieser Server)";
+      const selfOutdated = refVer && selfVer && latestNorm && selfVer !== latestNorm;
+      rows.push(
+        '<tr>' +
+          '<td><strong>' + esc(cfg.node_name || cfg.node_id || "Dieser Server") + '</strong></td>' +
+          '<td class="muted">' + esc(selfRole) + (cfg.site_label ? " · " + esc(cfg.site_label) : "") + '</td>' +
+          '<td><code>' + esc(selfVer ? "v" + selfVer : "—") + '</code></td>' +
+          '<td>' + (selfOutdated
+            ? '<span class="badge badge-warn">Update verfügbar (v' + esc(latestNorm) + ')</span>'
+            : '<span class="badge badge-ok">● Aktuell</span>') + '</td>' +
+        '</tr>'
+      );
+
+      const nodes = st.nodes || [];
+      nodes.forEach((n) => {
+        const nv = (n.version || "").replace(/^v/, "");
+        const roleLabel = n.site_label ? "Secondary · " + n.site_label : "Secondary";
+        let badge;
+        if (!n.online) {
+          badge = '<span class="badge badge-error">Offline</span>';
+        } else if (refVer && nv && nv !== refVer) {
+          badge = '<span class="badge badge-warn">Abweichend (Ziel: v' + esc(refVer) + ')</span>';
+        } else if (nv) {
+          badge = '<span class="badge badge-ok">● Aktuell</span>';
+        } else {
+          badge = '<span class="badge badge-type">Unbekannt</span>';
+        }
+        rows.push(
+          '<tr>' +
+            '<td><strong>' + esc(n.node_name || n.node_id) + '</strong></td>' +
+            '<td class="muted">' + esc(roleLabel) + '</td>' +
+            '<td><code>' + esc(nv ? "v" + nv : "—") + '</code></td>' +
+            '<td>' + badge + '</td>' +
+          '</tr>'
+        );
+      });
+
+      tbody.innerHTML = rows.join("");
+      if (countEl) {
+        const total = 1 + nodes.length;
+        countEl.textContent = total + (total === 1 ? " Node" : " Nodes");
+      }
+    } catch (e) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty-state" style="color:var(--danger,#f43f5e)">' + esc(e.message) + '</td></tr>';
+    }
+  }
+
   // --- Wiring ---
   function initFeatures() {
     // Ctrl+K / Cmd+K Command Palette
@@ -571,9 +636,11 @@
       });
     }
 
-    // Audit Log refresh
+    // Audit Log & Update Node Versions refresh
     const auditBtn = document.getElementById("btn-audit-refresh");
     if (auditBtn) auditBtn.addEventListener("click", loadAuditLog);
+    const updNodesBtn = document.getElementById("btn-upd-nodes-refresh");
+    if (updNodesBtn) updNodesBtn.addEventListener("click", loadUpdateNodeVersions);
 
     // Load lazy data when views open
     document.querySelectorAll("[data-view]").forEach((nav) => {
@@ -581,6 +648,7 @@
         const v = nav.dataset.view;
         if (v === "settings") setTimeout(loadAPITokens, 150);
         if (v === "systemlog") setTimeout(loadAuditLog, 150);
+        if (v === "updates") setTimeout(loadUpdateNodeVersions, 150);
       });
     });
 
@@ -596,6 +664,7 @@
     injectBackupDiffButtons();
     loadAPITokens();
     loadAuditLog();
+    loadUpdateNodeVersions();
   }
 
   if (document.readyState === "loading") {

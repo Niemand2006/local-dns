@@ -2538,6 +2538,34 @@
               </div>
             </form>
           </article>
+
+          <article class="card" style="margin-top:16px">
+            <div class="card-header">
+              <h2>Installierte Versionen im Cluster</h2>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <span class="badge badge-type" id="upd-nodes-count">0 Nodes</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-upd-nodes-refresh">Aktualisieren</button>
+              </div>
+            </div>
+            <p class="muted card-desc">
+              Zeigt die aktuell installierte LocalDNS-Version auf diesem Server sowie auf allen verbundenen Cluster-Nodes im direkten Vergleich.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Node</th>
+                    <th>Rolle / Standort</th>
+                    <th>Installierte Version</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="upd-nodes-tbody">
+                  <tr><td colspan="4" class="empty-state">Lade Node-Versionen…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
         </section>
 
         <!-- VIEW: Settings -->
