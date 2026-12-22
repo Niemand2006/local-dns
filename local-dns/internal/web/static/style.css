@@ -2508,3 +2508,195 @@ textarea {
 .audit-after { color: #10b981; }
 .badge-ok { background: rgba(16, 185, 129, .18); color: #10b981; }
 .badge-warn { background: rgba(245, 158, 11, .18); color: #f59e0b; }
+
+/* --- Enhanced Responsive Layout: Desktop / Tablet / Mobile --- */
+html, body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+.app-shell, .main, .content, .view, .card, .table-card {
+  min-width: 0;
+  max-width: 100%;
+}
+.table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.card code, .card-desc code, .audit-diff-row code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.pill-group {
+  flex-wrap: wrap;
+}
+.subtab-bar, .remote-subtab-bar, .devices-subtab-bar {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+}
+.subtab-bar::-webkit-scrollbar,
+.remote-subtab-bar::-webkit-scrollbar,
+.devices-subtab-bar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 1100px) {
+  .blocklists-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+  .proxy-log-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .health-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 820px) {
+  .app-shell {
+    flex-direction: column;
+    width: 100%;
+    overflow-x: clip;
+  }
+  .sidebar {
+    width: 100%;
+    max-width: 100%;
+    padding: 10px 12px;
+  }
+  .brand {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+  }
+  .nav {
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav-item {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+  .topbar {
+    height: auto;
+    min-height: 52px;
+    padding: 10px 12px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .topbar-left {
+    width: 100%;
+    min-width: 0;
+  }
+  #page-title {
+    font-size: 17px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar-right {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .kbd-hint { display: none; }
+  .pause-popover {
+    left: 0;
+    right: auto;
+    max-width: calc(100vw - 24px);
+  }
+  .content {
+    padding: 12px 10px calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+  .card {
+    padding: 14px 12px;
+    border-radius: 12px;
+  }
+  .card-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .card-header h2 {
+    font-size: 15px;
+  }
+  .section-toolbar,
+  .toolbar-filters,
+  .toolbar-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .toolbar-filters input,
+  .toolbar-filters select,
+  .toolbar-actions select,
+  .toolbar-actions .btn {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .field-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .field-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .form-grid,
+  .two-col,
+  .groups-grid,
+  .blocklists-grid,
+  .health-strip {
+    grid-template-columns: 1fr;
+  }
+  .tls-checkbox-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .kpi-card {
+    padding: 12px;
+  }
+  .kpi-value {
+    font-size: 20px;
+  }
+  .data-table th,
+  .data-table td {
+    padding: 8px 8px;
+    font-size: 12.5px;
+  }
+  .modal-card,
+  .cmd-palette-box {
+    width: calc(100vw - 24px);
+    max-width: 100%;
+    max-height: 85vh;
+    overflow-y: auto;
+  }
+  .mobile-tab {
+    font-size: 10.5px;
+    padding: 4px 2px;
+  }
+}
+
+@media (max-width: 440px) {
+  .kpi-grid,
+  .proxy-log-summary {
+    grid-template-columns: 1fr;
+  }
+  .content {
+    padding: 10px 8px calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+  .card {
+    padding: 12px 10px;
+  }
+}

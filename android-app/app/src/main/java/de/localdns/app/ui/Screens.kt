@@ -21,7 +21,10 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -85,7 +88,7 @@ fun LocalDnsApp(
     val vpnRunning by LocalDnsVpnService.isRunning.collectAsState()
     val vpnStatus by LocalDnsVpnService.status.collectAsState()
 
-    var tab by remember { mutableIntStateOf(if (ui.config.isConfigured) 0 else 3) }
+    var tab by remember { mutableIntStateOf(if (ui.config.isConfigured) 0 else 4) }
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(ui.message, ui.error) {
@@ -99,6 +102,7 @@ fun LocalDnsApp(
             0 -> vm.refreshDashboard()
             1 -> vm.refreshQueries()
             2 -> vm.refreshDevices()
+            3 -> vm.refreshDashboard()
         }
     }
 
@@ -113,6 +117,7 @@ fun LocalDnsApp(
                             0 -> "LocalDNS Dashboard"
                             1 -> "Live Query-Log"
                             2 -> "Geräte"
+                            3 -> "Updates"
                             else -> "Einstellungen"
                         },
                         fontWeight = FontWeight.Bold
@@ -123,12 +128,13 @@ fun LocalDnsApp(
                     titleContentColor = TextPrimary
                 ),
                 actions = {
-                    if (tab < 3) {
+                    if (tab < 4) {
                         IconButton(onClick = {
                             when (tab) {
                                 0 -> vm.refreshDashboard()
                                 1 -> vm.refreshQueries()
                                 2 -> vm.refreshDevices()
+                                3 -> vm.refreshDashboard()
                             }
                         }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren", tint = AccentCyan)
@@ -160,6 +166,22 @@ fun LocalDnsApp(
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3 },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (ui.updater.updateAvailable) {
+                                    Badge(containerColor = EmeraldGreen)
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                        }
+                    },
+                    label = { Text("Updates") }
+                )
+                NavigationBarItem(
+                    selected = tab == 4,
+                    onClick = { tab = 4 },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                     label = { Text("Setup") }
                 )
@@ -178,11 +200,8 @@ fun LocalDnsApp(
                     vpnStatus = vpnStatus,
                     onPause = { vm.setPause(it) },
                     onPauseGroup = { g, m -> vm.pauseGroup(g, m) },
-                    onCheckUpdates = { vm.checkForUpdates() },
-                    onTriggerUpdate = { vm.triggerServerUpdate() },
-                    onTriggerPeerUpdates = { vm.triggerClusterPeerUpdates() },
                     onToggleVpn = onToggleVpn,
-                    onOpenSetup = { tab = 3 }
+                    onOpenSetup = { tab = 4 }
                 )
                 1 -> QueriesScreen(
                     ui = ui,
@@ -195,6 +214,13 @@ fun LocalDnsApp(
                     devices = ui.devices,
                     onTempAllow = { vm.tempAllowDevice(it, 15) }
                 )
+                3 -> UpdatesScreen(
+                    ui = ui,
+                    onCheckUpdates = { vm.checkForUpdates() },
+                    onTriggerUpdate = { vm.triggerServerUpdate() },
+                    onTriggerPeerUpdates = { vm.triggerClusterPeerUpdates() },
+                    onOpenSetup = { tab = 4 }
+                )
                 else -> SettingsScreen(
                     current = ui.config,
                     loading = ui.loading,
@@ -205,7 +231,6 @@ fun LocalDnsApp(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DashboardScreen(
     ui: UiState,
@@ -213,17 +238,11 @@ private fun DashboardScreen(
     vpnStatus: String,
     onPause: (Int) -> Unit,
     onPauseGroup: (GroupItem, Int) -> Unit,
-    onCheckUpdates: () -> Unit,
-    onTriggerUpdate: () -> Unit,
-    onTriggerPeerUpdates: () -> Unit,
     onToggleVpn: (Boolean) -> Unit,
     onOpenSetup: () -> Unit
 ) {
     val nf = remember { NumberFormat.getIntegerInstance(Locale.GERMANY) }
     val st = ui.status
-    var showReleaseNotes by remember { mutableStateOf(false) }
-    var showUpdateConfirm by remember { mutableStateOf(false) }
-    var showClusterUpdateConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -369,7 +388,66 @@ private fun DashboardScreen(
             }
         }
 
-        // Cluster-Status & Server-Updates
+        // Optional DoH VPN Tunnel card
+        Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("DoH-Tunnel unterwegs (Port 443)", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (ui.config.dohUrl.isBlank()) "DoH-URL im Setup eintragen" else vpnStatus,
+                        color = if (vpnRunning) EmeraldGreen else TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+                Switch(
+                    checked = vpnRunning,
+                    enabled = ui.config.dohUrl.startsWith("https://"),
+                    onCheckedChange = onToggleVpn
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UpdatesScreen(
+    ui: UiState,
+    onCheckUpdates: () -> Unit,
+    onTriggerUpdate: () -> Unit,
+    onTriggerPeerUpdates: () -> Unit,
+    onOpenSetup: () -> Unit
+) {
+    var showReleaseNotes by remember { mutableStateOf(false) }
+    var showUpdateConfirm by remember { mutableStateOf(false) }
+    var showClusterUpdateConfirm by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (!ui.config.isConfigured) {
+            Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Noch kein LocalDNS-Server verbunden", fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Trage im Tab „Setup“ deine LocalDNS-Adresse ein, um Updates zu verwalten.", color = TextMuted, fontSize = 13.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = onOpenSetup) { Text("Jetzt verbinden") }
+                }
+            }
+            return
+        }
+
+        // Cluster-Status & Server-Updates (einzige zentrale Stelle in der App)
         val upd = ui.updater
         val isUpdating = upd.installPending || ui.updatePollActive || ui.updateRestarting
         val canInstallNow = upd.updateAvailable && upd.canSelfUpdate && upd.hasSha256Sums && upd.debAssetName.isNotBlank() && !isUpdating
@@ -669,30 +747,6 @@ private fun DashboardScreen(
                     }
                     Spacer(Modifier.height(16.dp))
                 }
-            }
-        }
-
-        // Optional DoH VPN Tunnel card
-        Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("DoH-Tunnel unterwegs (Port 443)", fontWeight = FontWeight.Bold)
-                    Text(
-                        if (ui.config.dohUrl.isBlank()) "DoH-URL im Setup eintragen" else vpnStatus,
-                        color = if (vpnRunning) EmeraldGreen else TextMuted,
-                        fontSize = 12.sp
-                    )
-                }
-                Switch(
-                    checked = vpnRunning,
-                    enabled = ui.config.dohUrl.startsWith("https://"),
-                    onCheckedChange = onToggleVpn
-                )
             }
         }
     }
