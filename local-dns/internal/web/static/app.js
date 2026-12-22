@@ -7595,6 +7595,37 @@
       });
     }
 
+    function formatRemainingMMSS(remMs) {
+      const totalSec = Math.max(0, Math.ceil(remMs / 1000));
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      const pad = (n) => String(n).padStart(2, "0");
+      return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+    }
+
+    function updateDashboardGroupCountdowns() {
+      const list = document.getElementById("dash-groups-list");
+      if (!list) return;
+      const nowMs = Date.now();
+      let anyExpired = false;
+      list.querySelectorAll("[data-grp-bypass-until]").forEach((badge) => {
+        const untilMs = Number(badge.getAttribute("data-grp-bypass-until")) || 0;
+        if (untilMs <= 0) return;
+        const rem = untilMs - nowMs;
+        if (rem <= 0) {
+          badge.removeAttribute("data-grp-bypass-until");
+          anyExpired = true;
+          return;
+        }
+        const clock = new Date(untilMs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+        badge.textContent = `⏸ Pausiert · noch ${formatRemainingMMSS(rem)} (bis ${clock})`;
+      });
+      if (anyExpired) {
+        loadDashboardGroups();
+      }
+    }
+
     async function loadDashboardGroups() {
       const card = document.getElementById("dash-groups-card");
       const list = document.getElementById("dash-groups-list");
@@ -7611,21 +7642,30 @@
         list.innerHTML = groups
           .map((g) => {
             const bypassMs = g.bypass_until ? Date.parse(g.bypass_until) : 0;
-            const paused = g.bypass_blocklists || bypassMs > nowMs;
+            const tempPaused = !g.bypass_blocklists && bypassMs > nowMs;
+            const paused = g.bypass_blocklists || tempPaused;
+            const clock = tempPaused
+              ? new Date(bypassMs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })
+              : "";
             const badge = g.bypass_blocklists
               ? `<span class="badge badge-redirect">Dauerhaft frei</span>`
-              : bypassMs > nowMs
-              ? `<span class="badge badge-redirect">Frei bis ${escapeHtml(new Date(bypassMs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }))}</span>`
-              : `<span class="badge badge-allowed">Aktiv</span>`;
+              : tempPaused
+              ? `<span class="badge badge-redirect" data-grp-bypass-until="${bypassMs}">⏸ Pausiert · noch ${escapeHtml(formatRemainingMMSS(bypassMs - nowMs))} (bis ${escapeHtml(clock)})</span>`
+              : `<span class="badge badge-allowed">● Schutz aktiv</span>`;
             const controls = g.bypass_blocklists
               ? ""
-              : bypassMs > nowMs
-              ? `<button type="button" class="btn btn-sm btn-primary" data-grp-pause="${escapeHtml(g.id)}" data-grp-min="0">Aktivieren</button>`
+              : tempPaused
+              ? `<button type="button" class="btn btn-sm btn-primary" data-grp-pause="${escapeHtml(g.id)}" data-grp-min="0">Fortsetzen</button>`
               : `<button type="button" class="btn btn-sm btn-ghost" data-grp-pause="${escapeHtml(g.id)}" data-grp-min="15">15m</button><button type="button" class="btn btn-sm btn-ghost" data-grp-pause="${escapeHtml(g.id)}" data-grp-min="60">1h</button>`;
-            return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,rgba(255,255,255,0.03))">
+            const borderStyle = tempPaused
+              ? "border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.08)"
+              : paused
+              ? "border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.05)"
+              : "border-color:var(--border);background:var(--surface-2,rgba(255,255,255,0.03))";
+            return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid;${borderStyle};border-radius:10px;flex-wrap:wrap">
               <strong style="font-size:12.5px">${escapeHtml(g.name)}</strong>
               ${badge}
-              ${controls}
+              <span style="display:inline-flex;gap:4px;margin-left:auto">${controls}</span>
             </div>`;
           })
           .join("");
@@ -7633,7 +7673,9 @@
           btn.addEventListener("click", async () => {
             const gid = btn.getAttribute("data-grp-pause");
             const mins = parseInt(btn.getAttribute("data-grp-min"), 10) || 0;
+            const origLabel = btn.textContent;
             btn.disabled = true;
+            btn.textContent = "…";
             try {
               await api(`/api/groups/${encodeURIComponent(gid)}/pause`, {
                 method: "POST",
@@ -7644,6 +7686,7 @@
             } catch (err) {
               toast(err.message, "error");
               btn.disabled = false;
+              btn.textContent = origLabel;
             }
           });
         });
@@ -7678,6 +7721,7 @@
           loadStatus();
         }
       }
+      updateDashboardGroupCountdowns();
     }, 1000);
 
     state.refreshTimer = setInterval(() => {

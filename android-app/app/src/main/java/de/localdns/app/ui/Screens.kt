@@ -52,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -306,8 +307,19 @@ private fun DashboardScreen(
             )
         }
 
-        // Gruppen-Schnellsteuerung (Punkt 1)
+        // Gruppen-Schnellsteuerung (Punkt 1) — mit Live-Restzeit-Countdown
         if (ui.groups.isNotEmpty()) {
+            var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+            val hasTimedPause = ui.groups.any { g ->
+                val ms = runCatching { Instant.parse(g.bypassUntil).toEpochMilli() }.getOrDefault(0L)
+                ms > nowMs
+            }
+            LaunchedEffect(hasTimedPause, ui.groups) {
+                while (hasTimedPause) {
+                    kotlinx.coroutines.delay(1000L)
+                    nowMs = System.currentTimeMillis()
+                }
+            }
             Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Gruppen-Schnellsteuerung", fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -315,11 +327,15 @@ private fun DashboardScreen(
                         val bypassMs = remember(g.bypassUntil) {
                             runCatching { Instant.parse(g.bypassUntil).toEpochMilli() }.getOrDefault(0L)
                         }
-                        val isTempPaused = bypassMs > System.currentTimeMillis()
+                        val remMs = (bypassMs - nowMs).coerceAtLeast(0L)
+                        val isTempPaused = !g.bypassBlocklists && remMs > 0L
                         val sub = when {
-                            g.bypassBlocklists -> "Dauerhaft frei"
-                            isTempPaused -> "Frei bis ${SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(bypassMs))}"
-                            else -> "Aktiv"
+                            g.bypassBlocklists -> "○ Dauerhaft frei"
+                            isTempPaused -> {
+                                val clock = SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(bypassMs))
+                                "⏸ Pausiert · noch ${formatRemainingMMSS(remMs)} (bis $clock)"
+                            }
+                            else -> "● Schutz aktiv"
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -336,7 +352,7 @@ private fun DashboardScreen(
                             if (!g.bypassBlocklists) {
                                 if (isTempPaused) {
                                     TextButton(onClick = { onPauseGroup(g, 0) }) {
-                                        Text("Aktivieren", color = EmeraldGreen, fontSize = 12.sp)
+                                        Text("Fortsetzen", color = EmeraldGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 } else {
                                     TextButton(onClick = { onPauseGroup(g, 15) }) {
@@ -702,6 +718,14 @@ private fun updaterPhaseProgress(phase: String): Float? = when (phase) {
     "installing" -> 0.92f
     "done" -> 1.0f
     else -> null
+}
+
+private fun formatRemainingMMSS(remMs: Long): String {
+    val totalSec = ((remMs + 999L) / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }
 
 private fun formatShortIsoDate(raw: String): String {
