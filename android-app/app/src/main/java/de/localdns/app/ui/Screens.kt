@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,14 +21,18 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
@@ -172,6 +177,7 @@ fun LocalDnsApp(
                     vpnStatus = vpnStatus,
                     onPause = { vm.setPause(it) },
                     onPauseGroup = { g, m -> vm.pauseGroup(g, m) },
+                    onCheckUpdates = { vm.checkForUpdates() },
                     onTriggerUpdate = { vm.triggerServerUpdate() },
                     onTriggerPeerUpdates = { vm.triggerClusterPeerUpdates() },
                     onToggleVpn = onToggleVpn,
@@ -198,6 +204,7 @@ fun LocalDnsApp(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DashboardScreen(
     ui: UiState,
@@ -205,6 +212,7 @@ private fun DashboardScreen(
     vpnStatus: String,
     onPause: (Int) -> Unit,
     onPauseGroup: (GroupItem, Int) -> Unit,
+    onCheckUpdates: () -> Unit,
     onTriggerUpdate: () -> Unit,
     onTriggerPeerUpdates: () -> Unit,
     onToggleVpn: (Boolean) -> Unit,
@@ -212,6 +220,8 @@ private fun DashboardScreen(
 ) {
     val nf = remember { NumberFormat.getIntegerInstance(Locale.GERMANY) }
     val st = ui.status
+    var showReleaseNotes by remember { mutableStateOf(false) }
+    var showUpdateConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -342,56 +352,270 @@ private fun DashboardScreen(
             }
         }
 
-        // Cluster-Status & 1-Klick-Update (Punkt 2)
-        if (ui.cluster.role != "standalone" || ui.updater.updateAvailable || ui.updater.installPending) {
-            Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("Cluster & Updates", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        if (ui.updater.currentVersion.isNotBlank()) {
-                            Text(ui.updater.currentVersion, fontFamily = FontFamily.Monospace, color = TextMuted, fontSize = 11.sp)
-                        }
+        // Cluster-Status & Server-Updates
+        val upd = ui.updater
+        val isUpdating = upd.installPending || ui.updatePollActive || ui.updateRestarting
+        val canInstallNow = upd.updateAvailable && upd.canSelfUpdate && upd.hasSha256Sums && upd.debAssetName.isNotBlank() && !isUpdating
+
+        Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        if (ui.cluster.role != "standalone") "Cluster & Updates" else "Server-Update",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (upd.currentVersion.isNotBlank()) {
+                        Text(upd.currentVersion, fontFamily = FontFamily.Monospace, color = TextMuted, fontSize = 11.sp)
                     }
-                    if (ui.cluster.role == "primary") {
-                        if (ui.cluster.nodes.isEmpty()) {
-                            Text("Keine Secondary-Nodes verbunden.", color = TextMuted, fontSize = 12.sp)
-                        } else {
-                            ui.cluster.nodes.forEach { n ->
-                                val mismatch = ui.cluster.version.isNotBlank() && n.version.isNotBlank() && n.version != ui.cluster.version
-                                val stateText = when {
-                                    !n.online -> "Offline"
-                                    n.lastError.isNotBlank() -> "Fehler"
-                                    n.inSync -> "Synchron"
-                                    else -> "Ausstehend"
-                                }
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(n.nodeName, fontWeight = FontWeight.Medium, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                    Text(
-                                        if (mismatch) "$stateText · v${n.version} ≠ v${ui.cluster.version}" else if (n.version.isNotBlank()) "$stateText · v${n.version}" else stateText,
-                                        color = if (!n.online || n.lastError.isNotBlank() || mismatch) AmberWarn else EmeraldGreen,
-                                        fontSize = 11.sp
-                                    )
-                                }
+                }
+
+                if (ui.cluster.role == "primary") {
+                    if (ui.cluster.nodes.isEmpty()) {
+                        Text("Keine Secondary-Nodes verbunden.", color = TextMuted, fontSize = 12.sp)
+                    } else {
+                        ui.cluster.nodes.forEach { n ->
+                            val mismatch = ui.cluster.version.isNotBlank() && n.version.isNotBlank() && n.version != ui.cluster.version
+                            val stateText = when {
+                                !n.online -> "Offline"
+                                n.lastError.isNotBlank() -> "Fehler"
+                                n.inSync -> "Synchron"
+                                else -> "Ausstehend"
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(n.nodeName, fontWeight = FontWeight.Medium, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Text(
+                                    if (mismatch) "$stateText · v${n.version} ≠ v${ui.cluster.version}" else if (n.version.isNotBlank()) "$stateText · v${n.version}" else stateText,
+                                    color = if (!n.online || n.lastError.isNotBlank() || mismatch) AmberWarn else EmeraldGreen,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                     }
-                    if (ui.updater.installPending) {
-                        Text("Update läuft (${ui.updater.installPhase.ifBlank { "bitte warten" }})…", color = AmberWarn, fontSize = 12.sp)
-                    } else if (ui.updater.updateAvailable) {
-                        Text("Neue Version verfügbar: ${ui.updater.latestVersion}", color = EmeraldGreen, fontSize = 12.sp)
+                    if (ui.clusterUpdateResults.isNotEmpty()) {
+                        HorizontalDivider(color = SurfaceElevated)
+                        ui.clusterUpdateResults.forEach { r ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(r.nodeName.ifBlank { r.nodeId }, fontSize = 12.sp, color = TextMuted, modifier = Modifier.weight(1f))
+                                Text(
+                                    if (r.success) r.message.ifBlank { "Gestartet" } else r.error.ifBlank { r.message.ifBlank { "Fehler" } },
+                                    color = if (r.success) EmeraldGreen else RoseDanger,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
                     }
+                }
+
+                // Active update progress
+                if (isUpdating) {
+                    val phaseLabel = if (ui.updateRestarting) {
+                        "Server startet neu — warte auf Verbindung…"
+                    } else {
+                        updaterPhaseLabel(upd.installPhase)
+                    }
+                    val phaseProgress = updaterPhaseProgress(upd.installPhase)
+                    Text(phaseLabel, color = AmberWarn, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    if (ui.updateRestarting || phaseProgress == null) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = AccentCyan,
+                            trackColor = SurfaceElevated
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { phaseProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = AccentCyan,
+                            trackColor = SurfaceElevated
+                        )
+                    }
+                } else if (upd.updateAvailable) {
+                    val pubDate = formatShortIsoDate(upd.publishedAt)
+                    Text(
+                        buildString {
+                            append("Neue Version verfügbar: ${upd.latestVersion}")
+                            if (pubDate.isNotBlank()) append(" ($pubDate)")
+                        },
+                        color = EmeraldGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (upd.debAssetName.isNotBlank()) {
+                        val shaText = if (upd.hasSha256Sums) "SHA256-Prüfsumme vorhanden" else "Keine SHA256SUMS.txt"
+                        Text(
+                            "${upd.debAssetName} · $shaText",
+                            color = if (upd.hasSha256Sums) TextMuted else AmberWarn,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (!upd.canSelfUpdate) {
+                        Text(
+                            "Automatisches Selbst-Update ist auf diesem Host nicht verfügbar (kein systemd-Updater aktiv).",
+                            color = AmberWarn,
+                            fontSize = 11.sp
+                        )
+                    } else if (!upd.hasSha256Sums || upd.debAssetName.isBlank()) {
+                        Text(
+                            "Im Release fehlt das passende .deb-Paket (${upd.arch}) oder SHA256SUMS.txt.",
+                            color = AmberWarn,
+                            fontSize = 11.sp
+                        )
+                    }
+                } else if (upd.lastChecked.isNotBlank() && upd.lastError.isBlank()) {
+                    Text(
+                        "Auf dem neuesten Stand · Geprüft ${formatShortIsoTime(upd.lastChecked)}",
+                        color = TextMuted,
+                        fontSize = 12.sp
+                    )
+                } else if (upd.lastError.isBlank() && upd.lastInstallErr.isBlank()) {
+                    Text(
+                        "Noch nicht nach Updates gesucht.",
+                        color = TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+
+                // Errors / Rollback / Last install info
+                if (upd.lastError.isNotBlank()) {
+                    Text("Prüf-Fehler: ${upd.lastError}", color = RoseDanger, fontSize = 11.sp)
+                }
+                if (upd.lastInstallErr.isNotBlank() && !isUpdating) {
+                    val prefix = if (upd.installPhase == "rolled_back") "Rollback: " else "Letzter Fehler: "
+                    Text(prefix + upd.lastInstallErr, color = RoseDanger, fontSize = 11.sp)
+                } else if (upd.lastInstallMsg.isNotBlank() && !isUpdating && !upd.updateAvailable) {
+                    Text(upd.lastInstallMsg, color = EmeraldGreen, fontSize = 11.sp)
+                }
+
+                // Action buttons
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (canInstallNow) {
+                        Button(
+                            onClick = { showUpdateConfirm = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Update ${upd.latestVersion}", fontSize = 12.sp)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onCheckUpdates,
+                        enabled = !ui.updaterChecking && !isUpdating,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (ui.updaterChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = AccentCyan
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(if (ui.updaterChecking) "Prüfe…" else "Prüfen", fontSize = 12.sp)
+                    }
+                }
+
+                if ((upd.updateAvailable && upd.releaseNotes.isNotBlank()) || (ui.cluster.role == "primary" && ui.cluster.peerCount > 0)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (ui.updater.updateAvailable && ui.updater.canSelfUpdate && !ui.updater.installPending) {
-                            Button(onClick = onTriggerUpdate, modifier = Modifier.weight(1f)) {
-                                Text("Update ${ui.updater.latestVersion}", fontSize = 12.sp)
+                        if (upd.updateAvailable && upd.releaseNotes.isNotBlank()) {
+                            TextButton(
+                                onClick = { showReleaseNotes = true },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Release-Notes", color = AccentCyan, fontSize = 12.sp)
                             }
                         }
                         if (ui.cluster.role == "primary" && ui.cluster.peerCount > 0) {
-                            OutlinedButton(onClick = onTriggerPeerUpdates, modifier = Modifier.weight(1f)) {
-                                Text("Cluster updaten", fontSize = 12.sp)
+                            OutlinedButton(
+                                onClick = onTriggerPeerUpdates,
+                                enabled = !ui.clusterUpdating && !isUpdating,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (ui.clusterUpdating) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = AccentCyan
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(if (ui.clusterUpdating) "Startet…" else "Cluster updaten", fontSize = 12.sp)
                             }
                         }
                     }
+                }
+            }
+        }
+
+        if (showUpdateConfirm) {
+            AlertDialog(
+                onDismissRequest = { showUpdateConfirm = false },
+                containerColor = SurfaceElevated,
+                title = { Text("Auf ${upd.latestVersion} aktualisieren?") },
+                text = {
+                    Text(
+                        "LocalDNS lädt ${upd.debAssetName.ifBlank { "das Release-Paket" }} herunter, prüft die SHA256-Prüfsumme, sichert die aktuelle Binary für einen automatischen Rollback und startet den Dienst für wenige Sekunden neu.",
+                        fontSize = 13.sp,
+                        color = TextMuted
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showUpdateConfirm = false
+                        onTriggerUpdate()
+                    }) { Text("Jetzt installieren") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showUpdateConfirm = false }) { Text("Abbrechen") }
+                }
+            )
+        }
+
+        if (showReleaseNotes) {
+            ModalBottomSheet(
+                onDismissRequest = { showReleaseNotes = false },
+                containerColor = SurfaceElevated
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Release ${upd.latestVersion}",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = TextPrimary
+                    )
+                    val meta = listOfNotNull(
+                        formatShortIsoDate(upd.publishedAt).takeIf { it.isNotBlank() }?.let { "Veröffentlicht: $it" },
+                        upd.debAssetName.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(meta, color = TextMuted, fontSize = 12.sp)
+                    }
+                    HorizontalDivider(color = CardDark)
+                    Text(
+                        upd.releaseNotes.ifBlank { "Keine Release-Notes vorhanden." },
+                        color = TextPrimary,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (canInstallNow) {
+                        Button(
+                            onClick = {
+                                showReleaseNotes = false
+                                showUpdateConfirm = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Update ${upd.latestVersion} installieren")
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
                 }
             }
         }
@@ -420,6 +644,44 @@ private fun DashboardScreen(
             }
         }
     }
+}
+
+private fun updaterPhaseLabel(phase: String): String = when (phase) {
+    "downloading_sums" -> "Lade SHA256SUMS.txt herunter…"
+    "downloading_deb" -> "Lade Update-Paket herunter…"
+    "verifying_sha256" -> "Prüfe SHA256-Prüfsumme…"
+    "backing_up" -> "Sichere vorherige Binary für Rollback…"
+    "installing" -> "Installiere Paket & starte Dienst neu…"
+    "done" -> "Update abgeschlossen"
+    "rolled_back" -> "Automatischer Rollback ausgeführt"
+    "error" -> "Update fehlgeschlagen"
+    else -> "Update wird vorbereitet…"
+}
+
+private fun updaterPhaseProgress(phase: String): Float? = when (phase) {
+    "downloading_sums" -> 0.15f
+    "downloading_deb" -> 0.45f
+    "verifying_sha256" -> 0.68f
+    "backing_up" -> 0.80f
+    "installing" -> 0.92f
+    "done" -> 1.0f
+    else -> null
+}
+
+private fun formatShortIsoDate(raw: String): String {
+    if (raw.isBlank()) return ""
+    return runCatching {
+        val ms = Instant.parse(raw).toEpochMilli()
+        SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(Date(ms))
+    }.getOrDefault("")
+}
+
+private fun formatShortIsoTime(raw: String): String {
+    if (raw.isBlank()) return ""
+    return runCatching {
+        val ms = Instant.parse(raw).toEpochMilli()
+        SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(ms))
+    }.getOrDefault("")
 }
 
 @Composable

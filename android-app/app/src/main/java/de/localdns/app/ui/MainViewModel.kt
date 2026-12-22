@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.localdns.app.data.ClusterSummary
+import de.localdns.app.data.ClusterUpdateResult
 import de.localdns.app.data.ConfigStore
 import de.localdns.app.data.DeviceItem
 import de.localdns.app.data.GroupItem
@@ -13,6 +14,8 @@ import de.localdns.app.data.ServerConfig
 import de.localdns.app.data.StatusSnapshot
 import de.localdns.app.data.UpdaterSummary
 import de.localdns.app.widget.LocalDnsWidgetProvider
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -28,6 +31,11 @@ data class UiState(
     val groups: List<GroupItem> = emptyList(),
     val cluster: ClusterSummary = ClusterSummary(),
     val updater: UpdaterSummary = UpdaterSummary(),
+    val updaterChecking: Boolean = false,
+    val updatePollActive: Boolean = false,
+    val updateRestarting: Boolean = false,
+    val clusterUpdating: Boolean = false,
+    val clusterUpdateResults: List<ClusterUpdateResult> = emptyList(),
     val loading: Boolean = false,
     val message: String? = null,
     val error: String? = null
@@ -36,6 +44,7 @@ data class UiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val store = ConfigStore(application)
     private var api: LocalDnsApi = LocalDnsApi(store.load())
+    private var updatePollJob: Job? = null
 
     private val _ui = MutableStateFlow(UiState(config = store.load()))
     val ui: StateFlow<UiState> = _ui
@@ -92,6 +101,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cluster = cluster,
                         updater = updater,
                         loading = false
+                    )
+                }
+                if (updater.installPending && updatePollJob?.isActive != true) {
+                    startUpdatePolling(
+                        targetVersion = updater.latestVersion,
+                        previousVersion = updater.currentVersion
                     )
                 }
                 LocalDnsWidgetProvider.requestRefreshAll(getApplication())
@@ -215,27 +230,166 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun triggerServerUpdate() {
+    fun checkForUpdates() {
+        if (!_ui.value.config.isConfigured || _ui.value.updaterChecking) return
+        _ui.update { it.copy(updaterChecking = true, error = null) }
         viewModelScope.launch {
             try {
-                val msg = api.triggerServerUpdate()
-                _ui.update { it.copy(message = msg) }
-                refreshDashboard()
+                val st = api.checkForUpdates()
+                val msg = when {
+                    st.updateAvailable -> "Update verfügbar: ${st.latestVersion}"
+                    st.currentVersion.isNotBlank() -> "LocalDNS ist aktuell (${st.currentVersion})"
+                    else -> "Update-Prüfung abgeschlossen"
+                }
+                _ui.update { it.copy(updater = st, updaterChecking = false, message = msg) }
             } catch (e: Exception) {
-                _ui.update { it.copy(error = e.message) }
+                val refreshed = runCatching { api.fetchUpdaterSummary() }.getOrNull()
+                _ui.update {
+                    it.copy(
+                        updater = refreshed ?: it.updater,
+                        updaterChecking = false,
+                        error = "Update-Prüfung fehlgeschlagen: ${e.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerServerUpdate() {
+        if (!_ui.value.config.isConfigured || _ui.value.updatePollActive) return
+        val previousVersion = _ui.value.updater.currentVersion
+        val targetVersion = _ui.value.updater.latestVersion
+        _ui.update { it.copy(error = null, updateRestarting = false) }
+        viewModelScope.launch {
+            try {
+                val st = api.triggerServerUpdate()
+                _ui.update {
+                    it.copy(
+                        updater = st,
+                        message = "Update auf ${targetVersion.ifBlank { "neue Version" }} wurde gestartet…"
+                    )
+                }
+                startUpdatePolling(targetVersion = targetVersion, previousVersion = previousVersion)
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = "Update konnte nicht gestartet werden: ${e.message}") }
+            }
+        }
+    }
+
+    private fun startUpdatePolling(targetVersion: String, previousVersion: String) {
+        updatePollJob?.cancel()
+        _ui.update { it.copy(updatePollActive = true, updateRestarting = false) }
+        updatePollJob = viewModelScope.launch {
+            val maxAttempts = 40 // ~100 seconds
+            var sawRestart = false
+            for (attempt in 1..maxAttempts) {
+                delay(2500L)
+                val res = runCatching { api.fetchUpdaterSummary() }
+                if (res.isFailure) {
+                    sawRestart = true
+                    _ui.update { it.copy(updateRestarting = true) }
+                    continue
+                }
+                val st = res.getOrThrow()
+                _ui.update { it.copy(updater = st, updateRestarting = false) }
+
+                val normCurrent = st.currentVersion.trim().removePrefix("v")
+                val normPrev = previousVersion.trim().removePrefix("v")
+                val normTarget = targetVersion.trim().removePrefix("v")
+                val versionChanged = normCurrent.isNotBlank() && (
+                    (normTarget.isNotBlank() && normCurrent == normTarget) ||
+                    (normPrev.isNotBlank() && normCurrent != normPrev)
+                )
+
+                if (versionChanged) {
+                    _ui.update {
+                        it.copy(
+                            updatePollActive = false,
+                            updateRestarting = false,
+                            message = "Erfolgreich auf ${st.currentVersion} aktualisiert!"
+                        )
+                    }
+                    refreshDashboard()
+                    return@launch
+                }
+
+                if (!st.installPending) {
+                    when (st.installPhase) {
+                        "rolled_back" -> {
+                            _ui.update {
+                                it.copy(
+                                    updatePollActive = false,
+                                    updateRestarting = false,
+                                    error = st.lastInstallErr.ifBlank { "Update fehlgeschlagen — automatischer Rollback ausgeführt." }
+                                )
+                            }
+                            return@launch
+                        }
+                        "error" -> {
+                            _ui.update {
+                                it.copy(
+                                    updatePollActive = false,
+                                    updateRestarting = false,
+                                    error = st.lastInstallErr.ifBlank { "Update fehlgeschlagen." }
+                                )
+                            }
+                            return@launch
+                        }
+                        "done" -> {
+                            if (sawRestart || attempt >= 2) {
+                                _ui.update {
+                                    it.copy(
+                                        updatePollActive = false,
+                                        updateRestarting = false,
+                                        message = st.lastInstallMsg.ifBlank { "Update abgeschlossen (${st.currentVersion})." }
+                                    )
+                                }
+                                refreshDashboard()
+                                return@launch
+                            }
+                        }
+                    }
+                }
+            }
+            _ui.update {
+                it.copy(
+                    updatePollActive = false,
+                    updateRestarting = false,
+                    error = "Zeitüberschreitung beim Warten auf den Update-Abschluss. Bitte Status aktualisieren."
+                )
             }
         }
     }
 
     fun triggerClusterPeerUpdates() {
+        if (!_ui.value.config.isConfigured || _ui.value.clusterUpdating) return
+        _ui.update { it.copy(clusterUpdating = true, error = null) }
         viewModelScope.launch {
             try {
-                val msg = api.triggerClusterPeerUpdates()
-                _ui.update { it.copy(message = msg) }
+                val results = api.triggerClusterPeerUpdates()
+                val ok = results.count { it.success }
+                val summary = if (results.isEmpty()) {
+                    "Keine aktivierten Cluster-Peers"
+                } else {
+                    "Cluster-Update auf $ok/${results.size} Node(s) angestoßen"
+                }
+                _ui.update {
+                    it.copy(
+                        clusterUpdating = false,
+                        clusterUpdateResults = results,
+                        message = summary
+                    )
+                }
+                delay(4000L)
                 refreshDashboard()
             } catch (e: Exception) {
-                _ui.update { it.copy(error = e.message) }
+                _ui.update { it.copy(clusterUpdating = false, error = e.message) }
             }
         }
+    }
+
+    override fun onCleared() {
+        updatePollJob?.cancel()
+        super.onCleared()
     }
 }

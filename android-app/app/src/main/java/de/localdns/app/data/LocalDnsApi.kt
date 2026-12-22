@@ -274,33 +274,62 @@ class LocalDnsApi(private val config: ServerConfig) {
         )
     }
 
-    suspend fun fetchUpdaterSummary(): UpdaterSummary = withContext(Dispatchers.IO) {
-        val root = executeJson("GET", "/api/updater")
+    private fun parseUpdaterSummary(root: JSONObject): UpdaterSummary {
         val st = root.optJSONObject("status") ?: JSONObject()
-        UpdaterSummary(
+        return UpdaterSummary(
+            enabled = st.optBoolean("enabled", false),
+            autoInstall = st.optBoolean("auto_install", false),
+            githubRepo = st.optString("github_repo"),
             currentVersion = st.optString("current_version"),
             latestVersion = st.optString("latest_version"),
+            releaseUrl = st.optString("release_url"),
+            releaseNotes = st.optString("release_notes"),
+            publishedAt = st.optString("published_at"),
             updateAvailable = st.optBoolean("update_available", false),
             canSelfUpdate = st.optBoolean("can_self_update", false),
+            arch = st.optString("arch"),
+            debAssetName = st.optString("deb_asset_name"),
+            hasSha256Sums = st.optBoolean("has_sha256sums", false),
+            lastChecked = st.optString("last_checked"),
+            lastError = st.optString("last_error"),
             installPending = st.optBoolean("install_pending", false),
             installPhase = st.optString("install_phase"),
+            lastInstallAt = st.optString("last_install_at"),
+            lastInstallMsg = st.optString("last_install_msg"),
             lastInstallErr = st.optString("last_install_err")
         )
     }
 
-    suspend fun triggerServerUpdate(): String = withContext(Dispatchers.IO) {
-        val root = executeJson("POST", "/api/updater/install")
-        root.optString("message").ifBlank { "Update wurde gestartet" }
+    suspend fun fetchUpdaterSummary(): UpdaterSummary = withContext(Dispatchers.IO) {
+        parseUpdaterSummary(executeJson("GET", "/api/updater"))
     }
 
-    suspend fun triggerClusterPeerUpdates(): String = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdates(): UpdaterSummary = withContext(Dispatchers.IO) {
+        parseUpdaterSummary(executeJson("POST", "/api/updater/check"))
+    }
+
+    suspend fun triggerServerUpdate(): UpdaterSummary = withContext(Dispatchers.IO) {
+        val root = executeJson("POST", "/api/updater/install")
+        parseUpdaterSummary(root)
+    }
+
+    suspend fun triggerClusterPeerUpdates(): List<ClusterUpdateResult> = withContext(Dispatchers.IO) {
         val root = executeJson("POST", "/api/cluster/update-peers")
-        val arr = root.optJSONArray("results") ?: return@withContext "Keine aktivierten Cluster-Peers"
-        var ok = 0
+        val arr = root.optJSONArray("results") ?: return@withContext emptyList()
+        val out = ArrayList<ClusterUpdateResult>(arr.length())
         for (i in 0 until arr.length()) {
-            if (arr.optJSONObject(i)?.optBoolean("success", false) == true) ok++
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                ClusterUpdateResult(
+                    nodeId = o.optString("peer_id").ifBlank { o.optString("node_id") },
+                    nodeName = o.optString("peer_name").ifBlank { o.optString("node_name").ifBlank { o.optString("peer_id") } },
+                    success = o.optBoolean("success", false),
+                    message = o.optString("message"),
+                    error = o.optString("error")
+                )
+            )
         }
-        "Cluster-Update auf $ok/${arr.length()} Node(s) angestoßen"
+        out
     }
 
     private fun parseStatus(root: JSONObject): StatusSnapshot {

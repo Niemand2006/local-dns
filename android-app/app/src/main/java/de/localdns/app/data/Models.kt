@@ -61,11 +61,32 @@ data class ClusterSummary(
 )
 
 data class UpdaterSummary(
+    val enabled: Boolean = false,
+    val autoInstall: Boolean = false,
+    val githubRepo: String = "",
     val currentVersion: String = "",
     val latestVersion: String = "",
+    val releaseUrl: String = "",
+    val releaseNotes: String = "",
+    val publishedAt: String = "",
     val updateAvailable: Boolean = false,
     val canSelfUpdate: Boolean = false,
+    val arch: String = "",
+    val debAssetName: String = "",
+    val hasSha256Sums: Boolean = false,
+    val lastChecked: String = "",
+    val lastError: String = "",
     val installPending: Boolean = false,
     val installPhase: String = "",
+    val lastInstallAt: String = "",
+    val lastInstallMsg: String = "",
     val lastInstallErr: String = ""
+)
+
+data class ClusterUpdateResult(
+    val nodeId: String,
+    val nodeName: String,
+    val success: Boolean,
+    val message: String = "",
+    val error: String = ""
 )
