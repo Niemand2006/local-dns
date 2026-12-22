@@ -513,9 +513,41 @@
       );
 
       const nodes = st.nodes || [];
+      const peers = cfg.peers || [];
+
+      function resolveNodeUrl(n) {
+        const nameLower = String(n.node_name || "").toLowerCase();
+        const idLower = String(n.node_id || "").toLowerCase();
+        const match = peers.find((p) => {
+          const pn = String(p.name || "").toLowerCase();
+          const pid = String(p.id || "").toLowerCase();
+          const pu = String(p.url || "").toLowerCase();
+          return (nameLower && pn === nameLower) ||
+            (idLower && pid === idLower) ||
+            (n.remote_ip && pu.includes(String(n.remote_ip).toLowerCase()));
+        });
+        if (match && match.url) {
+          return String(match.url).replace(/\/+$/, "");
+        }
+        if (n.remote_ip) {
+          const proto = window.location.protocol === "https:" ? "https:" : "http:";
+          const port = window.location.port ? ":" + window.location.port : "";
+          const host = String(n.remote_ip).includes(":") ? "[" + n.remote_ip + "]" : n.remote_ip;
+          return proto + "//" + host + port;
+        }
+        return "";
+      }
+
+      // Self row gets a subtle placeholder cell in the Connect column
+      rows[0] = rows[0].replace(
+        '</tr>',
+        '<td class="col-right"><span class="muted" style="font-size:12px">Lokal</span></td></tr>'
+      );
+
       nodes.forEach((n) => {
         const nv = (n.version || "").replace(/^v/, "");
         const roleLabel = n.site_label ? "Secondary · " + n.site_label : "Secondary";
+        const baseUrl = resolveNodeUrl(n);
         let badge;
         if (!n.online) {
           badge = '<span class="badge badge-error">Offline</span>';
@@ -526,12 +558,17 @@
         } else {
           badge = '<span class="badge badge-type">Unbekannt</span>';
         }
+        const actions = baseUrl
+          ? '<a class="btn btn-sm btn-ghost" href="' + esc(baseUrl) + '" target="_blank" rel="noopener noreferrer" title="Webinterface von ' + esc(n.node_name || n.node_id) + ' öffnen">Öffnen ↗</a> ' +
+            '<a class="btn btn-sm btn-primary" href="' + esc(baseUrl) + '/#settings" target="_blank" rel="noopener noreferrer" title="Direkt zu den Einstellungen dieses Secondary-Nodes">Einstellungen ↗</a>'
+          : '<span class="muted" style="font-size:12px">Keine URL</span>';
         rows.push(
           '<tr>' +
-            '<td><strong>' + esc(n.node_name || n.node_id) + '</strong></td>' +
+            '<td><strong>' + esc(n.node_name || n.node_id) + '</strong>' + (n.remote_ip ? '<div class="muted" style="font-size:11px"><code>' + esc(n.remote_ip) + '</code></div>' : '') + '</td>' +
             '<td class="muted">' + esc(roleLabel) + '</td>' +
             '<td><code>' + esc(nv ? "v" + nv : "—") + '</code></td>' +
             '<td>' + badge + '</td>' +
+            '<td class="col-right" style="white-space:nowrap">' + actions + '</td>' +
           '</tr>'
         );
       });
@@ -542,7 +579,7 @@
         countEl.textContent = total + (total === 1 ? " Node" : " Nodes");
       }
     } catch (e) {
-      tbody.innerHTML = '<tr><td colspan="4" class="empty-state" style="color:var(--danger,#f43f5e)">' + esc(e.message) + '</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="5" class="empty-state" style="color:var(--danger,#f43f5e)">' + esc(e.message) + '</td></tr>';
     }
   }
 
