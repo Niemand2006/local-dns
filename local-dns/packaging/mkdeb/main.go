@@ -65,7 +65,7 @@ func main() {
 		}
 
 		fmt.Printf("==> Kompiliere Linux/%s...\n", debArch)
-		binBytes, err := buildLinuxBinary(goArch, goArm)
+		binBytes, err := buildLinuxBinary(goArch, goArm, *version)
 		if err != nil {
 			fatalf("Build für %s fehlgeschlagen: %v", debArch, err)
 		}
@@ -104,11 +104,11 @@ func mapArch(debArch string) (goArch string, goArm string, err error) {
 	}
 }
 
-func buildLinuxBinary(goArch, goArm string) ([]byte, error) {
+func buildLinuxBinary(goArch, goArm, version string) ([]byte, error) {
 	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("local-dns-linux-%s-%d", goArch, time.Now().UnixNano()))
 	defer os.Remove(tmpFile)
 
-	ldflags := fmt.Sprintf("-s -w -X local-dns/internal/cluster.AppVersion=%s", strings.TrimPrefix(*version, "v"))
+	ldflags := fmt.Sprintf("-s -w -X local-dns/internal/cluster.AppVersion=%s", strings.TrimPrefix(version, "v"))
 	cmd := exec.Command("go", "build", "-trimpath", "-ldflags="+ldflags, "-o", tmpFile, ".")
 	env := append(os.Environ(),
 		"GOOS=linux",
