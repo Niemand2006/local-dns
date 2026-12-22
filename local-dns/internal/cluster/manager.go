@@ -101,6 +101,7 @@ type SyncBundle struct {
 	PrimaryNodeName string                          `json:"primary_node_name"`
 	PrimarySite     string                          `json:"primary_site,omitempty"`
 	PrimaryVersion  string                          `json:"primary_version"`
+	Scopes          *config.ClusterSyncScopes       `json:"scopes,omitempty"`
 	Payload         SyncPayload                     `json:"payload"`
 	TLSCertPEM      string                          `json:"tls_cert_pem,omitempty"`
 	TLSKeyPEM       string                          `json:"tls_key_pem,omitempty"`
@@ -446,6 +447,7 @@ func (m *Manager) BuildBundle() SyncBundle {
 	sum := sha256.Sum256(raw)
 	rev := hex.EncodeToString(sum[:8]) // 16 hex chars = 64-bit collision-safe revision ID
 
+	primaryScopes := snap.Cluster.Scopes
 	return SyncBundle{
 		Revision:        rev,
 		GeneratedAt:     time.Now().UTC(),
@@ -453,6 +455,7 @@ func (m *Manager) BuildBundle() SyncBundle {
 		PrimaryNodeName: snap.Cluster.NodeName,
 		PrimarySite:     snap.Cluster.SiteLabel,
 		PrimaryVersion:  AppVersion,
+		Scopes:          &primaryScopes,
 		Payload:         payload,
 		TLSCertPEM:      certPEM,
 		TLSKeyPEM:       keyPEM,
@@ -1149,8 +1152,14 @@ func (m *Manager) ApplyBundle(bundle SyncBundle, direction string) (ApplyReport,
 
 	localCfg := m.store.Snapshot()
 	scopes := localCfg.Cluster.Scopes
+	if bundle.Scopes != nil {
+		scopes = *bundle.Scopes
+	}
 
 	err := m.store.Update(func(c *config.Config) error {
+		if bundle.Scopes != nil {
+			c.Cluster.Scopes = *bundle.Scopes
+		}
 		p := bundle.Payload
 
 		if scopes.SyncBlocklists {

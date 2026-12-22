@@ -427,11 +427,12 @@ func TestClusterSyncNotifyScope(t *testing.T) {
 		t.Fatalf("expected Discord webhook not to sync when SyncNotify=false")
 	}
 
-	// 2. Enabled (SyncNotify=true): Secondary receives Discord webhook from Primary
-	_ = storeB.Update(func(c *config.Config) error {
+	// 2. Enabled on Primary (SyncNotify=true): Secondary receives Discord webhook from Primary
+	_ = storeA.Update(func(c *config.Config) error {
 		c.Cluster.Scopes.SyncNotify = true
 		return nil
 	})
+	bundle = primMgr.BuildBundle()
 	secMgr.ResetAppliedRevision()
 	if _, err := secMgr.ApplyBundle(bundle, "pull"); err != nil {
 		t.Fatalf("ApplyBundle with SyncNotify=true failed: %v", err)
@@ -474,11 +475,12 @@ func TestClusterSyncHetznerDNSScope(t *testing.T) {
 		t.Fatalf("expected Hetzner token not to sync when SyncHetznerDNS=false")
 	}
 
-	// 2. Enabled (SyncHetznerDNS=true): Secondary receives Mode & Token from Primary
-	_ = storeB.Update(func(c *config.Config) error {
+	// 2. Enabled on Primary (SyncHetznerDNS=true): Secondary receives Mode & Token from Primary
+	_ = storeA.Update(func(c *config.Config) error {
 		c.Cluster.Scopes.SyncHetznerDNS = true
 		return nil
 	})
+	bundle = primMgr.BuildBundle()
 	secMgr.ResetAppliedRevision()
 	if _, err := secMgr.ApplyBundle(bundle, "pull"); err != nil {
 		t.Fatalf("ApplyBundle with SyncHetznerDNS=true failed: %v", err)

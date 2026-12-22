@@ -121,12 +121,18 @@
           <span>System-Log</span>
           <span class="nav-badge hidden" id="nav-syslog-badge">0</span>
         </button>
+        <button class="nav-item" data-view="updates">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Updates</span>
+          <span class="nav-badge hidden" id="nav-update-badge">Update</span>
+        </button>
         <button class="nav-item" data-view="settings">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
           <span>Einstellungen</span>
-          <span class="nav-badge hidden" id="nav-update-badge">Update</span>
         </button>
       </nav>
 
@@ -1418,9 +1424,9 @@
                 </label>
               </div>
 
-              <!-- Secondary-only Multi-Site Sync Scopes -->
+              <!-- Primary-only Multi-Site Sync Scopes -->
               <div class="field field-wide hidden" id="cluster-scopes-field">
-                <label><strong>Welche Bereiche soll dieser Standort vom Primary übernehmen?</strong></label>
+                <label><strong>Welche Bereiche soll der Primary an alle Secondary-Nodes übertragen?</strong></label>
                 <div class="group-checkbox-list" style="margin-top:6px">
                   <label class="group-checkbox-item">
                     <input type="checkbox" id="scope-blocklists" checked>
@@ -1464,7 +1470,7 @@
                   </label>
                 </div>
                 <span class="muted" style="margin-top:6px;display:block">
-                  Immer strikt lokal pro Standort: Router-IP (PTR), Server-Ports, DynDNS, Admin-Login &amp; lokale 1-Klick Cert-Deploy-Ziele.
+                  Zentral auf dem Primary gesteuert &amp; automatisch auf alle Secondaries angewendet. Immer strikt lokal pro Standort: Router-IP (PTR), Server-Ports, DynDNS, Admin-Login &amp; lokale 1-Klick Cert-Deploy-Ziele.
                 </span>
               </div>
 
@@ -1522,8 +1528,6 @@
                 <span class="muted">Aktuelle Konfig-Revision: <code id="cluster-revision">—</code> · Node-ID: <code id="cluster-node-id">—</code></span>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
                   <button type="button" class="btn btn-ghost hidden" id="btn-cluster-sync-now">Jetzt synchronisieren</button>
-                  <button type="button" class="btn btn-ghost hidden" id="btn-cluster-update-peers">Update auf Cluster-Nodes starten</button>
-                  <button type="button" class="btn btn-primary" id="btn-cluster-update-all" title="Aktualisiert erst den Primary und danach alle Secondary-Nodes">Cluster komplett updaten (Primary → Secondaries)</button>
                   <button type="submit" class="btn btn-primary">Cluster-Einstellungen speichern</button>
                 </div>
               </div>
@@ -2473,6 +2477,69 @@
           </article>
         </section>
 
+        <!-- VIEW: Updates (zentrale Update-Stelle für Server & Cluster) -->
+        <section class="view" id="view-updates">
+          <article class="card">
+            <div class="card-header">
+              <h2>LocalDNS Updates (Zentrale Verwaltung)</h2>
+              <span class="badge badge-type" id="upd-status-badge">Prüfe...</span>
+            </div>
+            <p class="muted card-desc">
+              Einzige zentrale Stelle für alle Updates (dieser Server &amp; kompletter Cluster). Prüft GitHub Releases auf neue Versionen und installiert Linux-<code>.deb</code>-Pakete auf Wunsch per gehärtetem <code>local-dns-updater</code> inkl. zwingender <strong>SHA256-Prüfung</strong> und automatischem Rollback. Alle Einstellungen, Zertifikate, Backups &amp; Statistiken bleiben erhalten.
+            </p>
+            <div class="tls-status-box hidden" id="upd-status-box"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+              <button type="button" class="btn btn-ghost" id="btn-upd-check">Jetzt auf Updates prüfen</button>
+              <button type="button" class="btn btn-primary hidden" id="btn-upd-install">Diesen Server aktualisieren</button>
+              <button type="button" class="btn btn-primary" id="btn-cluster-update-all" title="Aktualisiert erst den Primary und danach alle Secondary-Nodes">Cluster komplett updaten (Primary → Secondaries)</button>
+              <button type="button" class="btn btn-ghost hidden" id="btn-upd-cluster-peers">Nur Cluster-Nodes aktualisieren</button>
+            </div>
+            <form class="form-grid" id="updater-form">
+              <div class="field">
+                <label for="upd-repo">GitHub-Repository (<code>benutzer/repo</code>)</label>
+                <input type="text" id="upd-repo" placeholder="z. B. Niemand2006/local-dns" required>
+              </div>
+              <div class="field">
+                <label for="upd-interval">Prüf-Intervall</label>
+                <select id="upd-interval">
+                  <option value="1">Jede Stunde</option>
+                  <option value="6" selected>Alle 6 Stunden (empfohlen)</option>
+                  <option value="12">Alle 12 Stunden</option>
+                  <option value="24">Täglich</option>
+                  <option value="168">Wöchentlich</option>
+                </select>
+              </div>
+              <div class="field field-wide">
+                <label for="upd-token">GitHub Token (optional — nur für private Repos erforderlich) <span class="muted" id="upd-token-hint"></span></label>
+                <input type="password" id="upd-token" placeholder="leer lassen für öffentliches Repo (oder Fine-Grained Read-Only Token)" autocomplete="new-password">
+              </div>
+              <div class="field field-wide">
+                <div class="tls-checkbox-row">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="upd-enabled" checked>
+                    <span><strong>Regelmäßig auf Updates prüfen</strong></span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="upd-auto-install">
+                    <span><strong>Neue Versionen automatisch installieren</strong> (SHA256-verifiziert via <code>systemd</code>)</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="upd-notify" checked>
+                    <span>Push-Benachrichtigung bei neuem Release senden</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="upd-auto-peers">
+                    <span>Nach erfolgreichem Primary-Update automatisch auch Cluster-Nodes aktualisieren</span>
+                  </label>
+                </div>
+              </div>
+              <div class="field-actions field-wide">
+                <button type="submit" class="btn btn-primary">Update-Einstellungen speichern</button>
+              </div>
+            </form>
+          </article>
+        </section>
+
         <!-- VIEW: Settings -->
         <section class="view" id="view-settings">
           <div class="two-col">
@@ -2810,65 +2877,6 @@
               </article>
             </div>
           </div>
-
-          <article class="card">
-            <div class="card-header">
-              <h2>Automatische Updates (GitHub Releases)</h2>
-              <span class="badge badge-type" id="upd-status-badge">Prüfe...</span>
-            </div>
-            <p class="muted card-desc">
-              Prüft GitHub Releases auf neue Versionen und installiert Linux-<code>.deb</code>-Pakete auf Wunsch automatisch per gehärtetem <code>local-dns-updater</code> inkl. zwingender <strong>SHA256-Prüfung</strong>. Alle Einstellungen, Zertifikate, Backups &amp; Statistiken bleiben erhalten.
-            </p>
-            <div class="tls-status-box hidden" id="upd-status-box"></div>
-            <form class="form-grid" id="updater-form">
-              <div class="field">
-                <label for="upd-repo">GitHub-Repository (<code>benutzer/repo</code>)</label>
-                <input type="text" id="upd-repo" placeholder="z. B. Niemand2006/local-dns" required>
-              </div>
-              <div class="field">
-                <label for="upd-interval">Prüf-Intervall</label>
-                <select id="upd-interval">
-                  <option value="1">Jede Stunde</option>
-                  <option value="6" selected>Alle 6 Stunden (empfohlen)</option>
-                  <option value="12">Alle 12 Stunden</option>
-                  <option value="24">Täglich</option>
-                  <option value="168">Wöchentlich</option>
-                </select>
-              </div>
-              <div class="field field-wide">
-                <label for="upd-token">GitHub Token (optional — nur für private Repos erforderlich) <span class="muted" id="upd-token-hint"></span></label>
-                <input type="password" id="upd-token" placeholder="leer lassen für öffentliches Repo (oder Fine-Grained Read-Only Token)" autocomplete="new-password">
-              </div>
-              <div class="field field-wide">
-                <div class="tls-checkbox-row">
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="upd-enabled" checked>
-                    <span><strong>Regelmäßig auf Updates prüfen</strong></span>
-                  </label>
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="upd-auto-install">
-                    <span><strong>Neue Versionen automatisch installieren</strong> (SHA256-verifiziert via <code>systemd</code>)</span>
-                  </label>
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="upd-notify" checked>
-                    <span>Push-Benachrichtigung bei neuem Release senden</span>
-                  </label>
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="upd-auto-peers">
-                    <span>Nach erfolgreichem Primary-Update automatisch auch Cluster-Nodes aktualisieren</span>
-                  </label>
-                </div>
-              </div>
-              <div class="field-actions field-wide">
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <button type="button" class="btn btn-ghost" id="btn-upd-check">Jetzt auf Updates prüfen</button>
-                  <button type="button" class="btn btn-primary hidden" id="btn-upd-install">Jetzt aktualisieren</button>
-                  <button type="button" class="btn btn-ghost hidden" id="btn-upd-cluster-peers">Cluster-Nodes aktualisieren</button>
-                </div>
-                <button type="submit" class="btn btn-primary">Update-Einstellungen speichern</button>
-              </div>
-            </form>
-          </article>
 
           <article class="card">
             <div class="card-header">

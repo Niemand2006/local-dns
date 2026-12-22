@@ -161,6 +161,7 @@
     { group: "Navigation", label: "MikroTik RouterOS v7", view: "mikrotik" },
     { group: "Navigation", label: "Diagnose-Center", view: "diagnostics" },
     { group: "Navigation", label: "System-Log & Audit-Log", view: "systemlog" },
+    { group: "Navigation", label: "Updates & Cluster-Update", view: "updates" },
     { group: "Navigation", label: "Zertifikate & 1-Klick-Deploy", view: "certificates" },
     { group: "Navigation", label: "Einstellungen, API-Tokens & Backups", view: "settings" },
     { group: "Aktion", label: "Blocker 15 Minuten pausieren", run: async () => { await apiFetch("/api/blocking/pause", { method: "POST", body: { duration_seconds: 900 } }); notify("Blocker für 15 Min. pausiert", "success"); } },

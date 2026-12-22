@@ -67,7 +67,8 @@ Das Frontend unter `static/` wird über `//go:embed` direkt in die Go-Binary ein
 | Hetzner DNS Manager | `1501–1655` | `#view-hetznerdns` |
 | MikroTik RouterOS v7 | `1656–1800` | `#view-mikrotik` |
 | Diagnose-Center | `1801–1895` | `#view-diagnostics` |
-| System-Log | `1896–1950` | `#view-systemlog` |
+| System-Log | `1896–1950` | `#view-systemlog` (inkl. Config-Audit-Log) |
+| Updates (zentral für Server & Cluster) | — | `#view-updates` |
 | Zertifikate (Multi-Cert, ACME, Deploy) | `1951–2220` | `#view-certificates` |
 | Settings (HTTP/HTTPS, Ports, Notify) | `2221–2560` | `#view-settings` |
 | QR Modal & Login Overlay | `2561–2610` | QR-Modal & Login |

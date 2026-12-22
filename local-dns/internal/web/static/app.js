@@ -87,6 +87,7 @@
     cluster: "Cluster (Multi-Site)",
     diagnostics: "Diagnose-Center",
     systemlog: "System-Log",
+    updates: "Updates",
     settings: "Einstellungen",
   };
 
@@ -272,6 +273,7 @@
       loadTempAllows();
     }
     if (view === "localrecords") loadLocalRecords();
+    if (view === "updates") loadUpdater();
     if (view === "hetznerdns") loadHetznerDNS();
     if (view === "mikrotik") loadMikroTik();
     if (view === "certificates") {
@@ -3690,7 +3692,7 @@
     document.getElementById("cluster-primary-url-field").classList.toggle("hidden", !isSec);
     document.getElementById("cluster-poll-field").classList.toggle("hidden", !isSec);
     document.getElementById("cluster-insecure-field").classList.toggle("hidden", !isSec);
-    document.getElementById("cluster-scopes-field").classList.toggle("hidden", !isSec);
+    document.getElementById("cluster-scopes-field").classList.toggle("hidden", !isPrim);
     document.getElementById("cluster-failover-field").classList.toggle("hidden", !isSec);
     document.getElementById("cluster-fo-provider-field").classList.toggle("hidden", !foOn);
     document.getElementById("cluster-fo-domain-field").classList.toggle("hidden", !foOn);
