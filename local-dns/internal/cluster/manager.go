@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -513,6 +514,47 @@ func VerifyRequest(r *http.Request, secret string, body []byte) error {
 
 // --- Primary HTTP Handler (serves Pull requests from Secondaries across subnets) ---
 
+// extractClusterClientIP returns the real Secondary IP when behind a private/loopback reverse proxy.
+func extractClusterClientIP(r *http.Request) string {
+	direct := extractRemoteIP(r.RemoteAddr)
+	addr, err := netip.ParseAddr(direct)
+	if err != nil {
+		return direct
+	}
+	addr = addr.Unmap()
+	if !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() {
+		return direct
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		var firstValid string
+		for i := len(parts) - 1; i >= 0; i-- {
+			raw := strings.TrimSpace(parts[i])
+			if raw == "" {
+				continue
+			}
+			pa, perr := netip.ParseAddr(raw)
+			if perr != nil {
+				continue
+			}
+			pa = pa.Unmap()
+			if !pa.IsLoopback() && !pa.IsPrivate() && !pa.IsLinkLocalUnicast() {
+				return pa.String()
+			}
+			firstValid = pa.String()
+		}
+		if firstValid != "" {
+			return firstValid
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if pa, perr := netip.ParseAddr(xri); perr == nil {
+			return pa.Unmap().String()
+		}
+	}
+	return direct
+}
+
 // HandlePrimarySync handles GET /api/cluster/sync on a Primary node.
 func (m *Manager) HandlePrimarySync(w http.ResponseWriter, r *http.Request) {
 	cfg := m.store.Snapshot().Cluster
@@ -538,7 +580,7 @@ func (m *Manager) HandlePrimarySync(w http.ResponseWriter, r *http.Request) {
 	clientRev := strings.TrimSpace(r.URL.Query().Get("rev"))
 
 	bundle := m.BuildBundle()
-	remoteIP := extractRemoteIP(r.RemoteAddr)
+	remoteIP := extractClusterClientIP(r)
 	unchanged := clientRev != "" && clientRev == bundle.Revision
 
 	var peerBuckets []querylog.DailyBucket
