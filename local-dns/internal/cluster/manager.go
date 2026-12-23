@@ -474,6 +474,38 @@ func computeHMAC(secret, method, path, ts string, body []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// detectOutboundLocalIP determines the local IP address used to reach targetHostPort
+// without sending any network packets (pure OS routing table lookup).
+func detectOutboundLocalIP(rawHost string) string {
+	host := strings.TrimSpace(rawHost)
+	if host != "" {
+		if _, _, err := net.SplitHostPort(host); err != nil {
+			host = net.JoinHostPort(host, "80")
+		}
+		if conn, err := net.DialTimeout("udp", host, 250*time.Millisecond); err == nil {
+			localAddr := conn.LocalAddr()
+			_ = conn.Close()
+			if udpAddr, ok := localAddr.(*net.UDPAddr); ok && udpAddr.IP != nil && !udpAddr.IP.IsLoopback() {
+				if pa, perr := netip.ParseAddr(udpAddr.IP.String()); perr == nil {
+					return pa.Unmap().String()
+				}
+			}
+		}
+	}
+	ifaces, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range ifaces {
+		if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil && !ipNet.IP.IsLoopback() {
+			if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLinkLocalUnicast() {
+				return v4.String()
+			}
+		}
+	}
+	return ""
+}
+
 func signRequest(req *http.Request, secret string, cfg config.ClusterConfig, body []byte) {
 	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	sig := computeHMAC(secret, req.Method, req.URL.Path, ts, body)
@@ -483,6 +515,9 @@ func signRequest(req *http.Request, secret string, cfg config.ClusterConfig, bod
 	req.Header.Set("X-Cluster-Version", AppVersion)
 	req.Header.Set("X-Cluster-Timestamp", ts)
 	req.Header.Set("X-Cluster-Signature", sig)
+	if lip := detectOutboundLocalIP(req.URL.Host); lip != "" {
+		req.Header.Set("X-Cluster-Local-IP", lip)
+	}
 }
 
 // VerifyRequest authenticates an incoming Cluster HTTP request using HMAC-SHA256 and timestamp skew check.
@@ -580,7 +615,15 @@ func (m *Manager) HandlePrimarySync(w http.ResponseWriter, r *http.Request) {
 	clientRev := strings.TrimSpace(r.URL.Query().Get("rev"))
 
 	bundle := m.BuildBundle()
-	remoteIP := extractClusterClientIP(r)
+	remoteIP := ""
+	if rawLocal := strings.TrimSpace(r.Header.Get("X-Cluster-Local-IP")); rawLocal != "" {
+		if pa, perr := netip.ParseAddr(rawLocal); perr == nil && !pa.IsLoopback() && !pa.IsUnspecified() {
+			remoteIP = pa.Unmap().String()
+		}
+	}
+	if remoteIP == "" {
+		remoteIP = extractClusterClientIP(r)
+	}
 	unchanged := clientRev != "" && clientRev == bundle.Revision
 
 	var peerBuckets []querylog.DailyBucket
