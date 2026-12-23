@@ -142,3 +142,22 @@ func (s *Server) handleInstallUpdateNow(w http.ResponseWriter, r *http.Request) 
 		"message": "Update wurde angefordert — local-dns-updater prüft SHA256 und startet LocalDNS in wenigen Sekunden neu.",
 	})
 }
+
+func (s *Server) handleRollbackUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		writeError(w, http.StatusInternalServerError, "Updater nicht initialisiert")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	st, err := s.updater.RequestRollback(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":  st,
+		"message": "1-Klick-Rollback wurde angefordert — local-dns-updater stellt die vorherige Binary wieder her.",
+	})
+}

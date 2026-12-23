@@ -41,6 +41,7 @@ type PolicyDecision struct {
 	BypassBlocklists bool
 	RewriteTarget    string
 	RewriteReason    string
+	Upstreams        []string
 }
 
 // DiscoveredClient represents a LAN client seen via ARP or DNS traffic.
@@ -76,6 +77,7 @@ type compiledGroupPolicy struct {
 	bypassUntil       time.Time
 	safeSearch        bool
 	youtubeRestricted string
+	upstreams         []string
 	blockedDomains    map[string]string // normalized domain -> reason
 	allowedDomains    map[string]string // normalized domain -> reason
 }
@@ -164,6 +166,7 @@ func (m *Manager) Rebuild() {
 			bypassUntil:       bypassUntil,
 			safeSearch:        grp.SafeSearch,
 			youtubeRestricted: config.NormalizeYouTubeRestrict(grp.YouTubeRestricted),
+			upstreams:         append([]string(nil), grp.Upstreams...),
 			blockedDomains:    make(map[string]string),
 			allowedDomains:    make(map[string]string),
 		}
@@ -479,6 +482,24 @@ func applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDomain string, n
 		}
 		if grp.bypassBlocklists || (!grp.bypassUntil.IsZero() && grp.bypassUntil.After(now)) {
 			decision.BypassBlocklists = true
+		}
+		if len(grp.upstreams) > 0 {
+			for _, u := range grp.upstreams {
+				u = strings.TrimSpace(u)
+				if u == "" {
+					continue
+				}
+				exists := false
+				for _, ex := range decision.Upstreams {
+					if ex == u {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					decision.Upstreams = append(decision.Upstreams, u)
+				}
+			}
 		}
 		if grp.safeSearch {
 			wantSafeSearch = true

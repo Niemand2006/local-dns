@@ -679,13 +679,175 @@
     const updNodesBtn = document.getElementById("btn-upd-nodes-refresh");
     if (updNodesBtn) updNodesBtn.addEventListener("click", loadUpdateNodeVersions);
 
+    // --- Extended Auto-Deploy target fields (SSH / Webhook) ---
+    const deployTypeSel = document.getElementById("deploy-type");
+    const syncDeployExtFields = () => {
+      const t = deployTypeSel ? deployTypeSel.value : "";
+      const isSSH = t === "ssh";
+      const isWH = t === "webhook";
+      ["deploy-ssh-certpath-field", "deploy-ssh-keypath-field", "deploy-ssh-reload-field"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle("hidden", !isSSH);
+      });
+      ["deploy-webhook-secret-field", "deploy-p12-pwd-field", "deploy-webhook-template-field"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle("hidden", !isWH);
+      });
+    };
+    if (deployTypeSel) {
+      deployTypeSel.addEventListener("change", syncDeployExtFields);
+      syncDeployExtFields();
+    }
+
+    // --- Updater: Pre-Release channel + 1-Click Rollback ---
+    const updRollbackBtn = document.getElementById("upd-rollback-btn");
+    const updPreRelBox = document.getElementById("upd-include-prereleases");
+    async function refreshUpdaterExtras() {
+      try {
+        const data = await apiFetch("/api/updater");
+        if (updPreRelBox && data.config) updPreRelBox.checked = !!data.config.include_prereleases;
+        if (updRollbackBtn && data.status) {
+          updRollbackBtn.classList.toggle("hidden", !data.status.has_rollback);
+          const v = data.status.rollback_version ? ` (${data.status.rollback_version})` : "";
+          updRollbackBtn.textContent = `1-Klick-Rollback${v}`;
+        }
+      } catch (_) {}
+    }
+    if (updRollbackBtn) {
+      updRollbackBtn.addEventListener("click", async () => {
+        if (!confirm("Möchtest du LocalDNS wirklich auf die gesicherte Vorgänger-Version zurückrollen?")) return;
+        try {
+          const res = await apiFetch("/api/updater/rollback", { method: "POST" });
+          notify(res.message || "Rollback angefordert", "success");
+        } catch (err) {
+          notify("Rollback fehlgeschlagen: " + err.message, "error");
+        }
+      });
+    }
+    if (updPreRelBox) {
+      updPreRelBox.addEventListener("change", async () => {
+        try {
+          const cur = await apiFetch("/api/updater");
+          const cfg = Object.assign({}, cur.config || {}, { include_prereleases: updPreRelBox.checked });
+          await apiFetch("/api/updater", { method: "PUT", body: JSON.stringify(cfg) });
+          notify(updPreRelBox.checked ? "Pre-Release-Kanal aktiviert" : "Nur stabile Releases aktiv", "success");
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+    }
+
+    // --- Home Assistant MQTT Settings Card ---
+    function mountMQTTCard() {
+      if (document.getElementById("mqtt-settings-card")) return;
+      const settingsView = document.getElementById("view-settings");
+      if (!settingsView) return;
+      const card = document.createElement("article");
+      card.className = "card";
+      card.id = "mqtt-settings-card";
+      card.style.marginTop = "16px";
+      card.innerHTML = `
+        <div class="card-header">
+          <h3>Home Assistant MQTT</h3>
+          <span class="badge badge-muted">Auto-Discovery</span>
+        </div>
+        <p class="muted card-desc">Veröffentlicht Live-Kennzahlen (Queries, Block-Rate, Cache-Hit-Rate, Clients, TLS-Laufzeit) und einen Ad-Blocking-Schalter direkt an Home Assistant.</p>
+        <form class="form-grid" id="mqtt-form">
+          <div class="field field-wide">
+            <label class="checkbox-label"><input type="checkbox" id="mqtt-enabled"> <span><strong>MQTT-Integration aktivieren</strong></span></label>
+          </div>
+          <div class="field">
+            <label for="mqtt-broker">Broker-URL</label>
+            <input type="text" id="mqtt-broker" placeholder="tcp://192.168.1.10:1883">
+          </div>
+          <div class="field">
+            <label for="mqtt-base-topic">Base-Topic</label>
+            <input type="text" id="mqtt-base-topic" placeholder="localdns">
+          </div>
+          <div class="field">
+            <label for="mqtt-username">Benutzername (optional)</label>
+            <input type="text" id="mqtt-username" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="mqtt-password">Passwort (optional)</label>
+            <input type="password" id="mqtt-password" placeholder="Leer lassen zum Behalten" autocomplete="new-password">
+          </div>
+          <div class="field">
+            <label for="mqtt-discovery">Discovery-Prefix</label>
+            <input type="text" id="mqtt-discovery" placeholder="homeassistant">
+          </div>
+          <div class="field">
+            <label for="mqtt-interval">Intervall (Sekunden)</label>
+            <input type="number" id="mqtt-interval" min="5" max="3600" value="30">
+          </div>
+          <div class="field-actions field-wide">
+            <button type="submit" class="btn btn-primary">MQTT speichern</button>
+            <button type="button" class="btn btn-secondary" id="mqtt-test-btn">Verbindung testen</button>
+          </div>
+        </form>`;
+      settingsView.appendChild(card);
+
+      const loadMQTT = async () => {
+        try {
+          const data = await apiFetch("/api/mqtt");
+          const c = data.config || {};
+          document.getElementById("mqtt-enabled").checked = !!c.enabled;
+          document.getElementById("mqtt-broker").value = c.broker || "";
+          document.getElementById("mqtt-base-topic").value = c.base_topic || "localdns";
+          document.getElementById("mqtt-username").value = c.username || "";
+          document.getElementById("mqtt-discovery").value = c.discovery_prefix || "homeassistant";
+          document.getElementById("mqtt-interval").value = c.publish_interval_sec || 30;
+          document.getElementById("mqtt-password").value = "";
+        } catch (_) {}
+      };
+      card.querySelector("#mqtt-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const payload = {
+            enabled: document.getElementById("mqtt-enabled").checked,
+            broker: document.getElementById("mqtt-broker").value.trim(),
+            base_topic: document.getElementById("mqtt-base-topic").value.trim(),
+            username: document.getElementById("mqtt-username").value.trim(),
+            password: document.getElementById("mqtt-password").value,
+            discovery_prefix: document.getElementById("mqtt-discovery").value.trim(),
+            publish_interval_sec: parseInt(document.getElementById("mqtt-interval").value, 10) || 30,
+          };
+          await apiFetch("/api/mqtt", { method: "PUT", body: JSON.stringify(payload) });
+          document.getElementById("mqtt-password").value = "";
+          notify("MQTT-Einstellungen gespeichert", "success");
+        } catch (err) {
+          notify("MQTT Fehler: " + err.message, "error");
+        }
+      });
+      card.querySelector("#mqtt-test-btn").addEventListener("click", async () => {
+        try {
+          const payload = {
+            broker: document.getElementById("mqtt-broker").value.trim(),
+            username: document.getElementById("mqtt-username").value.trim(),
+            password: document.getElementById("mqtt-password").value,
+          };
+          const res = await apiFetch("/api/mqtt/test", { method: "POST", body: JSON.stringify(payload) });
+          notify(res.message || "MQTT verbunden", "success");
+        } catch (err) {
+          notify("MQTT Test fehlgeschlagen: " + err.message, "error");
+        }
+      });
+      loadMQTT();
+    }
+
     // Load lazy data when views open
     document.querySelectorAll("[data-view]").forEach((nav) => {
       nav.addEventListener("click", () => {
         const v = nav.dataset.view;
-        if (v === "settings") setTimeout(loadAPITokens, 150);
+        if (v === "settings") {
+          setTimeout(loadAPITokens, 150);
+          setTimeout(mountMQTTCard, 150);
+        }
         if (v === "systemlog") setTimeout(loadAuditLog, 150);
-        if (v === "updates") setTimeout(loadUpdateNodeVersions, 150);
+        if (v === "cluster") setTimeout(loadUpdateNodeVersions, 150);
+        if (v === "updates") {
+          setTimeout(refreshUpdaterExtras, 150);
+        }
       });
     });
 
@@ -702,6 +864,8 @@
     loadAPITokens();
     loadAuditLog();
     loadUpdateNodeVersions();
+    refreshUpdaterExtras();
+    mountMQTTCard();
   }
 
   if (document.readyState === "loading") {

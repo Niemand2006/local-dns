@@ -3,10 +3,12 @@ package tlsmanager
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/md5"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -33,7 +35,17 @@ import (
 	"local-dns/internal/notify"
 )
 
-const deployTimeout = 30 * time.Second
+const (
+	deployTimeout    = 30 * time.Second
+	maxDeployHistory = 15
+)
+
+var deployRetryBackoffs = []time.Duration{
+	5 * time.Minute,
+	30 * time.Minute,
+	2 * time.Hour,
+	6 * time.Hour,
+}
 
 // CertBundle holds the separated and combined PEM components of the active TLS certificate.
 type CertBundle struct {
@@ -192,8 +204,16 @@ func parseCertBundle(certRaw, keyRaw []byte) (*CertBundle, error) {
 	}, nil
 }
 
-// DeployToTarget pushes the active certificate immediately to the specified FRITZ!Box or Synology target.
+// DeployToTarget pushes the active certificate immediately to the specified target.
 func (m *Manager) DeployToTarget(ctx context.Context, targetID string) (DeployResult, error) {
+	return m.DeployToTargetWithTrigger(ctx, targetID, "manual")
+}
+
+// DeployToTargetWithTrigger executes a certificate deployment and records history & retry state.
+func (m *Manager) DeployToTargetWithTrigger(ctx context.Context, targetID, trigger string) (DeployResult, error) {
+	if trigger == "" {
+		trigger = "manual"
+	}
 	snap := m.store.Snapshot()
 	var target config.CertDeployTarget
 	found := false
@@ -210,7 +230,7 @@ func (m *Manager) DeployToTarget(ctx context.Context, targetID string) (DeployRe
 
 	bundle, err := m.ExportBundleForCert(target.CertID)
 	if err != nil {
-		m.recordDeployOutcome(target.ID, "", err.Error())
+		m.recordDeployOutcome(target.ID, "", err.Error(), trigger, false)
 		return DeployResult{
 			TargetID:   target.ID,
 			TargetName: target.Name,
@@ -237,6 +257,18 @@ func (m *Manager) DeployToTarget(ctx context.Context, targetID string) (DeployRe
 		msg, err = deployOPNsense(dctx, target, bundle)
 	case config.DeployTypeUniFi:
 		msg, err = deployUniFi(dctx, target, bundle)
+	case config.DeployTypeSSH:
+		msg, err = deploySSH(dctx, target, bundle)
+	case config.DeployTypeQNAP:
+		msg, err = deployQNAP(dctx, target, bundle)
+	case config.DeployTypeUnraid:
+		msg, err = deployUnraid(dctx, target, bundle)
+	case config.DeployTypePfSense:
+		msg, err = deployPfSense(dctx, target, bundle)
+	case config.DeployTypeNPM:
+		msg, err = deployNPM(dctx, target, bundle)
+	case config.DeployTypePortainer:
+		msg, err = deployPortainer(dctx, target, bundle)
 	case config.DeployTypeWebhook:
 		msg, err = deployWebhook(dctx, target, bundle)
 	default:
@@ -246,7 +278,7 @@ func (m *Manager) DeployToTarget(ctx context.Context, targetID string) (DeployRe
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	if err != nil {
 		log.Printf("[tls-deploy] Fehler bei %s (%s): %v", target.Name, target.Type, err)
-		m.recordDeployOutcome(target.ID, "", err.Error())
+		m.recordDeployOutcome(target.ID, "", err.Error(), trigger, trigger == "auto" || trigger == "retry")
 		return DeployResult{
 			TargetID:   target.ID,
 			TargetName: target.Name,
@@ -257,7 +289,7 @@ func (m *Manager) DeployToTarget(ctx context.Context, targetID string) (DeployRe
 	}
 
 	log.Printf("[tls-deploy] Zertifikat erfolgreich auf %s (%s) eingespielt: %s", target.Name, target.Type, msg)
-	m.recordDeployOutcome(target.ID, nowStr, "")
+	m.recordDeployOutcome(target.ID, nowStr, msg, trigger, false)
 	return DeployResult{
 		TargetID:   target.ID,
 		TargetName: target.Name,
@@ -266,6 +298,107 @@ func (m *Manager) DeployToTarget(ctx context.Context, targetID string) (DeployRe
 		Message:    msg,
 		DeployedAt: nowStr,
 	}, nil
+}
+
+// TestDeployTarget runs a non-destructive connectivity/auth dry-run against a configured deploy target.
+func (m *Manager) TestDeployTarget(ctx context.Context, targetID string) (DeployResult, error) {
+	snap := m.store.Snapshot()
+	var target config.CertDeployTarget
+	found := false
+	for _, t := range snap.TLS.DeployTargets {
+		if t.ID == targetID {
+			target = t
+			found = true
+			break
+		}
+	}
+	if !found {
+		return DeployResult{}, fmt.Errorf("Deploy-Ziel %q nicht gefunden", targetID)
+	}
+	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	msg, err := testDeployTarget(dctx, target)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	if err != nil {
+		m.appendDeployHistory(target.ID, config.CertDeployHistoryEntry{
+			Timestamp: nowStr,
+			Trigger:   "dry-run",
+			Success:   false,
+			Message:   err.Error(),
+		})
+		return DeployResult{
+			TargetID:   target.ID,
+			TargetName: target.Name,
+			TargetType: target.Type,
+			Success:    false,
+			Message:    err.Error(),
+		}, err
+	}
+	m.appendDeployHistory(target.ID, config.CertDeployHistoryEntry{
+		Timestamp: nowStr,
+		Trigger:   "dry-run",
+		Success:   true,
+		Message:   msg,
+	})
+	return DeployResult{
+		TargetID:   target.ID,
+		TargetName: target.Name,
+		TargetType: target.Type,
+		Success:    true,
+		Message:    msg,
+	}, nil
+}
+
+// StartRetryLoop runs a lightweight background loop that retries failed auto-deploys with exponential backoff.
+func (m *Manager) StartRetryLoop(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(1 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				m.processPendingRetries(ctx)
+			}
+		}
+	}()
+}
+
+func (m *Manager) processPendingRetries(ctx context.Context) {
+	now := time.Now().UTC()
+	targets := m.store.Snapshot().TLS.DeployTargets
+	for _, t := range targets {
+		if !t.AutoDeploy || t.NextRetryAt == "" || t.RetryCount <= 0 {
+			continue
+		}
+		due, err := time.Parse(time.RFC3339, t.NextRetryAt)
+		if err != nil || now.Before(due) {
+			continue
+		}
+		log.Printf("[tls-deploy] Automatischer Retry #%d für %s (%s)", t.RetryCount, t.Name, t.Type)
+		res, derr := m.DeployToTargetWithTrigger(ctx, t.ID, "retry")
+		m.mu.RLock()
+		n := m.notifier
+		m.mu.RUnlock()
+		if n != nil {
+			if derr == nil {
+				n.NotifyAsync(notify.Message{
+					Event: notify.EventTLSRenewed,
+					Level: notify.LevelSuccess,
+					Title: fmt.Sprintf("Zertifikat-Retry erfolgreich (%s)", t.Name),
+					Body:  res.Message,
+				})
+			} else if t.RetryCount >= len(deployRetryBackoffs) {
+				n.NotifyAsync(notify.Message{
+					Event: notify.EventTLSError,
+					Level: notify.LevelError,
+					Title: fmt.Sprintf("Zertifikat-Deploy endgültig fehlgeschlagen (%s)", t.Name),
+					Body:  fmt.Sprintf("Nach %d Versuchen abgebrochen: %v", t.RetryCount+1, derr),
+				})
+			}
+		}
+	}
 }
 
 // DeployAllAuto deploys the primary certificate to all auto-deploy targets assigned to the primary certificate.
@@ -302,7 +435,7 @@ func (m *Manager) DeployAutoForCert(ctx context.Context, certID string) {
 		if !match {
 			continue
 		}
-		res, err := m.DeployToTarget(ctx, t.ID)
+		res, err := m.DeployToTargetWithTrigger(ctx, t.ID, "auto")
 		m.mu.RLock()
 		n := m.notifier
 		m.mu.RUnlock()
@@ -326,16 +459,58 @@ func (m *Manager) DeployAutoForCert(ctx context.Context, certID string) {
 	}
 }
 
-func (m *Manager) recordDeployOutcome(targetID, deployedAt, lastErr string) {
+func (m *Manager) appendDeployHistory(targetID string, entry config.CertDeployHistoryEntry) {
 	_ = m.store.Update(func(c *config.Config) error {
 		for i := range c.TLS.DeployTargets {
 			if c.TLS.DeployTargets[i].ID == targetID {
-				if deployedAt != "" {
-					c.TLS.DeployTargets[i].LastDeployed = deployedAt
+				hist := append([]config.CertDeployHistoryEntry{entry}, c.TLS.DeployTargets[i].History...)
+				if len(hist) > maxDeployHistory {
+					hist = hist[:maxDeployHistory]
 				}
-				c.TLS.DeployTargets[i].LastError = lastErr
+				c.TLS.DeployTargets[i].History = hist
 				break
 			}
+		}
+		return nil
+	})
+}
+
+func (m *Manager) recordDeployOutcome(targetID, deployedAt, msg, trigger string, scheduleRetry bool) {
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+	success := deployedAt != ""
+	_ = m.store.Update(func(c *config.Config) error {
+		for i := range c.TLS.DeployTargets {
+			t := &c.TLS.DeployTargets[i]
+			if t.ID != targetID {
+				continue
+			}
+			if success {
+				t.LastDeployed = deployedAt
+				t.LastError = ""
+				t.RetryCount = 0
+				t.NextRetryAt = ""
+			} else {
+				t.LastError = msg
+				if scheduleRetry && t.RetryCount < len(deployRetryBackoffs) {
+					delay := deployRetryBackoffs[t.RetryCount]
+					t.RetryCount++
+					t.NextRetryAt = now.Add(delay).Format(time.RFC3339)
+				} else if scheduleRetry {
+					t.NextRetryAt = ""
+				}
+			}
+			hist := append([]config.CertDeployHistoryEntry{{
+				Timestamp: nowStr,
+				Trigger:   trigger,
+				Success:   success,
+				Message:   msg,
+			}}, t.History...)
+			if len(hist) > maxDeployHistory {
+				hist = hist[:maxDeployHistory]
+			}
+			t.History = hist
+			break
 		}
 		return nil
 	})
@@ -1079,21 +1254,64 @@ func deployWebhook(ctx context.Context, target config.CertDeployTarget, bundle *
 		},
 	}
 
-	payload, _ := json.Marshal(map[string]any{
-		"subject":        bundle.Subject,
-		"not_after":      bundle.NotAfter.UTC().Format(time.RFC3339),
-		"cert_pem":       string(bundle.LeafCertPEM),
-		"inter_cert_pem": string(bundle.InterCertPEM),
-		"fullchain_pem":  string(bundle.FullChainPEM),
-		"key_pem":        string(bundle.KeyPEM),
-		"combined_pem":   string(bundle.CombinedPEM),
-	})
+	var p12B64 string
+	if strings.Contains(target.WebhookTemplate, "{{p12_base64}}") || target.P12Password != "" {
+		if p12, err := EncodePKCS12(bundle, target.P12Password); err == nil {
+			p12B64 = base64.StdEncoding.EncodeToString(p12)
+		}
+	}
+
+	var payload []byte
+	if tpl := strings.TrimSpace(target.WebhookTemplate); tpl != "" {
+		jsonEsc := func(s string) string {
+			b, _ := json.Marshal(s)
+			if len(b) >= 2 {
+				return string(b[1 : len(b)-1])
+			}
+			return s
+		}
+		rendered := strings.NewReplacer(
+			"{{subject}}", jsonEsc(bundle.Subject),
+			"{{not_after}}", jsonEsc(bundle.NotAfter.UTC().Format(time.RFC3339)),
+			"{{cert_pem}}", jsonEsc(string(bundle.LeafCertPEM)),
+			"{{inter_cert_pem}}", jsonEsc(string(bundle.InterCertPEM)),
+			"{{fullchain_pem}}", jsonEsc(string(bundle.FullChainPEM)),
+			"{{key_pem}}", jsonEsc(string(bundle.KeyPEM)),
+			"{{combined_pem}}", jsonEsc(string(bundle.CombinedPEM)),
+			"{{p12_base64}}", p12B64,
+		).Replace(tpl)
+		payload = []byte(rendered)
+	} else {
+		bodyMap := map[string]any{
+			"subject":        bundle.Subject,
+			"not_after":      bundle.NotAfter.UTC().Format(time.RFC3339),
+			"cert_pem":       string(bundle.LeafCertPEM),
+			"inter_cert_pem": string(bundle.InterCertPEM),
+			"fullchain_pem":  string(bundle.FullChainPEM),
+			"key_pem":        string(bundle.KeyPEM),
+			"combined_pem":   string(bundle.CombinedPEM),
+		}
+		if p12B64 != "" {
+			bodyMap["p12_base64"] = p12B64
+		}
+		payload, _ = json.Marshal(bodyMap)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, bytes.NewReader(payload))
 	if err != nil {
 		return "", fmt.Errorf("Webhook-URL ungültig: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range target.WebhookHeaders {
+		if strings.TrimSpace(k) != "" {
+			req.Header.Set(strings.TrimSpace(k), v)
+		}
+	}
+	if secret := strings.TrimSpace(target.WebhookSecret); secret != "" {
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write(payload)
+		req.Header.Set("X-LocalDNS-Signature", "sha256="+fmt.Sprintf("%x", mac.Sum(nil)))
+	}
 	if target.Username != "" {
 		req.SetBasicAuth(target.Username, target.Password)
 	} else if target.Password != "" {

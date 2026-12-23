@@ -1615,6 +1615,35 @@
             </article>
           </div>
 
+          <article class="card" style="margin-top:16px">
+            <div class="card-header">
+              <h2>Cluster-Nodes: Versionen &amp; Verbinden</h2>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <span class="badge badge-type" id="upd-nodes-count">0 Nodes</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-upd-nodes-refresh">Aktualisieren</button>
+              </div>
+            </div>
+            <p class="muted card-desc">
+              Verbinde dich direkt mit einem anderen Cluster-Node und vergleiche die jeweils installierte LocalDNS-Version im gesamten Cluster.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Node</th>
+                    <th>Rolle / Standort</th>
+                    <th>Installierte Version</th>
+                    <th>Status</th>
+                    <th class="col-right">Verbinden</th>
+                  </tr>
+                </thead>
+                <tbody id="upd-nodes-tbody">
+                  <tr><td colspan="5" class="empty-state">Lade Node-Versionen…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
           <!-- Secondary-only Live Sync Status -->
           <div id="cluster-secondary-panel" class="hidden">
             <article class="card">
@@ -2411,11 +2440,17 @@
                 <select id="deploy-type">
                   <option value="fritzbox">AVM FRITZ!Box (FRITZ!OS)</option>
                   <option value="opnsense">OPNsense Firewall (Trust REST-API)</option>
+                  <option value="pfsense">pfSense Firewall (REST-API v2)</option>
                   <option value="unifi">UniFi Cloud Key / UniFi OS (SSH)</option>
+                  <option value="ssh">Generischer SSH-/Linux-Server (Nginx, Apache, Caddy, HA, VMs)</option>
+                  <option value="unraid">Unraid Server (SSH + nginx reload)</option>
                   <option value="synology">Synology NAS (DSM 6 &amp; 7)</option>
+                  <option value="qnap">QNAP NAS (QTS / QuTS hero)</option>
                   <option value="proxmox">Proxmox VE (Node-API / API-Token)</option>
                   <option value="truenas">TrueNAS (SCALE &amp; CORE)</option>
-                  <option value="webhook">HTTP-Webhook (Unraid / Custom)</option>
+                  <option value="npm">Nginx Proxy Manager (API)</option>
+                  <option value="portainer">Portainer / Docker (API)</option>
+                  <option value="webhook">HTTP-Webhook (Custom JSON / HMAC / PKCS#12)</option>
                 </select>
               </div>
               <div class="field">
@@ -2445,6 +2480,34 @@
               <div class="field field-wide hidden" id="deploy-proxmox-node-field">
                 <label for="deploy-node-name">Proxmox Node-Name (optional — leer lassen für Auto-Erkennung)</label>
                 <input type="text" id="deploy-node-name" placeholder="z. B. pve (leer = ersten Node automatisch ermitteln)">
+              </div>
+
+              <!-- Generic SSH fields -->
+              <div class="field hidden" id="deploy-ssh-certpath-field">
+                <label for="deploy-cert-path">Zielpfad Zertifikat (Fullchain PEM)</label>
+                <input type="text" id="deploy-cert-path" placeholder="/etc/ssl/certs/localdns.pem">
+              </div>
+              <div class="field hidden" id="deploy-ssh-keypath-field">
+                <label for="deploy-key-path">Zielpfad Private-Key (PEM)</label>
+                <input type="text" id="deploy-key-path" placeholder="/etc/ssl/private/localdns.key">
+              </div>
+              <div class="field field-wide hidden" id="deploy-ssh-reload-field">
+                <label for="deploy-reload-cmd">Reload-Befehl nach Deploy (optional)</label>
+                <input type="text" id="deploy-reload-cmd" placeholder="z. B. systemctl reload nginx">
+              </div>
+
+              <!-- Webhook advanced fields -->
+              <div class="field hidden" id="deploy-webhook-secret-field">
+                <label for="deploy-webhook-secret">Webhook HMAC-Secret (optional, <code>X-LocalDNS-Signature</code>)</label>
+                <input type="password" id="deploy-webhook-secret" placeholder="Leer lassen zum Behalten / Deaktivieren" autocomplete="new-password">
+              </div>
+              <div class="field hidden" id="deploy-p12-pwd-field">
+                <label for="deploy-p12-password">PKCS#12 (.p12) Passwort (optional)</label>
+                <input type="password" id="deploy-p12-password" placeholder="Für {{p12_base64}} im Webhook" autocomplete="new-password">
+              </div>
+              <div class="field field-wide hidden" id="deploy-webhook-template-field">
+                <label for="deploy-webhook-template">Webhook JSON-Template (optional — Platzhalter: <code>{{subject}}</code>, <code>{{cert_pem}}</code>, <code>{{fullchain_pem}}</code>, <code>{{key_pem}}</code>, <code>{{p12_base64}}</code>)</label>
+                <textarea id="deploy-webhook-template" rows="3" placeholder='{"domain":"{{subject}}","cert":"{{fullchain_pem}}","key":"{{key_pem}}"}'></textarea>
               </div>
 
               <!-- Synology / TrueNAS fields -->
@@ -2483,22 +2546,23 @@
           </article>
         </section>
 
-        <!-- VIEW: Updates (zentrale Update-Stelle für Server & Cluster) -->
+        <!-- VIEW: Updates (nur lokaler Server) -->
         <section class="view" id="view-updates">
           <article class="card">
             <div class="card-header">
-              <h2>LocalDNS Updates (Zentrale Verwaltung)</h2>
+              <h2>LocalDNS Updates</h2>
               <span class="badge badge-type" id="upd-status-badge">Prüfe...</span>
             </div>
             <p class="muted card-desc">
-              Einzige zentrale Stelle für alle Updates (dieser Server &amp; kompletter Cluster). Prüft GitHub Releases auf neue Versionen und installiert Linux-<code>.deb</code>-Pakete auf Wunsch per gehärtetem <code>local-dns-updater</code> inkl. zwingender <strong>SHA256-Prüfung</strong> und automatischem Rollback. Alle Einstellungen, Zertifikate, Backups &amp; Statistiken bleiben erhalten.
+              Zeigt die aktuell installierte Version dieses Servers an und startet bei Bedarf das Update über GitHub Releases inkl. zwingender <strong>SHA256-Prüfung</strong> und automatischem Rollback. Cluster-Nodes findest du im Bereich <strong>Cluster</strong>.
             </p>
             <div class="tls-status-box hidden" id="upd-status-box"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
               <button type="button" class="btn btn-ghost" id="btn-upd-check">Jetzt auf Updates prüfen</button>
-              <button type="button" class="btn btn-primary hidden" id="btn-upd-install">Diesen Server aktualisieren</button>
+              <button type="button" class="btn btn-primary hidden" id="btn-upd-install">Update jetzt starten</button>
               <button type="button" class="btn btn-primary" id="btn-cluster-update-all" title="Aktualisiert erst den Primary und danach alle Secondary-Nodes">Cluster komplett updaten (Primary → Secondaries)</button>
               <button type="button" class="btn btn-ghost hidden" id="btn-upd-cluster-peers">Nur Cluster-Nodes aktualisieren</button>
+              <button type="button" class="btn btn-secondary hidden" id="upd-rollback-btn">1-Klick-Rollback</button>
             </div>
             <form class="form-grid" id="updater-form">
               <div class="field">
@@ -2530,6 +2594,10 @@
                     <span><strong>Neue Versionen automatisch installieren</strong> (SHA256-verifiziert via <code>systemd</code>)</span>
                   </label>
                   <label class="checkbox-label">
+                    <input type="checkbox" id="upd-include-prereleases">
+                    <span><strong>Pre-Release-/Beta-Kanal verfolgen</strong> (auch Vorabversionen anzeigen)</span>
+                  </label>
+                  <label class="checkbox-label">
                     <input type="checkbox" id="upd-notify" checked>
                     <span>Push-Benachrichtigung bei neuem Release senden</span>
                   </label>
@@ -2543,35 +2611,6 @@
                 <button type="submit" class="btn btn-primary">Update-Einstellungen speichern</button>
               </div>
             </form>
-          </article>
-
-          <article class="card" style="margin-top:16px">
-            <div class="card-header">
-              <h2>Installierte Versionen im Cluster</h2>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                <span class="badge badge-type" id="upd-nodes-count">0 Nodes</span>
-                <button type="button" class="btn btn-sm btn-ghost" id="btn-upd-nodes-refresh">Aktualisieren</button>
-              </div>
-            </div>
-            <p class="muted card-desc">
-              Zeigt die aktuell installierte LocalDNS-Version auf diesem Server sowie auf allen verbundenen Cluster-Nodes im direkten Vergleich.
-            </p>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Node</th>
-                    <th>Rolle / Standort</th>
-                    <th>Installierte Version</th>
-                    <th>Status</th>
-                    <th class="col-right">Verbinden</th>
-                  </tr>
-                </thead>
-                <tbody id="upd-nodes-tbody">
-                  <tr><td colspan="5" class="empty-state">Lade Node-Versionen…</td></tr>
-                </tbody>
-              </table>
-            </div>
           </article>
         </section>
 

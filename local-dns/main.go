@@ -20,6 +20,7 @@ import (
 	"local-dns/internal/dnsserver"
 	"local-dns/internal/dyndns"
 	"local-dns/internal/mikrotik"
+	"local-dns/internal/mqtt"
 	"local-dns/internal/notify"
 	"local-dns/internal/proxy"
 	"local-dns/internal/querylog"
@@ -138,6 +139,7 @@ func main() {
 	clusterMgr.SetDynDNS(dynUpdater)
 	store.AddOnChange(clusterMgr.NotifyConfigChanged)
 	tlsMgr.SetOnCertUpdated(clusterMgr.NotifyConfigChanged)
+	tlsMgr.StartRetryLoop(rootCtx)
 	proxyRouter := proxy.New(store, notifier)
 	if err := proxyRouter.Start(rootCtx); err != nil {
 		log.Printf("[main] Warnung beim Initialisieren der Proxy-IP-Blocklisten: %v", err)
@@ -165,6 +167,42 @@ func main() {
 	updMgr := updater.New(store, cluster.AppVersion, notifier)
 	updMgr.Start(rootCtx)
 	webSrv.SetUpdater(updMgr)
+	mqttMgr := mqtt.New(store, func() mqtt.StatsSnapshot {
+		snap := store.Snapshot()
+		paused, _, _ := snap.PauseStatus(time.Now())
+		st := qlog.Stats(50)
+		cs := dnsSrv.CacheStats()
+		certDays := tlsMgr.Status().DaysLeft
+		var blockPct float64
+		if st.TotalQueries > 0 {
+			blockPct = float64(st.BlockedQueries) * 100 / float64(st.TotalQueries)
+		}
+		var hitPct float64
+		if cs.Hits+cs.Misses > 0 {
+			hitPct = float64(cs.Hits) * 100 / float64(cs.Hits+cs.Misses)
+		}
+		return mqtt.StatsSnapshot{
+			TotalQueries:  int64(st.TotalQueries),
+			BlockedTotal:  int64(st.BlockedQueries),
+			BlockRatePct:  float64(int(blockPct*10)) / 10,
+			ActiveClients: len(st.TopClients),
+			CacheHitPct:   float64(int(hitPct*10)) / 10,
+			CertDaysLeft:  certDays,
+			BlockingOn:    snap.BlockingEnabled,
+			Paused:        paused,
+		}
+	}, func(on bool) error {
+		return store.Update(func(c *config.Config) error {
+			c.BlockingEnabled = on
+			if on {
+				c.PauseUntil = ""
+			}
+			return nil
+		})
+	})
+	mqttMgr.Start(rootCtx)
+	store.AddOnChange(mqttMgr.NotifyConfigChanged)
+	webSrv.SetMQTT(mqttMgr)
 	webSrv.SetDynDNS(dynUpdater)
 	webSrv.SetMikroTik(mtMgr)
 	webSrv.SetCluster(clusterMgr)

@@ -33,36 +33,42 @@ const (
 	triggerFileName    = ".update-requested"
 	resultFileName     = ".update-result.json"
 	lastVersionFile    = ".last-started-version"
-	rollbackDirName    = "rollback"
-	rollbackBinaryName = "local-dns.prev"
+	rollbackDirName     = "rollback"
+	rollbackBinaryName  = "local-dns.prev"
+	rollbackVersionFile = "local-dns.prev.version"
 )
 
 // Status describes the current update check and installation state for the Web UI.
 type Status struct {
-	Enabled         bool   `json:"enabled"`
-	AutoInstall     bool   `json:"auto_install"`
-	AutoUpdatePeers bool   `json:"auto_update_peers"`
-	GitHubRepo      string `json:"github_repo"`
-	CurrentVersion  string `json:"current_version"`
-	LatestVersion   string `json:"latest_version,omitempty"`
-	ReleaseURL      string `json:"release_url,omitempty"`
-	ReleaseNotes    string `json:"release_notes,omitempty"`
-	PublishedAt     string `json:"published_at,omitempty"`
-	UpdateAvailable bool   `json:"update_available"`
-	CanSelfUpdate   bool   `json:"can_self_update"`
-	Arch            string `json:"arch"`
-	DebAssetName    string `json:"deb_asset_name,omitempty"`
-	HasSHA256Sums   bool   `json:"has_sha256sums"`
-	LastChecked     string `json:"last_checked,omitempty"`
-	LastError       string `json:"last_error,omitempty"`
-	InstallPending  bool   `json:"install_pending"`
-	InstallPhase    string `json:"install_phase,omitempty"`
-	LastInstallAt   string `json:"last_install_at,omitempty"`
-	LastInstallMsg  string `json:"last_install_msg,omitempty"`
-	LastInstallErr  string `json:"last_install_err,omitempty"`
+	Enabled            bool   `json:"enabled"`
+	AutoInstall        bool   `json:"auto_install"`
+	IncludePrereleases bool   `json:"include_prereleases"`
+	AutoUpdatePeers    bool   `json:"auto_update_peers"`
+	GitHubRepo         string `json:"github_repo"`
+	CurrentVersion     string `json:"current_version"`
+	LatestVersion      string `json:"latest_version,omitempty"`
+	IsPrerelease       bool   `json:"is_prerelease,omitempty"`
+	ReleaseURL         string `json:"release_url,omitempty"`
+	ReleaseNotes       string `json:"release_notes,omitempty"`
+	PublishedAt        string `json:"published_at,omitempty"`
+	UpdateAvailable    bool   `json:"update_available"`
+	CanSelfUpdate      bool   `json:"can_self_update"`
+	HasRollback        bool   `json:"has_rollback"`
+	RollbackVersion    string `json:"rollback_version,omitempty"`
+	Arch               string `json:"arch"`
+	DebAssetName       string `json:"deb_asset_name,omitempty"`
+	HasSHA256Sums      bool   `json:"has_sha256sums"`
+	LastChecked        string `json:"last_checked,omitempty"`
+	LastError          string `json:"last_error,omitempty"`
+	InstallPending     bool   `json:"install_pending"`
+	InstallPhase       string `json:"install_phase,omitempty"`
+	LastInstallAt      string `json:"last_install_at,omitempty"`
+	LastInstallMsg     string `json:"last_install_msg,omitempty"`
+	LastInstallErr     string `json:"last_install_err,omitempty"`
 }
 
 type updateRequestFile struct {
+	Action         string `json:"action,omitempty"` // "" = install, "rollback" = restore local-dns.prev
 	Version        string `json:"version"`
 	Repo           string `json:"repo"`
 	DebName        string `json:"deb_name"`
@@ -225,6 +231,9 @@ func (m *Manager) CheckNow(ctx context.Context) (Status, error) {
 	}
 
 	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", strings.TrimRight(m.apiBase, "/"), uc.GitHubRepo)
+	if uc.IncludePrereleases {
+		endpoint = fmt.Sprintf("%s/repos/%s/releases?per_page=15", strings.TrimRight(m.apiBase, "/"), uc.GitHubRepo)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return m.Status(), err
@@ -259,9 +268,31 @@ func (m *Manager) CheckNow(ctx context.Context) (Status, error) {
 	}
 
 	var rel ghRelease
-	if err := json.Unmarshal(body, &rel); err != nil {
-		m.recordCheckErr(fmt.Errorf("GitHub-Antwort ungültig: %w", err))
-		return m.Status(), err
+	if uc.IncludePrereleases {
+		var list []ghRelease
+		if err := json.Unmarshal(body, &list); err != nil {
+			m.recordCheckErr(fmt.Errorf("GitHub-Antwort ungültig: %w", err))
+			return m.Status(), err
+		}
+		found := false
+		for _, item := range list {
+			if item.Draft || item.TagName == "" {
+				continue
+			}
+			rel = item
+			found = true
+			break
+		}
+		if !found {
+			err = fmt.Errorf("kein veröffentlichtes GitHub-Release unter %s gefunden", uc.GitHubRepo)
+			m.recordCheckErr(err)
+			return m.Status(), err
+		}
+	} else {
+		if err := json.Unmarshal(body, &rel); err != nil {
+			m.recordCheckErr(fmt.Errorf("GitHub-Antwort ungültig: %w", err))
+			return m.Status(), err
+		}
 	}
 	if rel.TagName == "" {
 		err = errors.New("GitHub-Release enthält kein tag_name")
@@ -373,6 +404,47 @@ func (m *Manager) RequestInstall(ctx context.Context) (Status, error) {
 	return m.Status(), nil
 }
 
+// RequestRollback writes a rollback trigger file so systemd restores rollback/local-dns.prev cleanly.
+func (m *Manager) RequestRollback(ctx context.Context) (Status, error) {
+	_ = ctx
+	snap := m.store.Snapshot()
+	dir := stateDirForConfig(snap)
+	backupPath := filepath.Join(dir, rollbackDirName, rollbackBinaryName)
+	if _, err := os.Stat(backupPath); err != nil {
+		return m.Status(), errors.New("keine Rollback-Sicherung (rollback/local-dns.prev) vorhanden")
+	}
+	prevVer := ""
+	if rawVer, err := os.ReadFile(filepath.Join(dir, rollbackDirName, rollbackVersionFile)); err == nil {
+		prevVer = strings.TrimSpace(string(rawVer))
+	}
+	reqPayload := updateRequestFile{
+		Action:      "rollback",
+		Version:     prevVer,
+		Repo:        snap.Update.GitHubRepo,
+		RequestedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	raw, err := json.MarshalIndent(reqPayload, "", "  ")
+	if err != nil {
+		return m.Status(), err
+	}
+	trigPath := filepath.Join(dir, triggerFileName)
+	tmpPath := trigPath + ".tmp"
+	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+		return m.Status(), fmt.Errorf("Rollback-Trigger konnte nicht geschrieben werden: %w", err)
+	}
+	if err := os.Rename(tmpPath, trigPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return m.Status(), fmt.Errorf("Rollback-Trigger konnte nicht aktiviert werden: %w", err)
+	}
+	writeUpdateResult(filepath.Join(dir, resultFileName), updateResultFile{
+		Version:     prevVer,
+		Phase:       "rollback_requested",
+		Message:     "1-Klick-Rollback angefordert — stelle vorherige Binary wieder her...",
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	return m.Status(), nil
+}
+
 // Status returns the combined live release state and last systemd updater result.
 func (m *Manager) Status() Status {
 	snap := m.store.Snapshot()
@@ -380,20 +452,22 @@ func (m *Manager) Status() Status {
 
 	m.mu.Lock()
 	st := Status{
-		Enabled:         snap.Update.Enabled,
-		AutoInstall:     snap.Update.AutoInstall,
-		AutoUpdatePeers: snap.Update.AutoUpdatePeers,
-		GitHubRepo:      snap.Update.GitHubRepo,
-		CurrentVersion:  "v" + m.currentVersion,
-		CanSelfUpdate:   CanSelfUpdate(),
-		Arch:            m.arch,
-		LastError:       m.lastError,
+		Enabled:            snap.Update.Enabled,
+		AutoInstall:        snap.Update.AutoInstall,
+		IncludePrereleases: snap.Update.IncludePrereleases,
+		AutoUpdatePeers:    snap.Update.AutoUpdatePeers,
+		GitHubRepo:         snap.Update.GitHubRepo,
+		CurrentVersion:     "v" + m.currentVersion,
+		CanSelfUpdate:      CanSelfUpdate(),
+		Arch:               m.arch,
+		LastError:          m.lastError,
 	}
 	if !m.lastChecked.IsZero() {
 		st.LastChecked = m.lastChecked.Format(time.RFC3339)
 	}
 	if m.latest != nil {
 		st.LatestVersion = m.latest.TagName
+		st.IsPrerelease = m.latest.Prerelease
 		st.ReleaseURL = m.latest.HTMLURL
 		st.ReleaseNotes = strings.TrimSpace(m.latest.Body)
 		st.PublishedAt = m.latest.PublishedAt
@@ -405,6 +479,12 @@ func (m *Manager) Status() Status {
 	st.HasSHA256Sums = m.sumsAsset != nil
 	m.mu.Unlock()
 
+	if _, err := os.Stat(filepath.Join(dir, rollbackDirName, rollbackBinaryName)); err == nil {
+		st.HasRollback = true
+		if rawVer, rerr := os.ReadFile(filepath.Join(dir, rollbackDirName, rollbackVersionFile)); rerr == nil {
+			st.RollbackVersion = strings.TrimSpace(string(rawVer))
+		}
+	}
 	if _, err := os.Stat(filepath.Join(dir, triggerFileName)); err == nil {
 		st.InstallPending = true
 	}
@@ -585,6 +665,56 @@ func runPendingUpdateWithHooksAndRollback(
 		return err
 	}
 
+	if req.Action == "rollback" {
+		rollbackDir := filepath.Join(dir, rollbackDirName)
+		backupPath := filepath.Join(rollbackDir, rollbackBinaryName)
+		exePath, _ := os.Executable()
+		if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
+			exePath = resolved
+		}
+		if _, serr := os.Stat(backupPath); serr != nil {
+			err := errors.New("keine Rollback-Binary vorhanden")
+			writeUpdateResult(resPath, updateResultFile{
+				Success:     false,
+				Phase:       "error",
+				Error:       err.Error(),
+				CompletedAt: time.Now().UTC().Format(time.RFC3339),
+			})
+			return err
+		}
+		if restoreBackup == nil {
+			err := errors.New("Rollback-Funktion nicht verfügbar")
+			writeUpdateResult(resPath, updateResultFile{
+				Success:     false,
+				Phase:       "error",
+				Error:       err.Error(),
+				CompletedAt: time.Now().UTC().Format(time.RFC3339),
+			})
+			return err
+		}
+		if err := restoreBackup(backupPath, exePath); err != nil {
+			writeUpdateResult(resPath, updateResultFile{
+				Success:     false,
+				Phase:       "error",
+				Error:       "Rollback fehlgeschlagen: " + err.Error(),
+				CompletedAt: time.Now().UTC().Format(time.RFC3339),
+			})
+			return err
+		}
+		msg := "Rollback erfolgreich durchgeführt"
+		if req.Version != "" {
+			msg = fmt.Sprintf("Rollback auf %s erfolgreich durchgeführt", req.Version)
+		}
+		writeUpdateResult(resPath, updateResultFile{
+			Version:     req.Version,
+			Success:     true,
+			Phase:       "rolled_back",
+			Message:     msg,
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		return nil
+	}
+
 	if CompareVersions(req.Version, currentVersion) <= 0 {
 		msg := fmt.Sprintf("Version v%s ist bereits installiert", currentVersion)
 		writeUpdateResult(resPath, updateResultFile{
@@ -694,6 +824,7 @@ func runPendingUpdateWithHooksAndRollback(
 		if mkErr := os.MkdirAll(rollbackDir, 0o750); mkErr == nil {
 			if cpErr := copyFile(exePath, backupPath, 0o755); cpErr == nil {
 				hasBackup = true
+				_ = os.WriteFile(filepath.Join(rollbackDir, rollbackVersionFile), []byte("v"+currentVersion+"\n"), 0o600)
 			}
 		}
 	}

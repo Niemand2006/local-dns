@@ -27,13 +27,19 @@ const (
 	TLSModeDNS01  = "dns01"
 	TLSModeManual = "manual"
 
-	DeployTypeFritzBox = "fritzbox"
-	DeployTypeSynology = "synology"
-	DeployTypeProxmox  = "proxmox"
-	DeployTypeTrueNAS  = "truenas"
-	DeployTypeOPNsense = "opnsense"
-	DeployTypeUniFi    = "unifi"
-	DeployTypeWebhook  = "webhook"
+	DeployTypeFritzBox  = "fritzbox"
+	DeployTypeSynology  = "synology"
+	DeployTypeProxmox   = "proxmox"
+	DeployTypeTrueNAS   = "truenas"
+	DeployTypeOPNsense  = "opnsense"
+	DeployTypeUniFi     = "unifi"
+	DeployTypeSSH       = "ssh"
+	DeployTypeQNAP      = "qnap"
+	DeployTypeUnraid    = "unraid"
+	DeployTypePfSense   = "pfsense"
+	DeployTypeNPM       = "npm"
+	DeployTypePortainer = "portainer"
+	DeployTypeWebhook   = "webhook"
 
 	GeoIPModeAllow = "allow"
 	GeoIPModeBlock = "block"
@@ -166,11 +172,25 @@ type BackupConfig struct {
 type UpdateConfig struct {
 	Enabled            bool   `json:"enabled"`
 	AutoInstall        bool   `json:"auto_install"`
+	IncludePrereleases bool   `json:"include_prereleases"`    // follow beta/RC pre-releases in addition to latest stable
 	GitHubRepo         string `json:"github_repo"`            // e.g. "Niemand2006/local-dns"
 	GitHubToken        string `json:"github_token,omitempty"` // optional read-only token for private repos
 	CheckIntervalHours int    `json:"check_interval_hours"`   // default 6
 	NotifyOnUpdate     bool   `json:"notify_on_update"`
-	AutoUpdatePeers    bool   `json:"auto_update_peers"`      // on Primary: automatically trigger Secondary cluster updates after upgrading
+	AutoUpdatePeers    bool   `json:"auto_update_peers"` // on Primary: automatically trigger Secondary cluster updates after upgrading
+}
+
+// MQTTConfig configures optional Home Assistant MQTT Discovery & live stats/pause integration.
+type MQTTConfig struct {
+	Enabled            bool   `json:"enabled"`
+	Broker             string `json:"broker,omitempty"`           // e.g. "tcp://192.168.1.10:1883" or "tls://broker:8883"
+	Username           string `json:"username,omitempty"`
+	Password           string `json:"password,omitempty"`
+	ClientID           string `json:"client_id,omitempty"`        // default "localdns"
+	BaseTopic          string `json:"base_topic,omitempty"`       // default "localdns"
+	DiscoveryPrefix    string `json:"discovery_prefix,omitempty"` // default "homeassistant"
+	PublishIntervalSec int    `json:"publish_interval_sec"`       // default 30 (min 5)
+	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
 }
 
 // DefaultDNSAllowedCIDRs returns the default private LAN / VPN / loopback subnets permitted on plain port 53.
@@ -187,23 +207,44 @@ func DefaultDNSAllowedCIDRs() []string {
 	}
 }
 
+// CertDeployHistoryEntry stores one historical deployment attempt for a CertDeployTarget.
+type CertDeployHistoryEntry struct {
+	Timestamp string `json:"timestamp"`
+	Trigger   string `json:"trigger"` // "auto", "manual", "retry", "dry-run"
+	Success   bool   `json:"success"`
+	Message   string `json:"message"`
+}
+
 // CertDeployTarget configures a 1-click / auto-renew certificate deployment target
-// (FRITZ!Box, Synology NAS, Proxmox VE, TrueNAS, or HTTP Webhook).
+// (FRITZ!Box, Synology NAS, Proxmox VE, TrueNAS, OPNsense, UniFi, SSH/Linux, QNAP, Unraid, pfSense, NPM, Portainer, or HTTP Webhook).
 type CertDeployTarget struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	Type               string `json:"type"`              // "fritzbox", "synology", "proxmox", "truenas", "webhook"
-	CertID             string `json:"cert_id,omitempty"` // "" or "default" = primary TLS cert; otherwise ManagedCertificate.ID
-	URL                string `json:"url"`
-	Username           string `json:"username,omitempty"`
-	Password           string `json:"password,omitempty"`
-	NodeName           string `json:"node_name,omitempty"`    // Proxmox VE node name (optional: auto-detects first node)
-	CertDesc           string `json:"cert_desc,omitempty"`    // Synology/TrueNAS certificate name/description
-	SetAsDefault       bool   `json:"set_as_default"`         // Synology/TrueNAS: mark as default/UI certificate
-	InsecureSkipVerify bool   `json:"insecure_skip_verify"`   // Allow self-signed TLS on LAN targets
-	AutoDeploy         bool   `json:"auto_deploy"`            // Auto-deploy after Let's Encrypt renewal
-	LastDeployed       string `json:"last_deployed,omitempty"`
-	LastError          string `json:"last_error,omitempty"`
+	ID                 string                   `json:"id"`
+	Name               string                   `json:"name"`
+	Type               string                   `json:"type"`
+	CertID             string                   `json:"cert_id,omitempty"` // "" or "default" = primary TLS cert; otherwise ManagedCertificate.ID
+	URL                string                   `json:"url"`
+	Username           string                   `json:"username,omitempty"`
+	Password           string                   `json:"password,omitempty"`
+	NodeName           string                   `json:"node_name,omitempty"`       // Proxmox VE node name (optional: auto-detects first node)
+	CertDesc           string                   `json:"cert_desc,omitempty"`       // Synology/TrueNAS/NPM cert name or UniFi/SSH SHA256 host key fingerprint
+	CertPath           string                   `json:"cert_path,omitempty"`       // Generic SSH: remote fullchain PEM path
+	KeyPath            string                   `json:"key_path,omitempty"`        // Generic SSH: remote private key PEM path
+	ReloadCmd          string                   `json:"reload_cmd,omitempty"`      // Generic SSH: optional command after install (e.g. systemctl reload nginx)
+	P12Password        string                   `json:"p12_password,omitempty"`    // Optional PKCS#12 password for export / webhook payload
+	WebhookSecret      string                   `json:"webhook_secret,omitempty"`  // Optional HMAC-SHA256 signing secret (X-LocalDNS-Signature)
+	WebhookHeaders     map[string]string        `json:"webhook_headers,omitempty"` // Optional custom HTTP headers for webhook
+	WebhookTemplate    string                   `json:"webhook_template,omitempty"`// Optional custom JSON/text template ({{cert_pem}}, {{key_pem}}, {{fullchain_pem}}, {{p12_base64}}, {{subject}}, {{not_after}})
+	SetAsDefault       bool                     `json:"set_as_default"`            // Synology/TrueNAS: mark as default/UI cert; UniFi/SSH: chattr +i
+	InsecureSkipVerify bool                     `json:"insecure_skip_verify"`      // Allow self-signed TLS / unpinned SSH host key on LAN targets
+	AutoDeploy         bool                     `json:"auto_deploy"`               // Auto-deploy after Let's Encrypt renewal
+	LastDeployed       string                   `json:"last_deployed,omitempty"`
+	LastError          string                   `json:"last_error,omitempty"`
+	LastVerifyAt       string                   `json:"last_verify_at,omitempty"`
+	LastVerifyOK       *bool                    `json:"last_verify_ok,omitempty"`
+	LastVerifyMsg      string                   `json:"last_verify_msg,omitempty"`
+	RetryCount         int                      `json:"retry_count,omitempty"`
+	NextRetryAt        string                   `json:"next_retry_at,omitempty"`
+	History            []CertDeployHistoryEntry `json:"history,omitempty"`
 }
 
 // ManagedCertificate represents an additional independent TLS certificate
@@ -488,6 +529,7 @@ type Group struct {
 	BypassUntil       string         `json:"bypass_until,omitempty"` // RFC3339 temporary pause timestamp for dashboard quick-toggle
 	SafeSearch        bool           `json:"safe_search"`
 	YouTubeRestricted string         `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
+	Upstreams         []string       `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
 	Schedule          *GroupSchedule `json:"schedule,omitempty"`
 }
 
@@ -680,6 +722,7 @@ type Config struct {
 	MikroTik                 MikroTikConfig       `json:"mikrotik"`
 	Cluster                  ClusterConfig        `json:"cluster"`
 	Notify                   NotifyConfig         `json:"notify"`
+	MQTT                     MQTTConfig           `json:"mqtt"`
 	Auth                     AuthConfig           `json:"auth"`
 }
 
@@ -2119,11 +2162,15 @@ func ValidateDeployTarget(t *CertDeployTarget) error {
 	t.Username = strings.TrimSpace(t.Username)
 	t.NodeName = strings.TrimSpace(t.NodeName)
 	t.CertDesc = strings.TrimSpace(t.CertDesc)
+	t.CertPath = strings.TrimSpace(t.CertPath)
+	t.KeyPath = strings.TrimSpace(t.KeyPath)
+	t.ReloadCmd = strings.TrimSpace(t.ReloadCmd)
 
 	switch t.Type {
-	case DeployTypeFritzBox, DeployTypeSynology, DeployTypeProxmox, DeployTypeTrueNAS, DeployTypeOPNsense, DeployTypeUniFi, DeployTypeWebhook:
+	case DeployTypeFritzBox, DeployTypeSynology, DeployTypeProxmox, DeployTypeTrueNAS, DeployTypeOPNsense, DeployTypeUniFi,
+		DeployTypeSSH, DeployTypeQNAP, DeployTypeUnraid, DeployTypePfSense, DeployTypeNPM, DeployTypePortainer, DeployTypeWebhook:
 	default:
-		return fmt.Errorf("unbekannter Ziel-Typ %q (erlaubt: fritzbox, synology, proxmox, truenas, opnsense, unifi, webhook)", t.Type)
+		return fmt.Errorf("unbekannter Ziel-Typ %q", t.Type)
 	}
 	if t.Name == "" {
 		switch t.Type {
@@ -2139,6 +2186,18 @@ func ValidateDeployTarget(t *CertDeployTarget) error {
 			t.Name = "OPNsense"
 		case DeployTypeUniFi:
 			t.Name = "UniFi Cloud Key"
+		case DeployTypeSSH:
+			t.Name = "SSH-/Linux-Server"
+		case DeployTypeQNAP:
+			t.Name = "QNAP NAS"
+		case DeployTypeUnraid:
+			t.Name = "Unraid"
+		case DeployTypePfSense:
+			t.Name = "pfSense"
+		case DeployTypeNPM:
+			t.Name = "Nginx Proxy Manager"
+		case DeployTypePortainer:
+			t.Name = "Portainer"
 		default:
 			t.Name = "Webhook-Ziel"
 		}
@@ -2146,13 +2205,13 @@ func ValidateDeployTarget(t *CertDeployTarget) error {
 	if t.URL == "" {
 		return errors.New("Ziel-URL darf nicht leer sein")
 	}
-	if t.Type == DeployTypeUniFi {
+	if t.Type == DeployTypeUniFi || t.Type == DeployTypeSSH || t.Type == DeployTypeUnraid {
 		if !strings.Contains(t.URL, "://") {
 			t.URL = "ssh://" + t.URL
 		}
 		u, err := url.Parse(t.URL)
 		if err != nil || (u.Scheme != "ssh" && u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-			return fmt.Errorf("ungültige UniFi-Adresse %q (z. B. ssh://192.168.1.5:22 oder 192.168.1.5)", t.URL)
+			return fmt.Errorf("ungültige SSH-Adresse %q (z. B. ssh://192.168.1.5:22 oder 192.168.1.5)", t.URL)
 		}
 		if t.Username == "" {
 			t.Username = "root"
@@ -2163,8 +2222,17 @@ func ValidateDeployTarget(t *CertDeployTarget) error {
 			return fmt.Errorf("ungültige Ziel-URL %q (muss mit http:// oder https:// beginnen)", t.URL)
 		}
 	}
+	if t.Type == DeployTypeSSH && (t.CertPath == "" || t.KeyPath == "") {
+		return errors.New("für SSH-/Linux-Server sind Zielpfad für Zertifikat (cert_path) und Private-Key (key_path) erforderlich")
+	}
 	if t.Type == DeployTypeSynology && t.Username == "" {
 		return errors.New("für Synology NAS ist ein Admin-Benutzername erforderlich")
+	}
+	if t.Type == DeployTypeQNAP && t.Username == "" {
+		return errors.New("für QNAP NAS ist ein Admin-Benutzername erforderlich")
+	}
+	if t.Type == DeployTypeNPM && t.Username == "" {
+		return errors.New("für Nginx Proxy Manager ist die E-Mail/Benutzername erforderlich")
 	}
 	if t.Type == DeployTypeProxmox && t.Username == "" {
 		return errors.New("für Proxmox VE ist ein Benutzername oder Token-Name (z. B. root@pam!localdns) erforderlich")
@@ -2174,6 +2242,49 @@ func ValidateDeployTarget(t *CertDeployTarget) error {
 	}
 	if t.Type != DeployTypeWebhook && t.Password == "" {
 		return errors.New("Passwort bzw. API-Token für das Zielgerät darf nicht leer sein")
+	}
+	return nil
+}
+
+// ValidateMQTTConfig normalizes and validates Home Assistant MQTT integration settings.
+func ValidateMQTTConfig(m *MQTTConfig) error {
+	m.Broker = strings.TrimSpace(m.Broker)
+	m.Username = strings.TrimSpace(m.Username)
+	m.ClientID = strings.TrimSpace(m.ClientID)
+	m.BaseTopic = strings.Trim(strings.TrimSpace(m.BaseTopic), "/")
+	m.DiscoveryPrefix = strings.Trim(strings.TrimSpace(m.DiscoveryPrefix), "/")
+	if m.ClientID == "" {
+		m.ClientID = "localdns"
+	}
+	if m.BaseTopic == "" {
+		m.BaseTopic = "localdns"
+	}
+	if m.DiscoveryPrefix == "" {
+		m.DiscoveryPrefix = "homeassistant"
+	}
+	if m.PublishIntervalSec <= 0 {
+		m.PublishIntervalSec = 30
+	}
+	if m.PublishIntervalSec < 5 {
+		m.PublishIntervalSec = 5
+	}
+	if m.PublishIntervalSec > 3600 {
+		m.PublishIntervalSec = 3600
+	}
+	if !m.Enabled && m.Broker == "" {
+		return nil
+	}
+	if m.Broker == "" {
+		return errors.New("MQTT-Broker-URL darf nicht leer sein (z. B. tcp://192.168.1.10:1883)")
+	}
+	raw := m.Broker
+	if !strings.Contains(raw, "://") {
+		raw = "tcp://" + raw
+		m.Broker = raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "tcp" && u.Scheme != "mqtt" && u.Scheme != "tls" && u.Scheme != "mqtts") || u.Hostname() == "" {
+		return fmt.Errorf("ungültige MQTT-Broker-URL %q (erlaubt: tcp://, mqtt://, tls://, mqtts://)", m.Broker)
 	}
 	return nil
 }
@@ -2940,7 +3051,24 @@ func cloneConfig(src Config) Config {
 		mc.Domains = append([]string(nil), mc.Domains...)
 		dst.TLS.Certificates[i] = mc
 	}
-	dst.TLS.DeployTargets = append([]CertDeployTarget(nil), src.TLS.DeployTargets...)
+	dst.TLS.DeployTargets = make([]CertDeployTarget, len(src.TLS.DeployTargets))
+	for i, dt := range src.TLS.DeployTargets {
+		if len(dt.WebhookHeaders) > 0 {
+			hc := make(map[string]string, len(dt.WebhookHeaders))
+			for k, v := range dt.WebhookHeaders {
+				hc[k] = v
+			}
+			dt.WebhookHeaders = hc
+		}
+		if len(dt.History) > 0 {
+			dt.History = append([]CertDeployHistoryEntry(nil), dt.History...)
+		}
+		if dt.LastVerifyOK != nil {
+			v := *dt.LastVerifyOK
+			dt.LastVerifyOK = &v
+		}
+		dst.TLS.DeployTargets[i] = dt
+	}
 	dst.Proxy.Routes = make([]ProxyRoute, len(src.Proxy.Routes))
 	for i, rt := range src.Proxy.Routes {
 		if len(rt.AllowedIPs) > 0 {
@@ -2989,6 +3117,7 @@ func cloneConfig(src Config) Config {
 			BypassUntil:       g.BypassUntil,
 			SafeSearch:        g.SafeSearch,
 			YouTubeRestricted: g.YouTubeRestricted,
+			Upstreams:         append([]string(nil), g.Upstreams...),
 			Schedule:          schedCopy,
 		}
 	}

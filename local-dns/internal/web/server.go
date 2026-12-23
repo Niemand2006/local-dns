@@ -26,6 +26,7 @@ import (
 	"local-dns/internal/dyndns"
 	"local-dns/internal/hetznerdns"
 	"local-dns/internal/mikrotik"
+	"local-dns/internal/mqtt"
 	"local-dns/internal/notify"
 	"local-dns/internal/proxy"
 	"local-dns/internal/querylog"
@@ -58,6 +59,7 @@ type Server struct {
 	appLog      *applog.Buffer
 	backupMgr   *config.BackupManager
 	updater     *updater.Manager
+	mqttMgr     *mqtt.Manager
 	auth        *authManager
 	audit       *configAuditTracker
 	setupTokens *setupTokenStore
@@ -208,6 +210,12 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("DELETE /api/tls/deploy/targets/{id}", s.handleDeleteTLSDeployTarget)
 	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/run", s.handleRunTLSDeployTarget)
 	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/verify", s.handleVerifyTLSDeployTarget)
+	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/test", s.handleTestTLSDeployTarget)
+	mux.HandleFunc("GET /api/tls/deploy/targets/{id}/history", s.handleGetTLSDeployHistory)
+	mux.HandleFunc("POST /api/tls/export/p12", s.handleExportTLSP12)
+	mux.HandleFunc("GET /api/mqtt", s.handleGetMQTT)
+	mux.HandleFunc("PUT /api/mqtt", s.handleUpdateMQTT)
+	mux.HandleFunc("POST /api/mqtt/test", s.handleTestMQTT)
 	mux.HandleFunc("GET /api/notify", s.handleGetNotify)
 	mux.HandleFunc("PUT /api/notify", s.handleUpdateNotify)
 	mux.HandleFunc("POST /api/notify/test", s.handleTestNotify)
@@ -264,6 +272,7 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("PUT /api/updater", s.handleUpdateUpdaterConfig)
 	mux.HandleFunc("POST /api/updater/check", s.handleCheckUpdaterNow)
 	mux.HandleFunc("POST /api/updater/install", s.handleInstallUpdateNow)
+	mux.HandleFunc("POST /api/updater/rollback", s.handleRollbackUpdate)
 
 	// Hetzner DNS Manager API (zones & records CRUD for Hetzner Cloud Console & Legacy DNS)
 	mux.HandleFunc("GET /api/hetzner-dns/config", s.handleGetHetznerDNSConfig)
@@ -2882,16 +2891,29 @@ type safeDeployTarget struct {
 	Name               string `json:"name"`
 	Type               string `json:"type"`
 	URL                string `json:"url"`
-	CertID             string `json:"cert_id,omitempty"`
-	Username           string `json:"username,omitempty"`
-	HasPassword        bool   `json:"has_password"`
-	NodeName           string `json:"node_name,omitempty"`
-	CertDesc           string `json:"cert_desc,omitempty"`
-	SetAsDefault       bool   `json:"set_as_default"`
-	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
-	AutoDeploy         bool   `json:"auto_deploy"`
-	LastDeployed       string `json:"last_deployed,omitempty"`
-	LastError          string `json:"last_error,omitempty"`
+	CertID             string                          `json:"cert_id,omitempty"`
+	Username           string                          `json:"username,omitempty"`
+	HasPassword        bool                            `json:"has_password"`
+	NodeName           string                          `json:"node_name,omitempty"`
+	CertDesc           string                          `json:"cert_desc,omitempty"`
+	CertPath           string                          `json:"cert_path,omitempty"`
+	KeyPath            string                          `json:"key_path,omitempty"`
+	ReloadCmd          string                          `json:"reload_cmd,omitempty"`
+	HasP12Password     bool                            `json:"has_p12_password"`
+	HasWebhookSecret   bool                            `json:"has_webhook_secret"`
+	WebhookHeaders     map[string]string               `json:"webhook_headers,omitempty"`
+	WebhookTemplate    string                          `json:"webhook_template,omitempty"`
+	SetAsDefault       bool                            `json:"set_as_default"`
+	InsecureSkipVerify bool                            `json:"insecure_skip_verify"`
+	AutoDeploy         bool                            `json:"auto_deploy"`
+	LastDeployed       string                          `json:"last_deployed,omitempty"`
+	LastError          string                          `json:"last_error,omitempty"`
+	LastVerifyAt       string                          `json:"last_verify_at,omitempty"`
+	LastVerifyOK       *bool                           `json:"last_verify_ok,omitempty"`
+	LastVerifyMsg      string                          `json:"last_verify_msg,omitempty"`
+	RetryCount         int                             `json:"retry_count,omitempty"`
+	NextRetryAt        string                          `json:"next_retry_at,omitempty"`
+	History            []config.CertDeployHistoryEntry `json:"history,omitempty"`
 }
 
 func redactDeployTargets(targets []config.CertDeployTarget) []safeDeployTarget {
@@ -2907,11 +2929,24 @@ func redactDeployTargets(targets []config.CertDeployTarget) []safeDeployTarget {
 			HasPassword:        t.Password != "",
 			NodeName:           t.NodeName,
 			CertDesc:           t.CertDesc,
+			CertPath:           t.CertPath,
+			KeyPath:            t.KeyPath,
+			ReloadCmd:          t.ReloadCmd,
+			HasP12Password:     t.P12Password != "",
+			HasWebhookSecret:   t.WebhookSecret != "",
+			WebhookHeaders:     t.WebhookHeaders,
+			WebhookTemplate:    t.WebhookTemplate,
 			SetAsDefault:       t.SetAsDefault,
 			InsecureSkipVerify: t.InsecureSkipVerify,
 			AutoDeploy:         t.AutoDeploy,
 			LastDeployed:       t.LastDeployed,
 			LastError:          t.LastError,
+			LastVerifyAt:       t.LastVerifyAt,
+			LastVerifyOK:       t.LastVerifyOK,
+			LastVerifyMsg:      t.LastVerifyMsg,
+			RetryCount:         t.RetryCount,
+			NextRetryAt:        t.NextRetryAt,
+			History:            t.History,
 		})
 	}
 	return out
@@ -2950,8 +2985,20 @@ func (s *Server) handleUpsertTLSDeployTarget(w http.ResponseWriter, r *http.Requ
 				if body.Password == "" {
 					body.Password = existing.Password
 				}
+				if body.WebhookSecret == "" {
+					body.WebhookSecret = existing.WebhookSecret
+				}
+				if body.P12Password == "" {
+					body.P12Password = existing.P12Password
+				}
 				body.LastDeployed = existing.LastDeployed
 				body.LastError = existing.LastError
+				body.LastVerifyAt = existing.LastVerifyAt
+				body.LastVerifyOK = existing.LastVerifyOK
+				body.LastVerifyMsg = existing.LastVerifyMsg
+				body.RetryCount = existing.RetryCount
+				body.NextRetryAt = existing.NextRetryAt
+				body.History = existing.History
 				break
 			}
 		}

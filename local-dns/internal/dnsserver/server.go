@@ -516,6 +516,9 @@ func (s *Server) resolveQuery(r *dns.Msg, clientIP string, devDecision devices.P
 
 	// 5. Check Conditional Forwarding rules (e.g. *.fritz.box -> router, *.in-addr.arpa -> router).
 	targetUpstreams := cfg.Upstreams
+	if len(devDecision.Upstreams) > 0 {
+		targetUpstreams = devDecision.Upstreams
+	}
 	isConditional := false
 	if cfServer, matched := matchConditionalForward(domain, cfg.ConditionalForwards, cfg.RouterAddr); matched {
 		targetUpstreams = []string{cfServer}
