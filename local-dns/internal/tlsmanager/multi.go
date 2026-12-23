@@ -132,6 +132,11 @@ func managedCertFilePaths(globalTLS config.TLSConfig, mc config.ManagedCertifica
 		if foundCP, foundKP := findExistingCertPairInDir(dir); foundCP != "" {
 			return foundCP, foundKP
 		}
+		// Fallback if this cert was previously received via cluster sync into cluster-managed/<id>/.
+		clusterDir := filepath.Join(globalTLS.CertDir, "cluster-managed", filepath.Base(dir))
+		if foundCP, foundKP := findExistingCertPairInDir(clusterDir); foundCP != "" {
+			return foundCP, foundKP
+		}
 		// Fallback for seamlessly migrated legacy certificates stored directly in globalTLS.CertDir:
 		// check every configured domain (and stripped wildcard apex + legacy TLS.Domain).
 		if globalTLS.CertDir != "" {

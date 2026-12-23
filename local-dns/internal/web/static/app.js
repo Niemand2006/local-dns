@@ -3019,16 +3019,20 @@
         const domList = (mc.domains || []).map((d) => `<code>${escapeHtml(d)}</code>`).join(" ");
 
         let statusHtml = `<span class="badge badge-type">Noch nicht ausgestellt</span>`;
-        if (mc.last_error) {
-          statusHtml = `<div class="client-cell">
-            <span class="badge badge-blocked" title="${escapeHtml(mc.last_error)}">Fehler</span>
-            <span class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(mc.last_error)}">${escapeHtml(mc.last_error)}</span>
-          </div>`;
-        } else if (mc.has_cert) {
+        if (mc.has_cert) {
           const daysClass = mc.days_left <= 14 ? "badge-blocked" : mc.days_left <= 30 ? "badge-redirect" : "badge-allowed";
+          const errLine = mc.last_error
+            ? `<span class="muted" style="color:var(--danger,#f43f5e);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(mc.last_error)}">⚠ ${escapeHtml(mc.last_error)}</span>`
+            : "";
           statusHtml = `<div class="client-cell">
             <span class="badge ${daysClass}">Aktiv · ${mc.days_left} Tage</span>
             <span class="muted">${escapeHtml(mc.issuer || "Zertifikat")} · bis ${escapeHtml(formatDateTime(mc.not_after))}</span>
+            ${errLine}
+          </div>`;
+        } else if (mc.last_error) {
+          statusHtml = `<div class="client-cell">
+            <span class="badge badge-blocked" title="${escapeHtml(mc.last_error)}">Fehler</span>
+            <span class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(mc.last_error)}">${escapeHtml(mc.last_error)}</span>
           </div>`;
         }
 
