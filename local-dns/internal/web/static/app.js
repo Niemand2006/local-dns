@@ -6296,24 +6296,28 @@
         const orig = obtainBtn.textContent;
         const statusBox = document.getElementById("mc-obtain-status-box");
         let elapsedSec = 0;
+        const controller = new AbortController();
+        const abortTimer = setTimeout(() => controller.abort(), 270000);
         obtainBtn.disabled = true;
         obtainBtn.textContent = "Fordere an (0s)…";
         if (statusBox) {
           statusBox.className = "tls-status-box";
-          statusBox.innerHTML = `<strong>Zertifikat-Anforderung läuft…</strong> (0s) — DNS-01 Challenge &amp; Let's Encrypt Prüfung können 30–120 Sekunden dauern.`;
+          statusBox.innerHTML = `<strong>Zertifikat-Anforderung läuft…</strong> (0s / max. 270s) — DNS-01 Challenge &amp; Let's Encrypt Prüfung können 30–120 Sekunden dauern.`;
         }
         const timer = setInterval(() => {
           elapsedSec++;
           obtainBtn.textContent = `Fordere an (${elapsedSec}s)…`;
           if (statusBox) {
-            statusBox.innerHTML = `<strong>Zertifikat-Anforderung läuft…</strong> (${elapsedSec}s) — DNS-01 Challenge &amp; Let's Encrypt Prüfung können 30–120 Sekunden dauern.`;
+            statusBox.innerHTML = `<strong>Zertifikat-Anforderung läuft…</strong> (${elapsedSec}s / max. 270s) — DNS-01 Challenge &amp; Let's Encrypt Prüfung können 30–120 Sekunden dauern.`;
           }
         }, 1000);
         try {
           const res = await api(`/api/tls/certificates/${encodeURIComponent(id)}/obtain`, {
             method: "POST",
+            signal: controller.signal,
           });
           clearInterval(timer);
+          clearTimeout(abortTimer);
           if (res.certificates) {
             renderManagedCerts({ certificates: res.certificates });
           } else {
@@ -6332,14 +6336,19 @@
           toast("Zertifikat erfolgreich ausgestellt / erneuert!", "success");
         } catch (err) {
           clearInterval(timer);
+          clearTimeout(abortTimer);
+          const errMsg = err && err.name === "AbortError"
+            ? "Zeitüberschreitung nach 270s — der Server oder Reverse Proxy hat nicht geantwortet. Bitte unter System-Log nach [tls] filtern."
+            : (err.message || "Unbekannter Fehler");
           if (statusBox) {
             statusBox.className = "tls-status-box err";
-            statusBox.innerHTML = `<strong>✗ Zertifikat-Fehler (nach ${elapsedSec}s):</strong> ${escapeHtml(err.message || "Unbekannter Fehler oder Zeitüberschreitung")}`;
+            statusBox.innerHTML = `<strong>✗ Zertifikat-Fehler (nach ${elapsedSec}s):</strong> ${escapeHtml(errMsg)}`;
           }
-          toast(`Zertifikat-Fehler: ${err.message}`, "error");
+          toast(`Zertifikat-Fehler: ${errMsg}`, "error");
           await loadManagedCerts();
         } finally {
           clearInterval(timer);
+          clearTimeout(abortTimer);
           obtainBtn.disabled = false;
           obtainBtn.textContent = orig;
         }

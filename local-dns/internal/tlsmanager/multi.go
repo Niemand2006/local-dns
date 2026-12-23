@@ -523,7 +523,9 @@ func (m *Manager) ListManagedStatus() []ManagedCertStatus {
 
 // ObtainManaged immediately issues, renews, or reloads a single ManagedCertificate by ID.
 func (m *Manager) ObtainManaged(ctx context.Context, id string) (ManagedCertStatus, error) {
-	m.opMu.Lock()
+	if !m.opMu.TryLock() {
+		return m.findManagedStatus(id), errors.New("es läuft bereits eine Zertifikat-Anforderung oder Erneuerung — bitte kurz warten und erneut versuchen")
+	}
 	defer m.opMu.Unlock()
 
 	snap := m.store.Snapshot()
@@ -782,9 +784,11 @@ func (m *Manager) checkAutoRenewManaged(ctx context.Context) {
 		}
 		log.Printf("[tls] Auto-Renewal fällig für Zusatz-Zertifikat %q (%s, HasCert=%v, DaysLeft=%d)...",
 			st.Name, strings.Join(st.Domains, ","), st.HasCert, st.DaysLeft)
-		if _, err := m.ObtainManaged(ctx, st.ID); err != nil {
+		reqCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		if _, err := m.ObtainManaged(reqCtx, st.ID); err != nil {
 			log.Printf("[tls] Auto-Renewal für %q fehlgeschlagen: %v", st.Name, err)
 		}
+		cancel()
 	}
 }
 
