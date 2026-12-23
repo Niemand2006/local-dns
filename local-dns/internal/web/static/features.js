@@ -97,8 +97,8 @@
         '</tr>'
       ).join("");
       body.innerHTML =
-        '<table class="data-table"><thead><tr><th>Domain &amp; Treffer-Quelle</th><th style="text-align:center">Anzahl</th><th class="col-right">Aktion</th></tr></thead><tbody>' +
-        rows + '</tbody></table>';
+        '<div class="table-wrap"><table class="data-table"><thead><tr><th>Domain &amp; Treffer-Quelle</th><th style="text-align:center">Anzahl</th><th class="col-right">Aktion</th></tr></thead><tbody>' +
+        rows + '</tbody></table></div>';
       body.querySelectorAll("[data-diag-temp]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const dom = btn.dataset.diagTemp;
@@ -851,16 +851,59 @@
       });
     });
 
+    // --- Ensure all tables are touch-scrollable & show subtle ◀ / ▶ hints when overflowing ---
+    let scrollEnhanceTimer = null;
+    function enhanceScrollableTables() {
+      document.querySelectorAll("table.data-table").forEach((tbl) => {
+        if (!tbl.closest(".table-wrap")) {
+          const wrap = document.createElement("div");
+          wrap.className = "table-wrap";
+          tbl.parentNode.insertBefore(wrap, tbl);
+          wrap.appendChild(tbl);
+        }
+      });
+      document.querySelectorAll(".table-wrap").forEach((wrap) => {
+        const overflow = wrap.scrollWidth > wrap.clientWidth + 4;
+        let bar = wrap.previousElementSibling;
+        if (!bar || !bar.classList.contains("table-scroll-bar")) {
+          if (!overflow) return;
+          bar = document.createElement("div");
+          bar.className = "table-scroll-bar";
+          bar.innerHTML = '<span>Wischen oder tippen</span><button type="button" class="table-scroll-btn" data-dir="-1" aria-label="Nach links scrollen">◀</button><button type="button" class="table-scroll-btn" data-dir="1" aria-label="Nach rechts scrollen">▶</button>';
+          bar.querySelectorAll(".table-scroll-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const dir = parseInt(btn.dataset.dir, 10) || 1;
+              wrap.scrollBy({ left: dir * Math.max(160, Math.round(wrap.clientWidth * 0.7)), behavior: "smooth" });
+            });
+          });
+          wrap.parentNode.insertBefore(bar, wrap);
+        } else {
+          const shouldHide = !overflow;
+          if (bar.classList.contains("hidden") !== shouldHide) {
+            bar.classList.toggle("hidden", shouldHide);
+          }
+        }
+      });
+    }
+    function scheduleScrollEnhance() {
+      clearTimeout(scrollEnhanceTimer);
+      scrollEnhanceTimer = setTimeout(enhanceScrollableTables, 120);
+    }
+
     // Observe dynamic tables to attach 60s Diagnose / TLS Verify / Backup Diff buttons
     const observer = new MutationObserver(() => {
       injectDeviceDiagnoseButtons();
       injectTLSVerifyButtons();
       injectBackupDiffButtons();
+      scheduleScrollEnhance();
     });
+    window.addEventListener("resize", scheduleScrollEnhance);
+    document.querySelectorAll("[data-view]").forEach((nav) => nav.addEventListener("click", scheduleScrollEnhance));
     observer.observe(document.body, { childList: true, subtree: true });
     injectDeviceDiagnoseButtons();
     injectTLSVerifyButtons();
     injectBackupDiffButtons();
+    enhanceScrollableTables();
     loadAPITokens();
     loadAuditLog();
     loadUpdateNodeVersions();
