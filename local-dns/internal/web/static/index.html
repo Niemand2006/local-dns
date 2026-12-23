@@ -1457,6 +1457,10 @@
                     <span>TLS-Zertifikat (+ lokales Auto-Deploy an FRITZ!Box/NAS dieses Standorts)</span>
                   </label>
                   <label class="group-checkbox-item">
+                    <input type="checkbox" id="scope-deploy-targets">
+                    <span>1-Klick Zertifikat-Verteilung (Deploy-Ziele inkl. URLs &amp; Zugangsdaten)</span>
+                  </label>
+                  <label class="group-checkbox-item">
                     <input type="checkbox" id="scope-local-records">
                     <span>Lokale DNS-Einträge (nur bei verbundenen VPN-Netzen empfohlen)</span>
                   </label>
@@ -2237,6 +2241,7 @@
             <p class="muted card-desc">
               Zentrale Verwaltung für alle deine TLS-Zertifikate (Webinterface, Wildcards wie <code>*.example.com</code> oder <code>*.dns.example.com</code> für Android DoT/DoH &amp; externe Geräte). Alle Zertifikate werden automatisch per SNI ausgewählt und <strong>alle 12 Stunden vollautomatisch erneuert</strong> (bei ≤ 30 Tagen Restlaufzeit).
             </p>
+            <div class="tls-status-box hidden" id="mc-obtain-status-box" style="margin-bottom:14px"></div>
 
             <div class="table-wrap" style="margin-bottom:18px">
               <table class="data-table">

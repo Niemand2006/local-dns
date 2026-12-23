@@ -88,9 +88,10 @@ type SyncPayload struct {
 	LocalRecords    []config.LocalRecord      `json:"local_records"`
 	ProxyRoutes     []config.ProxyRoute       `json:"proxy_routes"`
 	IPFirewall      IPFirewallSnapshot        `json:"ip_firewall"`
-	Notify          *config.NotifyConfig      `json:"notify,omitempty"`
-	HetznerDNS      *config.HetznerDNSConfig  `json:"hetzner_dns,omitempty"`
-	TLSCertHash     string                    `json:"tls_cert_hash,omitempty"`
+	Notify            *config.NotifyConfig      `json:"notify,omitempty"`
+	HetznerDNS        *config.HetznerDNSConfig  `json:"hetzner_dns,omitempty"`
+	DeployTargets     []config.CertDeployTarget `json:"deploy_targets,omitempty"`
+	TLSCertHash       string                    `json:"tls_cert_hash,omitempty"`
 	ManagedCertHashes map[string]string  `json:"managed_cert_hashes,omitempty"`
 }
 
@@ -440,6 +441,7 @@ func (m *Manager) BuildBundle() SyncBundle {
 		},
 		Notify:            func() *config.NotifyConfig { cp := snap.Notify; return &cp }(),
 		HetznerDNS:        func() *config.HetznerDNSConfig { cp := snap.HetznerDNS; return &cp }(),
+		DeployTargets:     append([]config.CertDeployTarget(nil), snap.TLS.DeployTargets...),
 		TLSCertHash:       certHash,
 		ManagedCertHashes: managedHashes,
 	}
@@ -1355,6 +1357,10 @@ func (m *Manager) ApplyBundle(bundle SyncBundle, direction string) (ApplyReport,
 		if scopes.SyncHetznerDNS && bundle.Payload.HetznerDNS != nil {
 			c.HetznerDNS = *bundle.Payload.HetznerDNS
 			report.Sections = append(report.Sections, "Hetzner DNS-API")
+		}
+		if scopes.SyncDeployTargets && bundle.Payload.DeployTargets != nil {
+			c.TLS.DeployTargets = append([]config.CertDeployTarget(nil), bundle.Payload.DeployTargets...)
+			report.Sections = append(report.Sections, "1-Klick Cert-Deploy-Ziele")
 		}
 
 		return nil

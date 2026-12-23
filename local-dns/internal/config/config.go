@@ -572,8 +572,9 @@ type ClusterSyncScopes struct {
 	SyncRemoteDNS    bool `json:"sync_remote_dns"`
 	SyncIPFirewall   bool `json:"sync_ip_firewall"`
 	SyncUpstreams    bool `json:"sync_upstreams"`
-	SyncTLSCert      bool `json:"sync_tls_cert"`
-	SyncLocalRecords bool `json:"sync_local_records"`
+	SyncTLSCert       bool `json:"sync_tls_cert"`
+	SyncDeployTargets bool `json:"sync_deploy_targets"`
+	SyncLocalRecords  bool `json:"sync_local_records"`
 	SyncProxyRoutes  bool `json:"sync_proxy_routes"`
 	SyncNotify       bool `json:"sync_notify"`
 	SyncHetznerDNS   bool `json:"sync_hetzner_dns"`

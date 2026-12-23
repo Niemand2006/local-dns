@@ -3762,6 +3762,7 @@
     document.getElementById("scope-ip-firewall").checked = sc.sync_ip_firewall !== false;
     document.getElementById("scope-upstreams").checked = sc.sync_upstreams !== false;
     document.getElementById("scope-tls-cert").checked = sc.sync_tls_cert !== false;
+    document.getElementById("scope-deploy-targets").checked = Boolean(sc.sync_deploy_targets);
     document.getElementById("scope-local-records").checked = Boolean(sc.sync_local_records);
     document.getElementById("scope-notify").checked = Boolean(sc.sync_notify);
     document.getElementById("scope-hetzner-dns").checked = Boolean(sc.sync_hetzner_dns);
@@ -6293,12 +6294,26 @@
       if (obtainBtn) {
         const id = obtainBtn.dataset.mcObtain;
         const orig = obtainBtn.textContent;
+        const statusBox = document.getElementById("mc-obtain-status-box");
+        let elapsedSec = 0;
         obtainBtn.disabled = true;
-        obtainBtn.textContent = "Fordere an...";
+        obtainBtn.textContent = "Fordere an (0s)…";
+        if (statusBox) {
+          statusBox.className = "tls-status-box";
+          statusBox.innerHTML = `<strong>Zertifikat-Anforderung läuft…</strong> (0s) — DNS-01 Challenge &amp; Let's Encrypt Prüfung können 30–120 Sekunden dauern.`;
+        }
+        const timer = setInterval(() => {
+          elapsedSec++;
+          obtainBtn.textContent = `Fordere an (${elapsedSec}s)…`;
+          if (statusBox) {
+            statusBox.innerHTML = `<strong>Zertifikat-Anforderung läuft…</strong> (${elapsedSec}s) — DNS-01 Challenge &amp; Let's Encrypt Prüfung können 30–120 Sekunden dauern.`;
+          }
+        }, 1000);
         try {
           const res = await api(`/api/tls/certificates/${encodeURIComponent(id)}/obtain`, {
             method: "POST",
           });
+          clearInterval(timer);
           if (res.certificates) {
             renderManagedCerts({ certificates: res.certificates });
           } else {
@@ -6306,11 +6321,25 @@
           }
           await loadTLS();
           await loadDeployTargets();
+          const st = res.status || {};
+          if (statusBox) {
+            statusBox.className = "tls-status-box ok";
+            statusBox.innerHTML = `<strong>✓ Zertifikat erfolgreich ausgestellt / erneuert!</strong>` +
+              (st.subject ? ` · <code>${escapeHtml(st.subject)}</code>` : "") +
+              (st.days_left ? ` · gültig für ${escapeHtml(String(st.days_left))} Tage` : "") +
+              ` (Dauer: ${elapsedSec}s)`;
+          }
           toast("Zertifikat erfolgreich ausgestellt / erneuert!", "success");
         } catch (err) {
+          clearInterval(timer);
+          if (statusBox) {
+            statusBox.className = "tls-status-box err";
+            statusBox.innerHTML = `<strong>✗ Zertifikat-Fehler (nach ${elapsedSec}s):</strong> ${escapeHtml(err.message || "Unbekannter Fehler oder Zeitüberschreitung")}`;
+          }
           toast(`Zertifikat-Fehler: ${err.message}`, "error");
           await loadManagedCerts();
         } finally {
+          clearInterval(timer);
           obtainBtn.disabled = false;
           obtainBtn.textContent = orig;
         }
@@ -6943,6 +6972,7 @@
               sync_ip_firewall: document.getElementById("scope-ip-firewall").checked,
               sync_upstreams: document.getElementById("scope-upstreams").checked,
               sync_tls_cert: document.getElementById("scope-tls-cert").checked,
+              sync_deploy_targets: document.getElementById("scope-deploy-targets").checked,
               sync_local_records: document.getElementById("scope-local-records").checked,
               sync_notify: document.getElementById("scope-notify").checked,
               sync_hetzner_dns: document.getElementById("scope-hetzner-dns").checked,
