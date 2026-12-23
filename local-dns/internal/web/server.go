@@ -246,6 +246,7 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/cluster/failover/trigger", s.handleTriggerClusterFailover)
 	mux.HandleFunc("POST /api/cluster/peers", s.handleUpsertClusterPeer)
 	mux.HandleFunc("DELETE /api/cluster/peers/{id}", s.handleDeleteClusterPeer)
+	mux.HandleFunc("DELETE /api/cluster/nodes/{id}", s.handleDeleteClusterNode)
 
 	// Diagnose-Center (dig-style DNS lookup, upstream latency monitor & external 443/853 reachability check)
 	mux.HandleFunc("GET /api/diagnostics/upstreams", s.handleGetUpstreamStats)

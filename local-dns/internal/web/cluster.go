@@ -314,6 +314,23 @@ func (s *Server) handleDeleteClusterPeer(w http.ResponseWriter, r *http.Request)
 	s.handleGetCluster(w, r)
 }
 
+func (s *Server) handleDeleteClusterNode(w http.ResponseWriter, r *http.Request) {
+	if s.cluster == nil {
+		writeError(w, http.StatusInternalServerError, "Cluster-Manager nicht initialisiert")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "Node-ID fehlt")
+		return
+	}
+	if !s.cluster.RemoveNode(id) {
+		writeError(w, http.StatusNotFound, "Standort-Node nicht gefunden")
+		return
+	}
+	s.handleGetCluster(w, r)
+}
+
 func makeUniqueClusterPeerID(name string, existing []config.ClusterPeerConfig) string {
 	var b strings.Builder
 	prevDash := false

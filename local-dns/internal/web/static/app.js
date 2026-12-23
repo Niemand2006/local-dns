@@ -3812,7 +3812,7 @@
     const nodesTbody = document.getElementById("cluster-nodes-tbody");
     const nodes = st.nodes || [];
     if (!nodes.length) {
-      nodesTbody.innerHTML = `<tr><td colspan="5" class="empty-state">Noch keine Secondary-Nodes verbunden.</td></tr>`;
+      nodesTbody.innerHTML = `<tr><td colspan="6" class="empty-state">Noch keine Secondary-Nodes verbunden.</td></tr>`;
     } else {
       nodesTbody.innerHTML = nodes
         .map((n) => {
@@ -3850,9 +3850,24 @@
                 ${n.last_synced_hash ? `<code class="mono" style="margin-left:6px;font-size:11px">${escapeHtml(n.last_synced_hash)}</code>` : ""}
               </td>
               <td class="mono">${escapeHtml(formatDateTime(n.last_seen))}</td>
+              <td class="col-right">
+                <button type="button" class="btn btn-sm btn-danger-ghost" data-cluster-node-del="${escapeHtml(n.node_id)}">Entfernen</button>
+              </td>
             </tr>`;
         })
         .join("");
+      nodesTbody.querySelectorAll("[data-cluster-node-del]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const nid = btn.dataset.clusterNodeDel;
+          try {
+            const res = await api(`/api/cluster/nodes/${encodeURIComponent(nid)}`, { method: "DELETE" });
+            renderCluster(res);
+            toast("Standort-Node entfernt", "success");
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        });
+      });
     }
 
     // Primary: Configured Push Peers

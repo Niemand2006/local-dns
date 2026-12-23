@@ -1431,6 +1431,22 @@ func (m *Manager) appendHistory(ev SyncEvent) {
 	m.mu.Unlock()
 }
 
+// RemoveNode deletes a tracked Secondary node entry from the Primary's live node table
+// (e.g. after a site changed IP/address or was decommissioned).
+func (m *Manager) RemoveNode(nodeID string) bool {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.nodes[id]; !ok {
+		return false
+	}
+	delete(m.nodes, id)
+	return true
+}
+
 // Status returns the live Cluster status, connected Secondary nodes, and sync history for the UI.
 func (m *Manager) Status() StatusSnapshot {
 	cfg := m.store.Snapshot().Cluster
