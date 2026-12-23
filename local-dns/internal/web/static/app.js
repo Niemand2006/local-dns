@@ -5198,8 +5198,14 @@
         notes: document.getElementById("dev-notes").value.trim(),
       };
       try {
-        await api("/api/devices", { method: "POST", body: JSON.stringify(payload) });
-        toast(`Gerät "${payload.name}" gespeichert`, "success");
+        const res = await api("/api/devices", { method: "POST", body: JSON.stringify(payload) });
+        if (res && res.mikrotik_comment_error) {
+          toast(`Gerät gespeichert, aber MikroTik-Kommentar fehlgeschlagen: ${res.mikrotik_comment_error}`, "error");
+        } else if (res && res.mikrotik_comment_ok) {
+          toast(`Gerät "${payload.name}" gespeichert & an MikroTik übertragen`, "success");
+        } else {
+          toast(`Gerät "${payload.name}" gespeichert`, "success");
+        }
         resetDeviceForm();
         await loadDevicesAndGroups();
         loadDeviceDropdown();

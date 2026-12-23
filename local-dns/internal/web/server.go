@@ -1258,20 +1258,24 @@ func (s *Server) handleUpsertDevice(w http.ResponseWriter, r *http.Request) {
 
 	s.devices.Rebuild()
 	cfg := s.store.Snapshot()
-	if s.mikrotik != nil && cfg.MikroTik.Enabled && cfg.MikroTik.WriteBackComments && dev.Name != "" {
-		go func(targetMAC, targetName string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			defer cancel()
-			if err := s.mikrotik.WriteLeaseComment(ctx, targetMAC, targetName); err != nil {
-				log.Printf("[mikrotik] Warnung beim Zurückschreiben des Namens für %s: %v", targetMAC, err)
-			}
-		}(dev.MAC, dev.Name)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	respPayload := map[string]any{
 		"devices":         cfg.Devices,
 		"discovered":      s.enrichDiscoveredClients(s.devices.DiscoveredClients()),
 		"client_activity": s.clientActivityMap(),
-	})
+	}
+	if s.mikrotik != nil && cfg.MikroTik.Enabled && cfg.MikroTik.WriteBackComments && dev.Name != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		err := s.mikrotik.WriteLeaseComment(ctx, dev.MAC, dev.Name)
+		cancel()
+		if err != nil {
+			log.Printf("[mikrotik] Warnung beim Zurückschreiben des Namens für %s: %v", dev.MAC, err)
+			respPayload["mikrotik_comment_ok"] = false
+			respPayload["mikrotik_comment_error"] = err.Error()
+		} else {
+			respPayload["mikrotik_comment_ok"] = true
+		}
+	}
+	writeJSON(w, http.StatusOK, respPayload)
 }
 
 func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {

@@ -555,7 +555,8 @@ func (m *Manager) WriteLeaseComment(ctx context.Context, rawMAC, comment string)
 	if err != nil {
 		return err
 	}
-	reqURL := strings.TrimRight(cfg.URL, "/") + "/rest/ip/dhcp-server/lease/" + url.PathEscape(leaseID)
+	escapedID := strings.ReplaceAll(url.PathEscape(leaseID), "%2A", "*")
+	reqURL := strings.TrimRight(cfg.URL, "/") + "/rest/ip/dhcp-server/lease/" + escapedID
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, reqURL, bytes.NewReader(payload))
 	if err != nil {
 		return err
