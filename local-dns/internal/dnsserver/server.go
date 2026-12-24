@@ -948,6 +948,22 @@ func (s *Server) ProbeUpstreams() []UpstreamHealth {
 	return s.resolver.ProbeAll(cfg.Upstreams, cfg.SmartUpstreamEnabled)
 }
 
+// CacheEntries returns cached DNS entries matching filter for the Cache Inspector.
+func (s *Server) CacheEntries(filter string, limit int) []CacheEntryInfo {
+	if s.cache == nil {
+		return nil
+	}
+	return s.cache.Entries(filter, limit)
+}
+
+// DeleteCacheDomain purges all cached DNS entries for a single domain.
+func (s *Server) DeleteCacheDomain(domain string) int {
+	if s.cache == nil {
+		return 0
+	}
+	return s.cache.DeleteDomain(domain)
+}
+
 func writeDNSReply(w dns.ResponseWriter, req, resp *dns.Msg) {
 	if resp == nil {
 		return

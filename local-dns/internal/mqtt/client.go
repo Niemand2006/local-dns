@@ -128,9 +128,11 @@ func (m *Manager) runSession(ctx context.Context, cfg config.MQTTConfig) error {
 	publishDiscovery(c, prefix, base)
 	_ = c.publish(base+"/status", "online", true)
 
-	// Subscribe to pause/resume command topic
+	// Subscribe to pause/resume command topic & 15-minute pause button
 	cmdTopic := base + "/blocking/set"
+	pause15Topic := base + "/blocking/pause15"
 	_ = c.subscribe(1, cmdTopic)
+	_ = c.subscribe(2, pause15Topic)
 
 	// Start reader goroutine for incoming PUBLISH / PINGRESP
 	errCh := make(chan error, 1)
@@ -143,6 +145,18 @@ func (m *Manager) runSession(ctx context.Context, cfg config.MQTTConfig) error {
 			}
 			if pktType == 3 { // PUBLISH
 				topic, msg, ok := parsePublish(payload)
+				if ok && topic == pause15Topic && m.store != nil {
+					until := time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339)
+					_ = m.store.Update(func(cfg *config.Config) error {
+						cfg.BlockingEnabled = true
+						cfg.PauseUntil = until
+						return nil
+					})
+					if m.statsFn != nil {
+						publishStats(c, base, m.statsFn())
+					}
+					continue
+				}
 				if ok && topic == cmdTopic && m.setPauseFn != nil {
 					v := strings.ToUpper(strings.TrimSpace(msg))
 					switch v {
@@ -237,6 +251,27 @@ func publishDiscovery(c *mqttConn, prefix, base string) {
 		"device":             dev,
 	})
 	_ = c.publish(fmt.Sprintf("%s/switch/localdns/blocking/config", prefix), string(swPayload), true)
+
+	btnPayload, _ := json.Marshal(map[string]any{
+		"name":               "Ad Blocking 15 Min pausieren",
+		"unique_id":          "localdns_pause_15m",
+		"command_topic":      base + "/blocking/pause15",
+		"availability_topic": availTopic,
+		"payload_press":      "PRESS",
+		"icon":               "mdi:timer-pause",
+		"device":             dev,
+	})
+	_ = c.publish(fmt.Sprintf("%s/button/localdns/pause_15m/config", prefix), string(btnPayload), true)
+	pausedPayload, _ := json.Marshal(map[string]any{
+		"name":               "Ad Blocking Pausiert",
+		"unique_id":          "localdns_paused",
+		"state_topic":        stateTopic,
+		"availability_topic": availTopic,
+		"value_template":     "{{ value_json.paused }}",
+		"icon":               "mdi:pause-circle-outline",
+		"device":             dev,
+	})
+	_ = c.publish(fmt.Sprintf("%s/sensor/localdns/paused/config", prefix), string(pausedPayload), true)
 }
 
 func publishStats(c *mqttConn, base string, s StatsSnapshot) {

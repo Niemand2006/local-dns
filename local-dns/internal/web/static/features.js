@@ -280,13 +280,54 @@
       if (!actionTd) return;
       const nameCell = tr.children[0];
       const name = (nameCell ? nameCell.textContent.trim().split("\n")[0] : targetId);
+      const histBtn = document.createElement("button");
+      histBtn.type = "button";
+      histBtn.className = "btn btn-sm btn-ghost btn-tls-hist";
+      histBtn.textContent = "Historie";
+      histBtn.style.marginRight = "4px";
+      histBtn.addEventListener("click", async () => {
+        try {
+          const data = await apiFetch("/api/tls/deploy/targets/" + encodeURIComponent(targetId) + "/history");
+          const rows = (data.history || []).map((h) =>
+            "<tr><td>" + esc(h.timestamp) + "</td><td>" + esc(h.trigger) + "</td><td>" + (h.success ? "OK" : "Fehler") + "</td><td>" + esc(h.message) + "</td></tr>"
+          ).join("") || '<tr><td colspan="4" class="empty-state">Noch keine Deploy-Versuche gespeichert.</td></tr>';
+          const dlg = document.createElement("div");
+          dlg.className = "modal-backdrop";
+          dlg.innerHTML = '<div class="modal-card" style="max-width:720px;width:95%"><div class="modal-header"><h3>Deploy-Historie: ' + esc(name) + '</h3><button type="button" class="btn btn-sm btn-ghost dlg-close">Schließen</button></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Zeit</th><th>Auslöser</th><th>Status</th><th>Meldung</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+          dlg.querySelector(".dlg-close").addEventListener("click", () => dlg.remove());
+          dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.remove(); });
+          document.body.appendChild(dlg);
+        } catch (err) {
+          notify("Historie Fehler: " + err.message, "error");
+        }
+      });
+
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.className = "btn btn-sm btn-ghost btn-tls-test";
+      testBtn.textContent = "Test";
+      testBtn.style.marginRight = "4px";
+      testBtn.addEventListener("click", async () => {
+        testBtn.disabled = true;
+        try {
+          const res = await apiFetch("/api/tls/deploy/targets/" + encodeURIComponent(targetId) + "/test", { method: "POST" });
+          notify(res.message || "Dry-Run erfolgreich", "success");
+        } catch (err) {
+          notify("Dry-Run fehlgeschlagen: " + err.message, "error");
+        } finally {
+          testBtn.disabled = false;
+        }
+      });
+
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-sm btn-ghost btn-tls-verify";
       btn.textContent = "TLS prüfen";
       btn.style.marginRight = "4px";
       btn.addEventListener("click", () => verifyDeployTargetTLS(targetId, name));
-      actionTd.insertBefore(btn, actionTd.firstChild || runBtn);
+      actionTd.insertBefore(histBtn, actionTd.firstChild || runBtn);
+      actionTd.insertBefore(testBtn, histBtn);
+      actionTd.insertBefore(btn, testBtn);
     });
   }
 
@@ -835,6 +876,157 @@
       loadMQTT();
     }
 
+    // --- Mount MikroTik Write-Back-All, Cache Inspector, TOTP 2FA, and PKCS#12 Export ---
+    function mountExtraCards() {
+      // 1. MikroTik: Alle Gerätenamen zurückschreiben
+      const mtView = document.getElementById("view-mikrotik");
+      if (mtView && !document.getElementById("btn-mt-write-all")) {
+        const hdr = mtView.querySelector(".card-header");
+        if (hdr) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.id = "btn-mt-write-all";
+          b.className = "btn btn-sm btn-secondary";
+          b.textContent = "Alle Namen zu MikroTik schreiben";
+          b.addEventListener("click", async () => {
+            b.disabled = true;
+            try {
+              const res = await apiFetch("/api/mikrotik/write-back-all", { method: "POST" });
+              notify(`MikroTik: ${res.ok_count || 0} OK, ${res.error_count || 0} Fehler`, (res.error_count || 0) > 0 ? "warning" : "success");
+            } catch (err) {
+              notify("Fehler: " + err.message, "error");
+            } finally {
+              b.disabled = false;
+            }
+          });
+          hdr.appendChild(b);
+        }
+      }
+
+      // 2. Certificates: PKCS#12 (.p12) Export
+      const certView = document.getElementById("view-certificates");
+      if (certView && !document.getElementById("btn-export-p12")) {
+        const hdr = certView.querySelector(".card-header");
+        if (hdr) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.id = "btn-export-p12";
+          b.className = "btn btn-sm btn-secondary";
+          b.textContent = "PKCS#12 (.p12) exportieren";
+          b.addEventListener("click", async () => {
+            const pw = prompt("Optionales Passwort für die .p12-Datei (leer = ohne Passwort):", "");
+            if (pw === null) return;
+            try {
+              const r = await fetch("/api/tls/export/p12", {
+                method: "POST",
+                headers: Object.assign({ "Content-Type": "application/json" }, CSRF),
+                body: JSON.stringify({ password: pw }),
+              });
+              if (!r.ok) throw new Error(await r.text());
+              const blob = await r.blob();
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = "localdns.p12";
+              a.click();
+              URL.revokeObjectURL(a.href);
+              notify("PKCS#12 (.p12) heruntergeladen", "success");
+            } catch (err) {
+              notify("Export fehlgeschlagen: " + err.message, "error");
+            }
+          });
+          hdr.appendChild(b);
+        }
+      }
+
+      // 3. Diagnostics: DNS-Cache-Inspektor
+      const diagView = document.getElementById("view-diagnostics");
+      if (diagView && !document.getElementById("cache-inspector-card")) {
+        const card = document.createElement("article");
+        card.className = "card";
+        card.id = "cache-inspector-card";
+        card.style.marginTop = "16px";
+        card.innerHTML = '<div class="card-header"><h3>DNS-Cache-Inspektor</h3><div style="display:flex;gap:8px"><input type="text" id="cache-search" placeholder="Domain filtern…" style="max-width:220px"><button type="button" class="btn btn-sm btn-ghost" id="btn-cache-refresh">Aktualisieren</button></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Domain</th><th>Typ</th><th>Rest-TTL</th><th>Hits</th><th class="col-right">Aktion</th></tr></thead><tbody id="cache-inspector-tbody"><tr><td colspan="5" class="empty-state">Auf Aktualisieren klicken…</td></tr></tbody></table></div>';
+        diagView.appendChild(card);
+        const loadCache = async () => {
+          const q = (document.getElementById("cache-search").value || "").trim();
+          try {
+            const data = await apiFetch("/api/cache/entries?q=" + encodeURIComponent(q) + "&limit=150");
+            const tbody = document.getElementById("cache-inspector-tbody");
+            const rows = (data.entries || []).map((e) =>
+              `<tr><td>${esc(e.domain)}</td><td>${esc(e.type)}</td><td>${e.stale ? "stale" : e.ttl_remaining + "s"}</td><td>${e.hits}</td><td class="col-right"><button type="button" class="btn btn-xs btn-ghost" data-cache-del="${esc(e.domain)}">Leeren</button></td></tr>`
+            ).join("");
+            tbody.innerHTML = rows || '<tr><td colspan="5" class="empty-state">Keine passenden Cache-Einträge.</td></tr>';
+            tbody.querySelectorAll("[data-cache-del]").forEach((btn) => {
+              btn.addEventListener("click", async () => {
+                const dom = btn.dataset.cacheDel;
+                await apiFetch("/api/cache/entries?domain=" + encodeURIComponent(dom), { method: "DELETE" });
+                notify(`Cache für ${dom} geleert`, "success");
+                loadCache();
+              });
+            });
+          } catch (err) {
+            notify("Cache Fehler: " + err.message, "error");
+          }
+        };
+        card.querySelector("#btn-cache-refresh").addEventListener("click", loadCache);
+        card.querySelector("#cache-search").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); loadCache(); } });
+      }
+
+      // 4. Settings: 2FA (TOTP)
+      const settingsView = document.getElementById("view-settings");
+      if (settingsView && !document.getElementById("totp-settings-card")) {
+        const card = document.createElement("article");
+        card.className = "card";
+        card.id = "totp-settings-card";
+        card.style.marginTop = "16px";
+        card.innerHTML = '<div class="card-header"><h3>Zwei-Faktor-Authentifizierung (2FA / TOTP)</h3><span class="badge" id="totp-status-badge">Prüfe…</span></div><p class="muted card-desc">Schützt das Web-UI zusätzlich zum Passwort mit einem 6-stelligen Code aus einer Authenticator-App (z. B. Bitwarden, Aegis, Google Authenticator).</p><div id="totp-setup-area" class="hidden" style="margin:12px 0"><img id="totp-qr-img" alt="TOTP QR" style="background:#fff;padding:8px;border-radius:8px;max-width:180px"><div class="muted" style="margin:8px 0">Secret: <code id="totp-secret-text"></code></div><div style="display:flex;gap:8px;flex-wrap:wrap"><input type="text" id="totp-verify-code" placeholder="6-stelliger Code" maxlength="6" style="max-width:160px"><button type="button" class="btn btn-primary" id="btn-totp-confirm">2FA aktivieren</button></div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-secondary" id="btn-totp-start">2FA einrichten</button><button type="button" class="btn btn-danger hidden" id="btn-totp-disable">2FA deaktivieren</button></div>';
+        settingsView.appendChild(card);
+        let pendingSecret = "";
+        const refreshTOTP = async () => {
+          try {
+            const st = await apiFetch("/api/auth/totp");
+            const badge = document.getElementById("totp-status-badge");
+            badge.textContent = st.enabled ? "Aktiv" : "Inaktiv";
+            badge.className = st.enabled ? "badge badge-ok" : "badge badge-muted";
+            document.getElementById("btn-totp-disable").classList.toggle("hidden", !st.enabled);
+          } catch (_) {}
+        };
+        card.querySelector("#btn-totp-start").addEventListener("click", async () => {
+          try {
+            const res = await apiFetch("/api/auth/totp/setup", { method: "POST" });
+            pendingSecret = res.secret;
+            document.getElementById("totp-qr-img").src = res.qr_data_url;
+            document.getElementById("totp-secret-text").textContent = res.secret;
+            document.getElementById("totp-setup-area").classList.remove("hidden");
+          } catch (err) {
+            notify("2FA Setup fehlgeschlagen: " + err.message, "error");
+          }
+        });
+        card.querySelector("#btn-totp-confirm").addEventListener("click", async () => {
+          try {
+            await apiFetch("/api/auth/totp/enable", { method: "POST", body: { secret: pendingSecret, code: document.getElementById("totp-verify-code").value.trim() } });
+            document.getElementById("totp-setup-area").classList.add("hidden");
+            notify("2FA (TOTP) erfolgreich aktiviert", "success");
+            refreshTOTP();
+          } catch (err) {
+            notify("Code ungültig: " + err.message, "error");
+          }
+        });
+        card.querySelector("#btn-totp-disable").addEventListener("click", async () => {
+          const code = prompt("Bitte aktuellen 6-stelligen 2FA-Code zum Deaktivieren eingeben:", "");
+          if (code === null) return;
+          try {
+            await apiFetch("/api/auth/totp/disable", { method: "POST", body: { code: code.trim() } });
+            notify("2FA deaktiviert", "success");
+            refreshTOTP();
+          } catch (err) {
+            notify("Fehler: " + err.message, "error");
+          }
+        });
+        refreshTOTP();
+      }
+    }
+
     // Load lazy data when views open
     document.querySelectorAll("[data-view]").forEach((nav) => {
       nav.addEventListener("click", () => {
@@ -904,6 +1096,7 @@
     injectTLSVerifyButtons();
     injectBackupDiffButtons();
     enhanceScrollableTables();
+    mountExtraCards();
     loadAPITokens();
     loadAuditLog();
     loadUpdateNodeVersions();

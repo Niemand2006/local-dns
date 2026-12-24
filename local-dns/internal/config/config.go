@@ -73,6 +73,8 @@ type AuthConfig struct {
 	Enabled      bool       `json:"enabled"`
 	Username     string     `json:"username"`
 	PasswordHash string     `json:"password_hash,omitempty"`
+	TOTPEnabled  bool       `json:"totp_enabled,omitempty"`
+	TOTPSecret   string     `json:"totp_secret,omitempty"`
 	APITokens    []APIToken `json:"api_tokens,omitempty"`
 }
 
@@ -282,9 +284,11 @@ type TLSConfig struct {
 	DNSWebhookURL string               `json:"dns_webhook_url,omitempty"`
 	CertFile      string               `json:"cert_file,omitempty"`
 	KeyFile       string               `json:"key_file,omitempty"`
-	DefaultCertID string               `json:"default_cert_id,omitempty"`
-	Certificates  []ManagedCertificate `json:"certificates,omitempty"`
-	DeployTargets []CertDeployTarget   `json:"deploy_targets,omitempty"`
+	DefaultCertID     string               `json:"default_cert_id,omitempty"`
+	DeployWindowStart string               `json:"deploy_window_start,omitempty"` // optional "HH:MM" (e.g. "03:00")
+	DeployWindowEnd   string               `json:"deploy_window_end,omitempty"`   // optional "HH:MM" (e.g. "05:00")
+	Certificates      []ManagedCertificate `json:"certificates,omitempty"`
+	DeployTargets     []CertDeployTarget   `json:"deploy_targets,omitempty"`
 }
 
 // EffectiveDefaultCert returns the designated default certificate from Certificates

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -234,5 +235,38 @@ func (s *Server) handleWriteMikroTikComment(w http.ResponseWriter, r *http.Reque
 		"ok":      true,
 		"mac":     strings.ToLower(strings.TrimSpace(body.MAC)),
 		"comment": strings.TrimSpace(body.Comment),
+	})
+}
+
+func (s *Server) handleMikroTikWriteBackAll(w http.ResponseWriter, r *http.Request) {
+	if s.mikrotik == nil {
+		writeError(w, http.StatusInternalServerError, "MikroTik-Manager nicht initialisiert")
+		return
+	}
+	snap := s.store.Snapshot()
+	if !snap.MikroTik.Enabled {
+		writeError(w, http.StatusBadRequest, "MikroTik-Sync ist nicht aktiviert")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+
+	okCount := 0
+	var errs []string
+	for _, dev := range snap.Devices {
+		name := strings.TrimSpace(dev.Name)
+		if name == "" || dev.MAC == "" {
+			continue
+		}
+		if err := s.mikrotik.WriteLeaseComment(ctx, dev.MAC, name); err != nil {
+			errs = append(errs, fmt.Sprintf("%s (%s): %v", name, dev.MAC, err))
+			continue
+		}
+		okCount++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok_count":    okCount,
+		"error_count": len(errs),
+		"errors":      errs,
 	})
 }

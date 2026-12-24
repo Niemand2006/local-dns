@@ -3246,6 +3246,10 @@
           <label for="login-password">Passwort</label>
           <input type="password" id="login-password" autocomplete="current-password" placeholder="Passwort eingeben" required>
         </div>
+        <div class="field">
+          <label for="login-totp">2FA-Code <span class="muted">(falls aktiviert)</span></label>
+          <input type="text" id="login-totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-stelliger Code">
+        </div>
         <button type="submit" class="btn btn-primary login-submit" id="btn-login-submit">Anmelden</button>
       </form>
     </div>

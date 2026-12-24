@@ -7500,6 +7500,7 @@
           body: JSON.stringify({
             username: document.getElementById("login-username").value.trim(),
             password: document.getElementById("login-password").value,
+            totp_code: (document.getElementById("login-totp")?.value || "").trim(),
           }),
         });
         state.auth.enabled = Boolean(res.enabled);

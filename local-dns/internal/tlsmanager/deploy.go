@@ -435,6 +435,25 @@ func (m *Manager) DeployAutoForCert(ctx context.Context, certID string) {
 		if !match {
 			continue
 		}
+		// Respect optional maintenance window (e.g. 03:00–05:00) for auto-deploys.
+		if !inDeployWindow(time.Now(), tlsCfg.DeployWindowStart, tlsCfg.DeployWindowEnd) {
+			nextAt := nextDeployWindowStart(time.Now(), tlsCfg.DeployWindowStart)
+			log.Printf("[tls-deploy] %s außerhalb Wartungsfenster (%s–%s) — vorgemerkt für %s",
+				t.Name, tlsCfg.DeployWindowStart, tlsCfg.DeployWindowEnd, nextAt.Format(time.RFC3339))
+			_ = m.store.Update(func(c *config.Config) error {
+				for i := range c.TLS.DeployTargets {
+					if c.TLS.DeployTargets[i].ID == t.ID {
+						if c.TLS.DeployTargets[i].RetryCount == 0 {
+							c.TLS.DeployTargets[i].RetryCount = 1
+						}
+						c.TLS.DeployTargets[i].NextRetryAt = nextAt.UTC().Format(time.RFC3339)
+						break
+					}
+				}
+				return nil
+			})
+			continue
+		}
 		res, err := m.DeployToTargetWithTrigger(ctx, t.ID, "auto")
 		m.mu.RLock()
 		n := m.notifier
@@ -457,6 +476,45 @@ func (m *Manager) DeployAutoForCert(ctx context.Context, certID string) {
 			}
 		}
 	}
+}
+
+func parseHHMM(s string) (int, bool) {
+	parts := strings.Split(strings.TrimSpace(s), ":")
+	if len(parts) != 2 {
+		return 0, false
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
+func inDeployWindow(now time.Time, startStr, endStr string) bool {
+	startMin, ok1 := parseHHMM(startStr)
+	endMin, ok2 := parseHHMM(endStr)
+	if !ok1 || !ok2 || startMin == endMin {
+		return true
+	}
+	cur := now.Hour()*60 + now.Minute()
+	if startMin < endMin {
+		return cur >= startMin && cur < endMin
+	}
+	// Overnight window (e.g. 23:00–05:00)
+	return cur >= startMin || cur < endMin
+}
+
+func nextDeployWindowStart(now time.Time, startStr string) time.Time {
+	startMin, ok := parseHHMM(startStr)
+	if !ok {
+		return now.Add(5 * time.Minute)
+	}
+	candidate := time.Date(now.Year(), now.Month(), now.Day(), startMin/60, startMin%60, 0, 0, now.Location())
+	if !candidate.After(now) {
+		candidate = candidate.Add(24 * time.Hour)
+	}
+	return candidate
 }
 
 func (m *Manager) appendDeployHistory(targetID string, entry config.CertDeployHistoryEntry) {

@@ -448,6 +448,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"enabled":        enabled,
 		"authenticated":  authenticated,
 		"username":       username,
+		"totp_enabled":   cfg.Auth.TOTPEnabled && cfg.Auth.TOTPSecret != "",
 		"client_private": isPrivateOrLoopback(r.RemoteAddr),
 	})
 }
@@ -476,6 +477,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		TOTPCode string `json:"totp_code"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -500,6 +502,17 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[auth] Fehlgeschlagener Login-Versuch von %s (Benutzer: %q)", clientIP, gotUser)
 		writeError(w, http.StatusUnauthorized, "Ungültiger Benutzername oder falsches Passwort")
 		return
+	}
+
+	if cfg.Auth.TOTPEnabled && cfg.Auth.TOTPSecret != "" {
+		if !verifyTOTP(cfg.Auth.TOTPSecret, body.TOTPCode, time.Now()) {
+			s.auth.RecordLoginFailure(clientIP)
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":         "Ungültiger oder fehlender 2FA-Code (Authenticator-App)",
+				"totp_required": true,
+			})
+			return
+		}
 	}
 
 	s.auth.ClearLoginFailures(clientIP)
@@ -569,6 +582,8 @@ func (s *Server) handleUpdateAuthPassword(w http.ResponseWriter, r *http.Request
 				Enabled:      false,
 				Username:     username,
 				PasswordHash: "",
+				TOTPEnabled:  false,
+				TOTPSecret:   "",
 				APITokens:    c.Auth.APITokens,
 			}
 			return nil
@@ -612,6 +627,8 @@ func (s *Server) handleUpdateAuthPassword(w http.ResponseWriter, r *http.Request
 			Enabled:      true,
 			Username:     username,
 			PasswordHash: newHash,
+			TOTPEnabled:  c.Auth.TOTPEnabled,
+			TOTPSecret:   c.Auth.TOTPSecret,
 			APITokens:    c.Auth.APITokens,
 		}
 		return nil

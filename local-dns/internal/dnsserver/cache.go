@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +34,82 @@ type CacheStats struct {
 	HitRatio          float64 `json:"hit_ratio"`
 	PrefetchCount     uint64  `json:"prefetch_count"`
 	StaleHits         uint64  `json:"stale_hits"`
+}
+
+// CacheEntryInfo describes one cached DNS record for the DNS Cache Inspector UI.
+type CacheEntryInfo struct {
+	Domain       string `json:"domain"`
+	Type         string `json:"type"`
+	TTLRemaining int    `json:"ttl_remaining"`
+	Hits         uint32 `json:"hits"`
+	Stale        bool   `json:"stale"`
+}
+
+// Entries returns matching cache entries sorted by hit count descending.
+func (c *dnsCache) Entries(filter string, limit int) []CacheEntryInfo {
+	if limit <= 0 {
+		limit = 100
+	}
+	f := strings.ToLower(strings.TrimSpace(filter))
+	now := time.Now()
+
+	c.mu.Lock()
+	out := make([]CacheEntryInfo, 0, min(len(c.entries), limit))
+	for k, e := range c.entries {
+		if now.After(e.staleUntil) {
+			continue
+		}
+		if f != "" && !strings.Contains(strings.ToLower(k.domain), f) {
+			continue
+		}
+		rem := int(e.expiresAt.Sub(now).Seconds())
+		stale := rem <= 0
+		if rem < 0 {
+			rem = 0
+		}
+		qtype := dns.TypeToString[k.qtype]
+		if qtype == "" {
+			qtype = fmt.Sprintf("TYPE%d", k.qtype)
+		}
+		out = append(out, CacheEntryInfo{
+			Domain:       k.domain,
+			Type:         qtype,
+			TTLRemaining: rem,
+			Hits:         e.hits,
+			Stale:        stale,
+		})
+	}
+	c.mu.Unlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Hits != out[j].Hits {
+			return out[i].Hits > out[j].Hits
+		}
+		return out[i].Domain < out[j].Domain
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+// DeleteDomain removes all cached entries matching the given domain (exact match, case-insensitive).
+func (c *dnsCache) DeleteDomain(domain string) int {
+	target := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	if target == "" {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	deleted := 0
+	for k := range c.entries {
+		dom := strings.TrimSuffix(strings.ToLower(k.domain), ".")
+		if dom == target {
+			delete(c.entries, k)
+			deleted++
+		}
+	}
+	return deleted
 }
 
 type cacheKey struct {
