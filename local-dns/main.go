@@ -140,6 +140,58 @@ func main() {
 	store.AddOnChange(clusterMgr.NotifyConfigChanged)
 	tlsMgr.SetOnCertUpdated(clusterMgr.NotifyConfigChanged)
 	tlsMgr.StartRetryLoop(rootCtx)
+	devManager.SetOnNewDevice(func(mac, ip, vendor, hostname string) {
+		if !store.Snapshot().Notify.OnNewDevice {
+			return
+		}
+		label := hostname
+		if label == "" {
+			label = ip
+		}
+		if vendor != "" {
+			label += " (" + vendor + ")"
+		}
+		notifier.NotifyRateLimited("newdev:"+mac, 30*time.Minute, notify.Message{
+			Event: notify.EventNewDevice,
+			Level: notify.LevelInfo,
+			Title: "Neues Gerät im Netzwerk erkannt",
+			Body:  fmt.Sprintf("%s — MAC %s", label, mac),
+		})
+	})
+	go func() {
+		prevCounts := map[string]uint64{}
+		ticker := time.NewTicker(1 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-rootCtx.Done():
+				return
+			case <-ticker.C:
+				nc := store.Snapshot().Notify
+				threshold := nc.AnomalyQPM
+				if threshold <= 0 {
+					threshold = 300
+				}
+				st := qlog.Stats(50)
+				for _, cl := range st.TopClients {
+					prev, seen := prevCounts[cl.Client]
+					prevCounts[cl.Client] = cl.Count
+					if !seen || !nc.OnAnomaly || cl.Count <= prev {
+						continue
+					}
+					delta := int(cl.Count - prev)
+					if delta >= threshold {
+						notifier.NotifyRateLimited("anomaly:"+cl.Client, 15*time.Minute, notify.Message{
+							Event: notify.EventAnomaly,
+							Level: notify.LevelWarning,
+							Title: fmt.Sprintf("Ungewöhnliche DNS-Aktivität (%s)", cl.Client),
+							Body:  fmt.Sprintf("%d Anfragen in der letzten Minute (Schwellwert: %d/Min, Client: %s)", delta, threshold, cl.Client),
+						})
+					}
+				}
+			}
+		}
+	}()
 	proxyRouter := proxy.New(store, notifier)
 	if err := proxyRouter.Start(rootCtx); err != nil {
 		log.Printf("[main] Warnung beim Initialisieren der Proxy-IP-Blocklisten: %v", err)

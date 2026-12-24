@@ -159,6 +159,9 @@ type NotifyConfig struct {
 	OnTLSEvent       bool   `json:"on_tls_event"`
 	OnDNSRebinding   bool   `json:"on_dns_rebinding"`
 	OnSyncError      bool   `json:"on_sync_error"`
+	OnNewDevice      bool   `json:"on_new_device"`
+	OnAnomaly        bool   `json:"on_anomaly"`
+	AnomalyQPM       int    `json:"anomaly_qpm,omitempty"` // Queries/min per client threshold (default 300)
 }
 
 // BackupConfig configures scheduled automatic config.json snapshots with rotation.
@@ -531,6 +534,7 @@ type Group struct {
 	CustomAllowed     []string       `json:"custom_allowed,omitempty"`
 	BypassBlocklists  bool           `json:"bypass_blocklists"`
 	BypassUntil       string         `json:"bypass_until,omitempty"` // RFC3339 temporary pause timestamp for dashboard quick-toggle
+	FocusUntil        string         `json:"focus_until,omitempty"`  // RFC3339 temporary focus/study mode timestamp (blocks distractions)
 	SafeSearch        bool           `json:"safe_search"`
 	YouTubeRestricted string         `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
 	Upstreams         []string       `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
@@ -3119,6 +3123,7 @@ func cloneConfig(src Config) Config {
 			CustomAllowed:     append([]string(nil), g.CustomAllowed...),
 			BypassBlocklists:  g.BypassBlocklists,
 			BypassUntil:       g.BypassUntil,
+			FocusUntil:        g.FocusUntil,
 			SafeSearch:        g.SafeSearch,
 			YouTubeRestricted: g.YouTubeRestricted,
 			Upstreams:         append([]string(nil), g.Upstreams...),

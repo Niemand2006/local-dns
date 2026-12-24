@@ -134,6 +134,7 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("DELETE /api/groups/{id}", s.handleDeleteGroup)
 	mux.HandleFunc("POST /api/groups/{id}/pause", s.handlePauseGroup)
 	mux.HandleFunc("POST /api/groups/{id}/devices", s.handleAddDeviceToGroup)
+	mux.HandleFunc("POST /api/groups/{id}/focus", s.handleSetGroupFocus)
 	mux.HandleFunc("DELETE /api/groups/{id}/devices/{mac}", s.handleRemoveDeviceFromGroup)
 	mux.HandleFunc("GET /api/devices", s.handleGetDevices)
 	mux.HandleFunc("POST /api/devices", s.handleUpsertDevice)
@@ -915,6 +916,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		BypassBlocklists  bool                  `json:"bypass_blocklists"`
 		SafeSearch        bool                  `json:"safe_search"`
 		YouTubeRestricted string                `json:"youtube_restricted"`
+		Upstreams         []string              `json:"upstreams,omitempty"`
 		Schedule          *config.GroupSchedule `json:"schedule,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
@@ -976,6 +978,7 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 		BypassBlocklists  bool                  `json:"bypass_blocklists"`
 		SafeSearch        bool                  `json:"safe_search"`
 		YouTubeRestricted string                `json:"youtube_restricted"`
+		Upstreams         []string              `json:"upstreams,omitempty"`
 		Schedule          *config.GroupSchedule `json:"schedule,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
@@ -1006,6 +1009,13 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 				c.Groups[i].BypassBlocklists = body.BypassBlocklists
 				c.Groups[i].SafeSearch = body.SafeSearch
 				c.Groups[i].YouTubeRestricted = config.NormalizeYouTubeRestrict(body.YouTubeRestricted)
+				var normUp []string
+				for _, raw := range body.Upstreams {
+					if u := strings.TrimSpace(raw); u != "" {
+						normUp = append(normUp, u)
+					}
+				}
+				c.Groups[i].Upstreams = normUp
 				c.Groups[i].Schedule = body.Schedule
 				return nil
 			}
@@ -1021,6 +1031,43 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"groups": cfg.Groups,
+	})
+}
+
+func (s *Server) handleSetGroupFocus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Minutes int `json:"minutes"` // <= 0 clears focus mode
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	focusUntil := ""
+	if body.Minutes > 0 {
+		if body.Minutes > 24*60 {
+			body.Minutes = 24 * 60
+		}
+		focusUntil = time.Now().UTC().Add(time.Duration(body.Minutes) * time.Minute).Format(time.RFC3339)
+	}
+	err := s.store.Update(func(c *config.Config) error {
+		for i := range c.Groups {
+			if c.Groups[i].ID == id {
+				c.Groups[i].FocusUntil = focusUntil
+				return nil
+			}
+		}
+		return fmt.Errorf("Gruppe %q nicht gefunden", id)
+	})
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	s.devices.Rebuild()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"group_id":    id,
+		"focus_until": focusUntil,
+		"groups":      s.store.Snapshot().Groups,
 	})
 }
 

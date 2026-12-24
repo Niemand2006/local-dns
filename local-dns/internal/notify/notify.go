@@ -24,6 +24,8 @@ const (
 	EventTLSError     = "tls_error"
 	EventDNSRebinding = "dns_rebinding"
 	EventSyncError    = "sync_error"
+	EventNewDevice    = "new_device"
+	EventAnomaly      = "anomaly"
 	EventBackup       = "backup"
 	EventUpdate       = "update"
 	EventTest         = "test"
@@ -170,6 +172,10 @@ func shouldDispatch(cfg config.NotifyConfig, event string) bool {
 		return cfg.OnDNSRebinding
 	case EventSyncError:
 		return cfg.OnSyncError
+	case EventNewDevice:
+		return cfg.OnNewDevice
+	case EventAnomaly:
+		return cfg.OnAnomaly
 	default:
 		return true
 	}

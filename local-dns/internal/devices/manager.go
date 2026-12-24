@@ -75,11 +75,13 @@ type compiledGroupPolicy struct {
 	schedule          *config.GroupSchedule
 	bypassBlocklists  bool
 	bypassUntil       time.Time
+	focusUntil        time.Time
 	safeSearch        bool
 	youtubeRestricted string
 	upstreams         []string
 	blockedDomains    map[string]string // normalized domain -> reason
 	allowedDomains    map[string]string // normalized domain -> reason
+	focusDomains      map[string]string // distraction domains blocked while focusUntil > now
 }
 
 type macPolicy struct {
@@ -102,6 +104,15 @@ type Manager struct {
 	seenByKey      map[string]*seenRecord
 	lastARPRefresh time.Time
 	refreshRunning bool
+	initialARPDone bool
+	onNewDevice    func(mac, ip, vendor, hostname string)
+}
+
+// SetOnNewDevice registers a callback invoked once when a previously unseen LAN MAC appears after startup.
+func (m *Manager) SetOnNewDevice(fn func(mac, ip, vendor, hostname string)) {
+	m.mu.Lock()
+	m.onNewDevice = fn
+	m.mu.Unlock()
 }
 
 // NewManager creates a new thread-safe device & group policy manager.
@@ -169,6 +180,24 @@ func (m *Manager) Rebuild() {
 			upstreams:         append([]string(nil), grp.Upstreams...),
 			blockedDomains:    make(map[string]string),
 			allowedDomains:    make(map[string]string),
+			focusDomains:      make(map[string]string),
+		}
+		if grp.FocusUntil != "" {
+			if ft, err := time.Parse(time.RFC3339, grp.FocusUntil); err == nil {
+				cg.focusUntil = ft
+			}
+		}
+		focusServices := []string{"tiktok", "youtube", "instagram", "facebook", "snapchat", "reddit", "twitch", "netflix", "roblox", "fortnite", "minecraft", "discord", "steam", "gaming"}
+		for _, sid := range focusServices {
+			if svc, ok := ServiceByID(sid); ok {
+				fReason := fmt.Sprintf("Fokus-/Lernmodus: %s (Gruppe \"%s\")", svc.Name, grp.Name)
+				for _, dom := range svc.Domains {
+					d := config.NormalizeDomain(dom)
+					if d != "" {
+						cg.focusDomains[d] = fReason
+					}
+				}
+			}
 		}
 
 		for _, svcID := range grp.BlockedServices {
@@ -297,8 +326,13 @@ func (m *Manager) RefreshARP(ctx context.Context) {
 	now := time.Now().UTC()
 	macToIP := make(map[string]string, len(table))
 	var toResolve []string
+	type newDevEvent struct{ mac, ip, vendor, hostname string }
+	var newDevices []newDevEvent
 
 	m.mu.Lock()
+	isInitial := !m.initialARPDone
+	m.initialARPDone = true
+	cb := m.onNewDevice
 	for ip, mac := range table {
 		if _, exists := m.ipToMAC[ip]; exists || len(m.ipToMAC) < maxTrackedClients {
 			m.ipToMAC[ip] = mac
@@ -314,11 +348,16 @@ func (m *Manager) RefreshARP(ctx context.Context) {
 			}
 		} else {
 			m.evictOldestSeenLocked()
+			hn := m.ipHostnames[ip]
 			m.seenByKey[mac] = &seenRecord{
 				ip:       ip,
 				mac:      mac,
-				hostname: m.ipHostnames[ip],
+				hostname: hn,
 				lastSeen: now,
+			}
+			if !isInitial && cb != nil {
+				info := LookupMACInfo(mac)
+				newDevices = append(newDevices, newDevEvent{mac: mac, ip: ip, vendor: info.Vendor, hostname: hn})
 			}
 		}
 		if _, tried := m.ptrAttempted[ip]; !tried && !isLoopbackIP(ip) && len(m.ptrAttempted) < maxTrackedClients {
@@ -330,6 +369,11 @@ func (m *Manager) RefreshARP(ctx context.Context) {
 
 	if len(toResolve) > 0 {
 		go m.resolveHostnamesBatch(ctx, toResolve)
+	}
+	if len(newDevices) > 0 && cb != nil {
+		for _, nd := range newDevices {
+			cb(nd.mac, nd.ip, nd.vendor, nd.hostname)
+		}
 	}
 
 	// Update LastIP for registered devices if it changed (e.g. after DHCP lease renewal).
@@ -523,6 +567,13 @@ func applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDomain string, n
 		}
 		if !decision.Blocked && normDomain != "" && len(grp.blockedDomains) > 0 {
 			if matched, reason, found := matchParentMap(grp.blockedDomains, normDomain); found {
+				decision.Blocked = true
+				decision.Reason = reason
+				decision.MatchedRule = matched
+			}
+		}
+		if !decision.Blocked && !decision.GroupAllowed && !grp.focusUntil.IsZero() && grp.focusUntil.After(now) && normDomain != "" && len(grp.focusDomains) > 0 {
+			if matched, reason, found := matchParentMap(grp.focusDomains, normDomain); found {
 				decision.Blocked = true
 				decision.Reason = reason
 				decision.MatchedRule = matched

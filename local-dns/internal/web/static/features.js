@@ -1025,6 +1025,74 @@
         });
         refreshTOTP();
       }
+
+      // 5. Certificates: Auto-Deploy Wartungsfenster (03:00–05:00)
+      const certViewEl = document.getElementById("view-certificates");
+      if (certViewEl && !document.getElementById("deploy-window-card")) {
+        const card = document.createElement("article");
+        card.className = "card";
+        card.id = "deploy-window-card";
+        card.style.marginTop = "16px";
+        card.innerHTML = '<div class="card-header"><h3>Auto-Deploy Wartungsfenster</h3></div><p class="muted card-desc">Optional: Automatische Zertifikats-Deploys nach Erneuerung nur innerhalb dieses Zeitfensters (z. B. 03:00–05:00) ausführen. Leer lassen für sofortiges Deploy.</p><form class="form-grid" id="deploy-window-form"><div class="field"><label for="dw-start">Start (HH:MM)</label><input type="time" id="dw-start"></div><div class="field"><label for="dw-end">Ende (HH:MM)</label><input type="time" id="dw-end"></div><div class="field-actions field-wide"><button type="submit" class="btn btn-primary">Wartungsfenster speichern</button></div></form>';
+        certViewEl.appendChild(card);
+        const loadDW = async () => {
+          try {
+            const data = await apiFetch("/api/tls");
+            const c = data.config || data || {};
+            document.getElementById("dw-start").value = c.deploy_window_start || "";
+            document.getElementById("dw-end").value = c.deploy_window_end || "";
+          } catch (_) {}
+        };
+        card.querySelector("#deploy-window-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          try {
+            const cur = await apiFetch("/api/tls");
+            const cfg = Object.assign({}, cur.config || cur || {}, {
+              deploy_window_start: document.getElementById("dw-start").value.trim(),
+              deploy_window_end: document.getElementById("dw-end").value.trim(),
+            });
+            await apiFetch("/api/tls", { method: "PUT", body: cfg });
+            notify("Wartungsfenster gespeichert", "success");
+          } catch (err) {
+            notify("Fehler: " + err.message, "error");
+          }
+        });
+        loadDW();
+      }
+
+      // 6. Notify: Neue-Geräte- & Anomalie-Alerts
+      const notifyForm = document.getElementById("notify-form");
+      if (notifyForm && !document.getElementById("notify-extra-alerts")) {
+        const box = document.createElement("div");
+        box.id = "notify-extra-alerts";
+        box.className = "field field-wide";
+        box.innerHTML = '<div class="tls-checkbox-row"><label class="checkbox-label"><input type="checkbox" id="notify-on-new-device"> <span><strong>Neues Gerät im Netzwerk</strong> melden (MAC-Erkennung)</span></label><label class="checkbox-label"><input type="checkbox" id="notify-on-anomaly"> <span><strong>DNS-Anomalie-Alert</strong> bei ungewöhnlich vielen Anfragen/Min</span></label></div><div style="margin-top:8px;max-width:220px"><label for="notify-anomaly-qpm" class="muted">Schwellwert (Queries/Min pro Gerät)</label><input type="number" id="notify-anomaly-qpm" min="30" max="5000" value="300"></div><div style="margin-top:8px"><button type="button" class="btn btn-sm btn-secondary" id="btn-save-extra-alerts">Alert-Optionen speichern</button></div>';
+        notifyForm.appendChild(box);
+        const loadExtraAlerts = async () => {
+          try {
+            const d = await apiFetch("/api/notify");
+            const c = d.config || d || {};
+            document.getElementById("notify-on-new-device").checked = !!c.on_new_device;
+            document.getElementById("notify-on-anomaly").checked = !!c.on_anomaly;
+            document.getElementById("notify-anomaly-qpm").value = c.anomaly_qpm || 300;
+          } catch (_) {}
+        };
+        box.querySelector("#btn-save-extra-alerts").addEventListener("click", async () => {
+          try {
+            const cur = await apiFetch("/api/notify");
+            const cfg = Object.assign({}, cur.config || cur || {}, {
+              on_new_device: document.getElementById("notify-on-new-device").checked,
+              on_anomaly: document.getElementById("notify-on-anomaly").checked,
+              anomaly_qpm: parseInt(document.getElementById("notify-anomaly-qpm").value, 10) || 300,
+            });
+            await apiFetch("/api/notify", { method: "PUT", body: cfg });
+            notify("Neue-Geräte- & Anomalie-Alerts gespeichert", "success");
+          } catch (err) {
+            notify("Fehler: " + err.message, "error");
+          }
+        });
+        loadExtraAlerts();
+      }
     }
 
     // Load lazy data when views open
@@ -1082,11 +1150,104 @@
       scrollEnhanceTimer = setTimeout(enhanceScrollableTables, 120);
     }
 
+    // --- Inject Group Focus (2h) + Group Upstreams + Query-Log 15m Device Allow ---
+    function injectGroupEnhancements() {
+      document.querySelectorAll(".group-card").forEach((card) => {
+        if (card.querySelector(".btn-group-focus")) return;
+        const idEl = card.querySelector("[data-group-id]") || card;
+        const gid = (idEl.dataset && idEl.dataset.groupId) || card.dataset.groupId || "";
+        if (!gid) return;
+        const actions = card.querySelector(".group-card-actions, .card-header") || card;
+        const focusBtn = document.createElement("button");
+        focusBtn.type = "button";
+        focusBtn.className = "btn btn-xs btn-ghost btn-group-focus";
+        focusBtn.textContent = "Fokus 2h";
+        focusBtn.title = "Social Media & Spiele für 2 Stunden sperren";
+        focusBtn.style.marginLeft = "4px";
+        focusBtn.addEventListener("click", async () => {
+          try {
+            const data = await apiFetch("/api/groups");
+            const grp = (data.groups || []).find((g) => g.id === gid);
+            const active = grp && grp.focus_until && new Date(grp.focus_until) > new Date();
+            const mins = active ? 0 : 120;
+            await apiFetch("/api/groups/" + encodeURIComponent(gid) + "/focus", { method: "POST", body: { minutes: mins } });
+            focusBtn.textContent = mins > 0 ? "Fokus stoppen" : "Fokus 2h";
+            notify(mins > 0 ? "Fokus-/Lernmodus für 2 Std aktiviert" : "Fokus-/Lernmodus beendet", "success");
+          } catch (err) {
+            notify("Fokus Fehler: " + err.message, "error");
+          }
+        });
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "btn btn-xs btn-ghost btn-group-upstreams";
+        upBtn.textContent = "Upstreams";
+        upBtn.style.marginLeft = "4px";
+        upBtn.addEventListener("click", async () => {
+          try {
+            const data = await apiFetch("/api/groups");
+            const grp = (data.groups || []).find((g) => g.id === gid);
+            if (!grp) return;
+            const cur = (grp.upstreams || []).join(", ");
+            const next = prompt(`Eigene DNS-Upstreams für "${grp.name}" (kommagetrennt, leer = global):`, cur);
+            if (next === null) return;
+            const list = next.split(",").map((s) => s.trim()).filter(Boolean);
+            await apiFetch("/api/groups/" + encodeURIComponent(gid), {
+              method: "PUT",
+              body: Object.assign({}, grp, { upstreams: list }),
+            });
+            notify("Gruppen-Upstreams gespeichert", "success");
+          } catch (err) {
+            notify("Fehler: " + err.message, "error");
+          }
+        });
+        actions.appendChild(focusBtn);
+        actions.appendChild(upBtn);
+      });
+
+      document.querySelectorAll("#query-tbody tr.row-blocked").forEach((tr) => {
+        if (tr.querySelector(".btn-q-temp15")) return;
+        const actionTd = tr.querySelector("td.col-right") || tr.lastElementChild;
+        if (!actionTd) return;
+        const domBtn = tr.querySelector("[data-domain]");
+        const dom = domBtn ? domBtn.dataset.domain : "";
+        const cells = tr.querySelectorAll("td");
+        const clientText = cells[1] ? cells[1].textContent.trim() : "";
+        const ipMatch = clientText.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+        if (!dom) return;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn btn-xs btn-ghost btn-q-temp15";
+        b.textContent = "15m Gerät";
+        b.title = "15 Min nur für dieses Gerät freigeben";
+        b.style.marginLeft = "4px";
+        b.addEventListener("click", async () => {
+          try {
+            await apiFetch("/api/temp-allows", {
+              method: "POST",
+              body: {
+                domain: dom,
+                client_ip: ipMatch ? ipMatch[1] : "",
+                duration_minutes: 15,
+                note: "Query-Log 15m Gerät",
+              },
+            });
+            b.disabled = true;
+            b.textContent = "Frei (15m)";
+            notify(`${dom} für 15 Min freigegeben`, "success");
+          } catch (err) {
+            notify("Fehler: " + err.message, "error");
+          }
+        });
+        actionTd.appendChild(b);
+      });
+    }
+
     // Observe dynamic tables to attach 60s Diagnose / TLS Verify / Backup Diff buttons
     const observer = new MutationObserver(() => {
       injectDeviceDiagnoseButtons();
       injectTLSVerifyButtons();
       injectBackupDiffButtons();
+      injectGroupEnhancements();
       scheduleScrollEnhance();
     });
     window.addEventListener("resize", scheduleScrollEnhance);
@@ -1095,6 +1256,7 @@
     injectDeviceDiagnoseButtons();
     injectTLSVerifyButtons();
     injectBackupDiffButtons();
+    injectGroupEnhancements();
     enhanceScrollableTables();
     mountExtraCards();
     loadAPITokens();
