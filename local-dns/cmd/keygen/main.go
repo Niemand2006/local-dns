@@ -18,11 +18,16 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(1)
+		if err := runUI(nil); err != nil {
+			fmt.Fprintf(os.Stderr, "Fehler: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	var err error
 	switch os.Args[1] {
+	case "ui":
+		err = runUI(os.Args[2:])
 	case "init":
 		err = runInit(os.Args[2:])
 	case "sign":
@@ -43,6 +48,7 @@ func main() {
 
 func printUsage() {
 	fmt.Fprintln(os.Stderr, `Verwendung:
+  keygen ui     [-addr 127.0.0.1:8787] [-key license-private.key] [-no-open]
   keygen init   [-out license-private.key] [-force]
   keygen sign   -key license-private.key [-tier pro|business] [-email ...] [-id ...] [-expires YYYY-MM-DD] [-features a,b]
   keygen batch  -key license-private.key [-tier pro|business] [-count 500] [-prefix LDNS] [-expires YYYY-MM-DD] [-out license-keys-pro.txt]

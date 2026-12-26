@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LocalDNS — Lizenzkey-Generator (Lokal)</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --card: #151e30;
+      --input: #0d1422;
+      --border: #24324c;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --danger: #f43f5e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      padding: 20px 16px 48px;
+      line-height: 1.45;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    header h1 { margin: 0; font-size: 22px; }
+    header .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(148,163,184,.14);
+      color: var(--muted);
+    }
+    .pill.ok { background: rgba(16,185,129,.16); color: var(--ok); }
+    .pill.warn { background: rgba(245,158,11,.16); color: var(--warn); }
+    .pill.danger { background: rgba(244,63,94,.16); color: var(--danger); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .card-head h2 { margin: 0; font-size: 16px; }
+    .muted { color: var(--muted); font-size: 12.5px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .wide { grid-column: 1 / -1; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input[type="text"], input[type="email"], input[type="number"], input[type="date"], select, textarea {
+      width: 100%;
+      background: var(--input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 9px 11px;
+      font-size: 13.5px;
+      font-family: inherit;
+    }
+    textarea, code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    textarea { resize: vertical; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid var(--border);
+      background: rgba(148,163,184,.12);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      transition: opacity .15s;
+    }
+    .btn:hover { opacity: .9; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #05131f; }
+    .btn-ok { background: var(--ok); border-color: var(--ok); color: #051a12; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .checks {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 6px 12px;
+      margin-top: 4px;
+    }
+    .check-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      color: var(--text);
+      margin: 0;
+      cursor: pointer;
+    }
+    .out-box {
+      margin-top: 12px;
+      background: var(--input);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      word-break: break-all;
+      font-size: 12.5px;
+    }
+    .hidden { display: none !important; }
+    .recent-list { margin: 10px 0 0; padding: 0; list-style: none; }
+    .recent-list li {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 0;
+      border-top: 1px solid rgba(148,163,184,.12);
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+    details { margin-top: 10px; }
+    summary { cursor: pointer; font-size: 12.5px; color: var(--accent); }
+    #toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: #1d2b44;
+      border: 1px solid var(--border);
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      box-shadow: 0 12px 32px rgba(0,0,0,.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .2s;
+    }
+    #toast.show { opacity: 1; }
+    @media (max-width: 700px) {
+      .grid, .grid-3 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>LocalDNS Lizenzkey-Generator</h1>
+      <div class="sub">Nur lokal unter <code>127.0.0.1</code> erreichbar — dein Private Key verlässt niemals diesen PC.</div>
+    </div>
+    <span class="pill" id="key-status-pill">Prüfe…</span>
+  </header>
+
+  <!-- Card 1: Keypair -->
+  <section class="card">
+    <div class="card-head">
+      <h2>1. Ed25519 Schlüsselpaar</h2>
+      <span class="muted">Empfehlung: Key außerhalb des Git-Ordners speichern</span>
+    </div>
+    <div class="grid">
+      <div class="wide">
+        <label for="key-path">Pfad zur Private-Key-Datei</label>
+        <div class="row">
+          <input type="text" id="key-path" class="mono" style="flex:1;min-width:220px" placeholder="z. B. C:\Keys\license-private.key">
+          <button type="button" class="btn" id="btn-load-key">Laden</button>
+          <button type="button" class="btn btn-primary" id="btn-init-key">Neues Schlüsselpaar erzeugen</button>
+        </div>
+      </div>
+      <div class="wide hidden" id="pubkey-area">
+        <label>Public Key (Hex — für LocalDNS einbetten)</label>
+        <div class="row">
+          <input type="text" id="pub-hex" class="mono" readonly style="flex:1;min-width:220px">
+          <button type="button" class="btn btn-sm" id="btn-copy-pub">Kopieren</button>
+        </div>
+        <details>
+          <summary>Einbau-Befehle für LocalDNS anzeigen</summary>
+          <div class="out-box mono" id="embed-hints"></div>
+        </details>
+      </div>
+      <div class="wide hidden" id="key-err-box" style="color:var(--warn);font-size:13px"></div>
+    </div>
+  </section>
+
+  <!-- Card 2: Single Key -->
+  <section class="card">
+    <div class="card-head">
+      <h2>2. Einzelnen Lizenzkey erstellen</h2>
+      <div class="row">
+        <button type="button" class="btn btn-sm" id="preset-lifetime">Lifetime</button>
+        <button type="button" class="btn btn-sm" id="preset-year">+1 Jahr</button>
+        <button type="button" class="btn btn-sm" id="preset-30d">+30 Tage</button>
+      </div>
+    </div>
+    <div class="grid">
+      <div>
+        <label for="sign-tier">Tarif</label>
+        <select id="sign-tier">
+          <option value="pro">Pro</option>
+          <option value="business">Business / MSP</option>
+        </select>
+      </div>
+      <div>
+        <label for="sign-expires">Ablaufdatum (leer = Lifetime)</label>
+        <input type="date" id="sign-expires">
+      </div>
+      <div>
+        <label for="sign-email">Inhaber / E-Mail (optional)</label>
+        <input type="email" id="sign-email" placeholder="kunde@example.de">
+      </div>
+      <div>
+        <label for="sign-id">Lizenz-ID (optional, sonst automatisch)</label>
+        <input type="text" id="sign-id" placeholder="z. B. LIC-2026-0001">
+      </div>
+      <div class="wide">
+        <label>Enthaltene Features</label>
+        <div class="checks" id="sign-features"></div>
+      </div>
+      <div class="wide">
+        <details>
+          <summary>Limits anpassen (-1 = unbegrenzt)</summary>
+          <div class="grid-3" style="margin-top:8px">
+            <div><label>Deploy-Ziele</label><input type="number" id="lim-deploy" value="-1"></div>
+            <div><label>Zertifikate</label><input type="number" id="lim-certs" value="-1"></div>
+            <div><label>Gruppen</label><input type="number" id="lim-groups" value="-1"></div>
+            <div><label>Cluster-Peers</label><input type="number" id="lim-peers" value="3"></div>
+            <div><label>Uptime-Ziele</label><input type="number" id="lim-uptime" value="-1"></div>
+            <div><label>Log-Tage</label><input type="number" id="lim-logdays" value="365"></div>
+          </div>
+        </details>
+      </div>
+      <div class="wide">
+        <button type="button" class="btn btn-ok" id="btn-sign">Key erzeugen</button>
+      </div>
+    </div>
+    <div id="sign-result-area" class="hidden">
+      <div class="out-box mono" id="sign-result-key"></div>
+      <div class="row" style="margin-top:8px">
+        <button type="button" class="btn btn-sm btn-primary" id="btn-copy-key">Key kopieren</button>
+        <span class="muted" id="sign-result-meta"></span>
+      </div>
+    </div>
+    <ul class="recent-list hidden" id="recent-list"></ul>
+  </section>
+
+  <!-- Card 3: Batch download -->
+  <section class="card">
+    <div class="card-head">
+      <h2>3. Key-Pool als .txt herunterladen (Lemon Squeezy / Gumroad)</h2>
+      <span class="muted">Speichert direkt in deinen Downloads-Ordner</span>
+    </div>
+    <div class="grid-3">
+      <div>
+        <label for="batch-tier">Tarif</label>
+        <select id="batch-tier">
+          <option value="pro">Pro</option>
+          <option value="business">Business / MSP</option>
+        </select>
+      </div>
+      <div>
+        <label for="batch-count">Anzahl Keys (1–10.000)</label>
+        <input type="number" id="batch-count" min="1" max="10000" value="500">
+      </div>
+      <div>
+        <label for="batch-prefix">ID-Präfix</label>
+        <input type="text" id="batch-prefix" value="LDNS">
+      </div>
+      <div>
+        <label for="batch-expires">Ablaufdatum (leer = Lifetime)</label>
+        <input type="date" id="batch-expires">
+      </div>
+      <div style="display:flex;align-items:flex-end">
+        <button type="button" class="btn btn-primary" id="btn-batch">Pool als .txt herunterladen</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Card 4: Verify -->
+  <section class="card">
+    <div class="card-head">
+      <h2>4. Lizenzkey prüfen</h2>
+    </div>
+    <div class="grid">
+      <div class="wide">
+        <label for="verify-key">Lizenzkey (<code>LDNS1.…</code>)</label>
+        <textarea id="verify-key" rows="2" placeholder="LDNS1.eyJ…"></textarea>
+      </div>
+      <div class="wide">
+        <label for="verify-pub">Public Key Hex (optional — leer = aktiver Schlüssel oben)</label>
+        <input type="text" id="verify-pub" class="mono" placeholder="64 Hex-Zeichen">
+      </div>
+      <div class="wide">
+        <button type="button" class="btn" id="btn-verify">Prüfen</button>
+      </div>
+    </div>
+    <div id="verify-result" class="out-box hidden"></div>
+  </section>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+  const CSRF = { "X-Requested-With": "LocalDNS-Keygen" };
+  const ALL_FEATURES = [
+    "multi_cert", "cluster_sync", "mqtt", "group_upstreams", "focus_mode",
+    "threat_autoblock", "offsite_backup", "roles", "whitelabel", "android_pro"
+  ];
+  let appState = {};
+  const recent = [];
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  async function apiJSON(url, method, body) {
+    const opts = { method: method || "GET", headers: Object.assign({}, CSRF) };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(url, opts);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+    return data;
+  }
+
+  function renderFeatureCheckboxes(selected) {
+    const box = document.getElementById("sign-features");
+    const set = new Set(selected || []);
+    box.innerHTML = ALL_FEATURES.map((f) =>
+      `<label class="check-item"><input type="checkbox" value="${esc(f)}"${set.has(f) ? " checked" : ""}> <span>${esc(f)}</span></label>`
+    ).join("");
+  }
+
+  function applyTierDefaults(tier) {
+    const feats = tier === "business" ? appState.default_business_features : appState.default_pro_features;
+    const lim = (tier === "business" ? appState.default_business_limits : appState.default_pro_limits) || {};
+    renderFeatureCheckboxes(feats);
+    document.getElementById("lim-deploy").value = lim.max_deploy_targets ?? -1;
+    document.getElementById("lim-certs").value = lim.max_certificates ?? -1;
+    document.getElementById("lim-groups").value = lim.max_groups ?? -1;
+    document.getElementById("lim-peers").value = lim.max_cluster_peers ?? 3;
+    document.getElementById("lim-uptime").value = lim.max_uptime_targets ?? -1;
+    document.getElementById("lim-logdays").value = lim.max_log_days ?? 365;
+  }
+
+  function applyState(st) {
+    appState = st || {};
+    document.getElementById("key-path").value = st.key_path || "";
+    const pill = document.getElementById("key-status-pill");
+    const pubArea = document.getElementById("pubkey-area");
+    const errBox = document.getElementById("key-err-box");
+    if (st.has_key) {
+      pill.textContent = "Schlüssel geladen";
+      pill.className = "pill ok";
+      pubArea.classList.remove("hidden");
+      document.getElementById("pub-hex").value = st.public_key_hex || "";
+      document.getElementById("embed-hints").innerHTML =
+        `Umgebungsvariable:\nLOCALDNS_LICENSE_PUBKEY=${esc(st.public_key_hex)}\n\nBuild-Flag:\ngo build -ldflags "-X local-dns/internal/license.defaultPublicKeyHex=${esc(st.public_key_hex)}" .`.replace(/\n/g, "<br>");
+      errBox.classList.add("hidden");
+    } else {
+      pill.textContent = "Kein Schlüssel";
+      pill.className = "pill warn";
+      pubArea.classList.add("hidden");
+      if (st.key_error) {
+        errBox.textContent = st.key_error;
+        errBox.classList.remove("hidden");
+      } else {
+        errBox.classList.add("hidden");
+      }
+    }
+    applyTierDefaults(document.getElementById("sign-tier").value);
+  }
+
+  function collectLimits() {
+    const n = (id) => parseInt(document.getElementById(id).value, 10);
+    return {
+      max_deploy_targets: Number.isNaN(n("lim-deploy")) ? -1 : n("lim-deploy"),
+      max_certificates: Number.isNaN(n("lim-certs")) ? -1 : n("lim-certs"),
+      max_groups: Number.isNaN(n("lim-groups")) ? -1 : n("lim-groups"),
+      max_cluster_peers: Number.isNaN(n("lim-peers")) ? -1 : n("lim-peers"),
+      max_uptime_targets: Number.isNaN(n("lim-uptime")) ? -1 : n("lim-uptime"),
+      max_log_days: Number.isNaN(n("lim-logdays")) ? 365 : n("lim-logdays"),
+    };
+  }
+
+  function collectFeatures() {
+    return Array.from(document.querySelectorAll("#sign-features input:checked")).map((el) => el.value);
+  }
+
+  function addRecent(key, st) {
+    recent.unshift({ key, id: st.license_id || "", tier: st.tier || "", exp: st.expires_at || "Lifetime" });
+    if (recent.length > 6) recent.pop();
+    const ul = document.getElementById("recent-list");
+    ul.classList.remove("hidden");
+    ul.innerHTML = recent.map((item, idx) =>
+      `<li><span><strong>${esc(item.id)}</strong> · ${esc(item.tier)} · ${esc(item.exp)}</span><button type="button" class="btn btn-sm" data-rec="${idx}">Kopieren</button></li>`
+    ).join("");
+    ul.querySelectorAll("[data-rec]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        navigator.clipboard.writeText(recent[Number(btn.dataset.rec)].key);
+        toast("Key kopiert");
+      });
+    });
+  }
+
+  function setDateOffset(days) {
+    if (days <= 0) {
+      document.getElementById("sign-expires").value = "";
+      return;
+    }
+    const d = new Date(Date.now() + days * 86400 * 1000);
+    document.getElementById("sign-expires").value = d.toISOString().slice(0, 10);
+  }
+
+  document.getElementById("preset-lifetime").addEventListener("click", () => setDateOffset(0));
+  document.getElementById("preset-year").addEventListener("click", () => setDateOffset(365));
+  document.getElementById("preset-30d").addEventListener("click", () => setDateOffset(30));
+  document.getElementById("sign-tier").addEventListener("change", (e) => applyTierDefaults(e.target.value));
+
+  document.getElementById("btn-load-key").addEventListener("click", async () => {
+    try {
+      const st = await apiJSON("/api/select-key", "POST", { key_path: document.getElementById("key-path").value.trim() });
+      applyState(st);
+      toast(st.has_key ? "Schlüssel geladen" : "Datei nicht gefunden — ggf. neu erzeugen");
+    } catch (e) { toast(e.message); }
+  });
+
+  document.getElementById("btn-init-key").addEventListener("click", async () => {
+    const kp = document.getElementById("key-path").value.trim();
+    try {
+      const st = await apiJSON("/api/init", "POST", { key_path: kp, force: false });
+      applyState(st);
+      toast("Neues Schlüsselpaar erzeugt");
+    } catch (e) {
+      if (String(e.message).includes("existiert bereits")) {
+        if (!confirm("Schlüsseldatei existiert bereits! Wirklich überschreiben? (Alte Keys werden damit ungültig!)")) return;
+        try {
+          const st2 = await apiJSON("/api/init", "POST", { key_path: kp, force: true });
+          applyState(st2);
+          toast("Schlüsselpaar überschrieben");
+        } catch (e2) { toast(e2.message); }
+      } else {
+        toast(e.message);
+      }
+    }
+  });
+
+  document.getElementById("btn-copy-pub").addEventListener("click", () => {
+    navigator.clipboard.writeText(document.getElementById("pub-hex").value);
+    toast("Public Key kopiert");
+  });
+
+  document.getElementById("btn-sign").addEventListener("click", async () => {
+    try {
+      const res = await apiJSON("/api/sign", "POST", {
+        tier: document.getElementById("sign-tier").value,
+        email: document.getElementById("sign-email").value.trim(),
+        id: document.getElementById("sign-id").value.trim(),
+        expires_at: document.getElementById("sign-expires").value.trim(),
+        features: collectFeatures(),
+        limits: collectLimits(),
+      });
+      document.getElementById("sign-result-area").classList.remove("hidden");
+      document.getElementById("sign-result-key").textContent = res.key;
+      const st = res.status || {};
+      document.getElementById("sign-result-meta").textContent = `${st.license_id || ""} · ${st.tier || ""} · ${st.expires_at || "Lifetime"}`;
+      addRecent(res.key, st);
+      toast("Lizenzkey erzeugt");
+    } catch (e) { toast(e.message); }
+  });
+
+  document.getElementById("btn-copy-key").addEventListener("click", () => {
+    navigator.clipboard.writeText(document.getElementById("sign-result-key").textContent);
+    toast("Lizenzkey kopiert");
+  });
+
+  document.getElementById("btn-batch").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-batch");
+    btn.disabled = true;
+    try {
+      const tier = document.getElementById("batch-tier").value;
+      const count = parseInt(document.getElementById("batch-count").value, 10) || 500;
+      const r = await fetch("/api/batch", {
+        method: "POST",
+        headers: Object.assign({ "Content-Type": "application/json" }, CSRF),
+        body: JSON.stringify({
+          tier,
+          count,
+          prefix: document.getElementById("batch-prefix").value.trim() || "LDNS",
+          expires_at: document.getElementById("batch-expires").value.trim(),
+        }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(d.error || ("HTTP " + r.status));
+      }
+      const blob = await r.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `license-keys-${tier}-${count}.txt`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast(`${count} Keys heruntergeladen`);
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  });
+
+  document.getElementById("btn-verify").addEventListener("click", async () => {
+    try {
+      const res = await apiJSON("/api/verify", "POST", {
+        license: document.getElementById("verify-key").value.trim(),
+        public_key_hex: document.getElementById("verify-pub").value.trim(),
+      });
+      const box = document.getElementById("verify-result");
+      box.classList.remove("hidden");
+      const st = res.status || {};
+      if (res.valid) {
+        box.innerHTML = `<span class="pill ok">Gültig</span><br><br>ID: <strong>${esc(st.license_id || "—")}</strong><br>Tarif: <strong>${esc(st.tier || "")}</strong><br>Inhaber: ${esc(st.holder || "—")}<br>Gültig bis: <strong>${esc(st.expires_at || "Lifetime")}</strong>${st.in_grace_period ? ' <span class="pill warn">Kulanzzeit</span>' : ""}<br>Features: ${(st.features || []).map((f) => `<code>${esc(f)}</code>`).join(" ") || "—"}`;
+      } else {
+        box.innerHTML = `<span class="pill danger">Ungültig</span> ${esc(res.error || st.error || "Signatur oder Datum ungültig")}`;
+      }
+    } catch (e) { toast(e.message); }
+  });
+
+  apiJSON("/api/state").then(applyState).catch((e) => toast(e.message));
+})();
+</script>
+</body>
+</html>
