@@ -32,6 +32,7 @@ import (
 	"local-dns/internal/querylog"
 	"local-dns/internal/tlsmanager"
 	"local-dns/internal/updater"
+	"local-dns/internal/uptime"
 )
 
 //go:embed static/*
@@ -59,6 +60,7 @@ type Server struct {
 	appLog      *applog.Buffer
 	backupMgr   *config.BackupManager
 	updater     *updater.Manager
+	uptimeMgr   *uptime.Monitor
 	mqttMgr     *mqtt.Manager
 	auth        *authManager
 	audit       *configAuditTracker
@@ -211,6 +213,11 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("DELETE /api/tls/deploy/targets/{id}", s.handleDeleteTLSDeployTarget)
 	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/run", s.handleRunTLSDeployTarget)
 	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/verify", s.handleVerifyTLSDeployTarget)
+	mux.HandleFunc("GET /api/uptime", s.handleGetUptime)
+	mux.HandleFunc("POST /api/uptime", s.handleUpsertUptime)
+	mux.HandleFunc("DELETE /api/uptime/{id}", s.handleDeleteUptime)
+	mux.HandleFunc("POST /api/uptime/wol", s.handleSendWoL)
+	mux.HandleFunc("POST /api/reports/weekly/preview", s.handleWeeklyReportPreview)
 	mux.HandleFunc("GET /blocked", s.handleBlockPage)
 	mux.HandleFunc("POST /api/unlock/request", s.handleRequestUnlock)
 	mux.HandleFunc("GET /unlock/approve", s.handleApproveUnlock)

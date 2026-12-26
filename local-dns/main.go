@@ -26,6 +26,7 @@ import (
 	"local-dns/internal/querylog"
 	"local-dns/internal/tlsmanager"
 	"local-dns/internal/updater"
+	"local-dns/internal/uptime"
 	"local-dns/internal/web"
 )
 
@@ -255,6 +256,62 @@ func main() {
 	mqttMgr.Start(rootCtx)
 	store.AddOnChange(mqttMgr.NotifyConfigChanged)
 	webSrv.SetMQTT(mqttMgr)
+	uptimeMgr := uptime.New(store, notifier)
+	uptimeMgr.Start(rootCtx)
+	store.AddOnChange(uptimeMgr.NotifyConfigChanged)
+	dnsserver.SetBlockPageIP(store.Snapshot().BlockPageIP)
+	store.AddOnChange(func() {
+		dnsserver.SetBlockPageIP(store.Snapshot().BlockPageIP)
+	})
+	webSrv.SetUptime(uptimeMgr)
+	// Optional weekly DNS report scheduler (strictly opt-in, default false — never sends to Discord unless enabled).
+	go func() {
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-rootCtx.Done():
+				return
+			case <-ticker.C:
+				snap := store.Snapshot()
+				nc := snap.Notify
+				if !nc.WeeklyReportEnabled {
+					continue
+				}
+				now := time.Now()
+				if int(now.Weekday()) != nc.WeeklyReportDay || now.Hour() != nc.WeeklyReportHour {
+					continue
+				}
+				if nc.LastWeeklyReport != "" {
+					if last, err := time.Parse(time.RFC3339, nc.LastWeeklyReport); err == nil && time.Since(last) < 6*24*time.Hour {
+						continue
+					}
+				}
+				st := qlog.Stats(5)
+				var pct float64
+				if st.TotalQueries > 0 {
+					pct = float64(st.BlockedQueries) * 100 / float64(st.TotalQueries)
+				}
+				top := make([]string, 0, 3)
+				for i, d := range st.TopBlocked {
+					if i >= 3 {
+						break
+					}
+					top = append(top, fmt.Sprintf("%s (%d)", d.Domain, d.Count))
+				}
+				notifier.NotifyAsync(notify.Message{
+					Event: notify.EventWeeklyReport,
+					Level: notify.LevelInfo,
+					Title: "LocalDNS Wochenbericht",
+					Body:  fmt.Sprintf("Anfragen: %d | Geblockt: %d (%.1f%%)\nTop-Tracker: %s\nTLS-Restlaufzeit: %d Tage", st.TotalQueries, st.BlockedQueries, pct, strings.Join(top, ", "), tlsMgr.Status().DaysLeft),
+				})
+				_ = store.Update(func(c *config.Config) error {
+					c.Notify.LastWeeklyReport = now.UTC().Format(time.RFC3339)
+					return nil
+				})
+			}
+		}
+	}()
 	webSrv.SetDynDNS(dynUpdater)
 	webSrv.SetMikroTik(mtMgr)
 	webSrv.SetCluster(clusterMgr)

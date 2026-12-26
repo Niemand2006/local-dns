@@ -1086,6 +1086,101 @@
         loadRL();
       }
 
+      // 8. Diagnostics: Uptime-Monitor & Wake-on-LAN
+      if (diagView && !document.getElementById("uptime-monitor-card")) {
+        const upCard = document.createElement("article");
+        upCard.className = "card";
+        upCard.id = "uptime-monitor-card";
+        upCard.style.marginTop = "16px";
+        upCard.innerHTML = '<div class="card-header"><h3>Uptime-Monitor &amp; Wake-on-LAN</h3><button type="button" class="btn btn-sm btn-ghost" id="btn-uptime-refresh">Aktualisieren</button></div><form class="form-grid" id="uptime-add-form" style="margin-bottom:12px"><div class="field"><input type="text" id="up-name" placeholder="Name (z. B. Proxmox)"></div><div class="field"><input type="text" id="up-host" placeholder="Host / IP" required></div><div class="field"><input type="number" id="up-port" placeholder="Port" value="443"></div><div class="field"><input type="text" id="up-mac" placeholder="MAC für WoL (optional)"></div><div class="field-actions field-wide"><label class="checkbox-label"><input type="checkbox" id="up-notify" checked> <span>Bei Ausfall melden</span></label><button type="submit" class="btn btn-sm btn-primary">Host hinzufügen</button></div></form><div class="table-wrap"><table class="data-table"><thead><tr><th>Host</th><th>Status</th><th>Latenz</th><th>Uptime</th><th class="col-right">Aktion</th></tr></thead><tbody id="uptime-tbody"><tr><td colspan="5" class="empty-state">Noch keine Hosts überwacht.</td></tr></tbody></table></div>';
+        diagView.appendChild(upCard);
+        const loadUptime = async () => {
+          try {
+            const d = await apiFetch("/api/uptime");
+            const tbody = document.getElementById("uptime-tbody");
+            const list = d.targets || [];
+            if (!list.length) {
+              tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Noch keine Hosts überwacht.</td></tr>';
+              return;
+            }
+            tbody.innerHTML = list.map((t) => {
+              const badge = !t.checked ? '<span class="badge badge-muted">Prüfe…</span>' : (t.up ? '<span class="badge badge-ok">Online</span>' : '<span class="badge badge-warn">Offline</span>');
+              const wolBtn = t.mac ? `<button type="button" class="btn btn-xs btn-ghost" data-wol="${esc(t.mac)}">WoL</button>` : "";
+              return `<tr><td><strong>${esc(t.name)}</strong><div class="muted">${esc(t.host)}:${t.port}</div></td><td>${badge}</td><td>${t.checked ? t.latency_ms + " ms" : "—"}</td><td>${t.checks_total ? t.uptime_pct + "%" : "—"}</td><td class="col-right">${wolBtn}<button type="button" class="btn btn-xs btn-ghost" data-up-del="${esc(t.id)}">Löschen</button></td></tr>`;
+            }).join("");
+            tbody.querySelectorAll("[data-wol]").forEach((btn) => {
+              btn.addEventListener("click", async () => {
+                try {
+                  const res = await apiFetch("/api/uptime/wol", { method: "POST", body: { mac: btn.dataset.wol } });
+                  notify(res.message || "WoL gesendet", "success");
+                } catch (err) { notify("WoL Fehler: " + err.message, "error"); }
+              });
+            });
+            tbody.querySelectorAll("[data-up-del]").forEach((btn) => {
+              btn.addEventListener("click", async () => {
+                await apiFetch("/api/uptime/" + encodeURIComponent(btn.dataset.upDel), { method: "DELETE" });
+                loadUptime();
+              });
+            });
+          } catch (_) {}
+        };
+        upCard.querySelector("#uptime-add-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          try {
+            await apiFetch("/api/uptime", {
+              method: "POST",
+              body: {
+                name: document.getElementById("up-name").value.trim(),
+                host: document.getElementById("up-host").value.trim(),
+                port: parseInt(document.getElementById("up-port").value, 10) || 80,
+                mac: document.getElementById("up-mac").value.trim(),
+                enabled: true,
+                notify_on_down: document.getElementById("up-notify").checked,
+              },
+            });
+            e.target.reset();
+            document.getElementById("up-port").value = "443";
+            notify("Host zur Uptime-Überwachung hinzugefügt", "success");
+            setTimeout(loadUptime, 300);
+          } catch (err) { notify("Fehler: " + err.message, "error"); }
+        });
+        upCard.querySelector("#btn-uptime-refresh").addEventListener("click", loadUptime);
+        loadUptime();
+      }
+
+      // 9. Weekly Report (opt-in, default OFF — preview never sends to Discord)
+      if (notifyForm && !document.getElementById("weekly-report-box")) {
+        const wbox = document.createElement("div");
+        wbox.id = "weekly-report-box";
+        wbox.className = "field field-wide";
+        wbox.innerHTML = '<hr style="border-color:var(--border);margin:8px 0"><div class="tls-checkbox-row"><label class="checkbox-label"><input type="checkbox" id="weekly-report-enabled"> <span><strong>Wöchentlicher DNS-Bericht</strong> (opt-in — standardmäßig AUS)</span></label></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn btn-sm btn-ghost" id="btn-weekly-preview">Vorschau anzeigen (sendet nichts)</button><button type="button" class="btn btn-sm btn-secondary" id="btn-weekly-save">Berichts-Option speichern</button></div><div id="weekly-preview-text" class="muted" style="margin-top:6px"></div>';
+        notifyForm.appendChild(wbox);
+        const loadW = async () => {
+          try {
+            const d = await apiFetch("/api/notify");
+            const c = d.config || d || {};
+            document.getElementById("weekly-report-enabled").checked = !!c.weekly_report_enabled;
+          } catch (_) {}
+        };
+        wbox.querySelector("#btn-weekly-preview").addEventListener("click", async () => {
+          try {
+            const r = await apiFetch("/api/reports/weekly/preview", { method: "POST" });
+            document.getElementById("weekly-preview-text").textContent = r.summary || "";
+          } catch (err) { notify("Fehler: " + err.message, "error"); }
+        });
+        wbox.querySelector("#btn-weekly-save").addEventListener("click", async () => {
+          try {
+            const cur = await apiFetch("/api/notify");
+            const cfg = Object.assign({}, cur.config || cur || {}, {
+              weekly_report_enabled: document.getElementById("weekly-report-enabled").checked,
+            });
+            await apiFetch("/api/notify", { method: "PUT", body: cfg });
+            notify("Wochenbericht-Einstellung gespeichert", "success");
+          } catch (err) { notify("Fehler: " + err.message, "error"); }
+        });
+        loadW();
+      }
+
       // 6. Notify: Neue-Geräte- & Anomalie-Alerts
       const notifyForm = document.getElementById("notify-form");
       if (notifyForm && !document.getElementById("notify-extra-alerts")) {

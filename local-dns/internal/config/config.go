@@ -22,6 +22,7 @@ import (
 const (
 	BlockModeNull     = "null"
 	BlockModeNXDomain = "nxdomain"
+	BlockModePage     = "page"
 
 	TLSModeHTTP01 = "http01"
 	TLSModeDNS01  = "dns01"
@@ -159,9 +160,24 @@ type NotifyConfig struct {
 	OnTLSEvent       bool   `json:"on_tls_event"`
 	OnDNSRebinding   bool   `json:"on_dns_rebinding"`
 	OnSyncError      bool   `json:"on_sync_error"`
-	OnNewDevice      bool   `json:"on_new_device"`
-	OnAnomaly        bool   `json:"on_anomaly"`
-	AnomalyQPM       int    `json:"anomaly_qpm,omitempty"` // Queries/min per client threshold (default 300)
+	OnNewDevice         bool   `json:"on_new_device"`
+	OnAnomaly           bool   `json:"on_anomaly"`
+	AnomalyQPM          int    `json:"anomaly_qpm,omitempty"`          // Queries/min per client threshold (default 300)
+	WeeklyReportEnabled bool   `json:"weekly_report_enabled"`          // Opt-in (default false — never spams Discord)
+	WeeklyReportDay     int    `json:"weekly_report_day"`              // 0=Sunday .. 6=Saturday
+	WeeklyReportHour    int    `json:"weekly_report_hour"`             // 0..23
+	LastWeeklyReport    string `json:"last_weekly_report,omitempty"`
+}
+
+// UptimeTarget configures a monitored LAN host (TCP reachability check + optional Wake-on-LAN MAC).
+type UptimeTarget struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`                    // TCP port to probe (e.g. 443, 80, 22, 8006, 8123)
+	MAC          string `json:"mac,omitempty"`           // Optional MAC address for Wake-on-LAN button
+	Enabled      bool   `json:"enabled"`
+	NotifyOnDown bool   `json:"notify_on_down"`
 }
 
 // BackupConfig configures scheduled automatic config.json snapshots with rotation.
@@ -697,7 +713,8 @@ type Config struct {
 	BlockApplePrivateRelay   bool                 `json:"block_apple_private_relay"`
 	BlockDDR                 bool                 `json:"block_ddr"`
 	BlockPageEnabled         bool                 `json:"block_page_enabled,omitempty"`
-	BlockPageURL             string               `json:"block_page_url,omitempty"` // Public/LAN base URL used in Discord/Telegram/ntfy approval links
+	BlockPageURL             string               `json:"block_page_url,omitempty"` // Public/LAN base URL used in approval links
+	BlockPageIP              string               `json:"block_page_ip,omitempty"`  // Optional IPv4 returned when block_mode == "page"
 	DNSACLEnabled            bool                 `json:"dns_acl_enabled"`
 	DNSAllowedCIDRs          []string             `json:"dns_allowed_cidrs,omitempty"`
 	PauseUntil               string               `json:"pause_until,omitempty"`
@@ -732,6 +749,7 @@ type Config struct {
 	MikroTik                 MikroTikConfig       `json:"mikrotik"`
 	Cluster                  ClusterConfig        `json:"cluster"`
 	Notify                   NotifyConfig         `json:"notify"`
+	UptimeTargets            []UptimeTarget       `json:"uptime_targets,omitempty"`
 	MQTT                     MQTTConfig           `json:"mqtt"`
 	Auth                     AuthConfig           `json:"auth"`
 }
@@ -3103,6 +3121,7 @@ func cloneConfig(src Config) Config {
 		dst.RemoteDNS.Clients[i] = rc
 	}
 	dst.Cluster.Peers = append([]ClusterPeerConfig(nil), src.Cluster.Peers...)
+	dst.UptimeTargets = append([]UptimeTarget(nil), src.UptimeTargets...)
 	dst.MikroTik.AllowedServers = append([]string(nil), src.MikroTik.AllowedServers...)
 	dst.MikroTik.AllowedCIDRs = append([]string(nil), src.MikroTik.AllowedCIDRs...)
 	dst.Groups = make([]Group, len(src.Groups))
