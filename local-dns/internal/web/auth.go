@@ -351,6 +351,9 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/dns-query/") ||
 			strings.HasPrefix(r.URL.Path, "/setup/") ||
 			r.URL.Path == "/setup.js" ||
+			r.URL.Path == "/blocked" ||
+			r.URL.Path == "/unlock/approve" ||
+			r.URL.Path == "/api/unlock/request" ||
 			r.URL.Path == "/api/cluster/sync" ||
 			r.URL.Path == "/api/cluster/push" ||
 			r.URL.Path == "/api/cluster/update" {

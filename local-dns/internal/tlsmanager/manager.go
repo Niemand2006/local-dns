@@ -238,8 +238,15 @@ func (m *Manager) ObtainNow(ctx context.Context) (CertStatus, error) {
 	switch cfg.Mode {
 	case config.TLSModeDNS01:
 		domains := collectTLSDomains(m.store.Snapshot())
+		if rlErr := CheckRateLimit(cfg.CertDir, domains, cfg.Staging); rlErr != nil {
+			m.mu.Lock()
+			m.lastError = rlErr.Error()
+			m.mu.Unlock()
+			return m.Status(), rlErr
+		}
 		certPath, keyPath, err := obtainDNS01Certificate(ctx, cfg, domains)
 		if err != nil {
+			RecordRateLimitError(cfg.CertDir, domains, err.Error())
 			m.mu.Lock()
 			m.lastError = err.Error()
 			n := m.notifier
@@ -254,6 +261,7 @@ func (m *Manager) ObtainNow(ctx context.Context) (CertStatus, error) {
 			}
 			return m.Status(), err
 		}
+		RecordIssuance(cfg.CertDir, domains, cfg.Staging)
 		cert, ct, kt, loadErr := loadCertWithModTime(certPath, keyPath)
 		m.mu.Lock()
 		m.certPath = certPath

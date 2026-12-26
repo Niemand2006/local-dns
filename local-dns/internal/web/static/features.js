@@ -1060,6 +1060,32 @@
         loadDW();
       }
 
+      // 7. Certificates: Let's Encrypt 7-Day Rate-Limit Status
+      if (certViewEl && !document.getElementById("le-ratelimit-card")) {
+        const rlCard = document.createElement("article");
+        rlCard.className = "card";
+        rlCard.id = "le-ratelimit-card";
+        rlCard.style.marginTop = "16px";
+        rlCard.innerHTML = '<div class="card-header"><h3>Let\'s Encrypt Rate-Limit-Schutz (7 Tage)</h3><button type="button" class="btn btn-sm btn-ghost" id="btn-rl-refresh">Aktualisieren</button></div><p class="muted card-desc">Verhindert versehentliche <code>429 rateLimited</code>-Fehler (max. 5 identische Zertifikate / 168 Std) und sperrt redundante Ausstellungen auf Cluster-Secondaries.</p><div id="le-ratelimit-body" class="muted">Lade…</div>';
+        certViewEl.appendChild(rlCard);
+        const loadRL = async () => {
+          try {
+            const d = await apiFetch("/api/tls/rate-limit");
+            const items = d.items || [];
+            const box = document.getElementById("le-ratelimit-body");
+            if (!items.length) {
+              box.innerHTML = '<span class="muted">Noch keine Produktions-Ausstellungen in den letzten 7 Tagen erfasst (0 / 5).</span>';
+              return;
+            }
+            box.innerHTML = '<div class="table-wrap"><table class="data-table"><thead><tr><th>Domains</th><th>Ausstellungen (7 Tage)</th><th>Status</th><th>Nächste Ausstellung</th></tr></thead><tbody>' +
+              items.map((it) => `<tr><td><code>${esc(it.key)}</code></td><td>${it.used} / ${it.limit}</td><td>${it.blocked ? '<span class="badge badge-warn">Blockiert</span>' : '<span class="badge badge-ok">Frei</span>'}</td><td>${it.retry_after ? esc(new Date(it.retry_after).toLocaleString("de-DE")) : "sofort möglich"}</td></tr>`).join("") +
+              '</tbody></table></div>';
+          } catch (_) {}
+        };
+        rlCard.querySelector("#btn-rl-refresh").addEventListener("click", loadRL);
+        loadRL();
+      }
+
       // 6. Notify: Neue-Geräte- & Anomalie-Alerts
       const notifyForm = document.getElementById("notify-form");
       if (notifyForm && !document.getElementById("notify-extra-alerts")) {

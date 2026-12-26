@@ -573,8 +573,18 @@ func (m *Manager) ObtainManaged(ctx context.Context, id string) (ManagedCertStat
 			effCfg.DNSToken = mc.DNSToken
 		}
 		domains := deduplicateWithWildcards(mc.Domains)
+		if snap := m.store.Snapshot(); snap.Cluster.Role == config.ClusterRoleSecondary && snap.Cluster.Scopes.SyncTLSCert && !effCfg.Staging {
+			err := errors.New("Cluster-Secondary: Zertifikate werden vom Primary synchronisiert (eigene ACME-Anforderung gesperrt, um Let's Encrypt Rate-Limits zu vermeiden)")
+			m.setManagedError(id, err.Error())
+			return m.findManagedStatus(id), err
+		}
+		if rlErr := CheckRateLimit(effCfg.CertDir, domains, effCfg.Staging); rlErr != nil {
+			m.setManagedError(id, rlErr.Error())
+			return m.findManagedStatus(id), rlErr
+		}
 		certPath, keyPath, err := obtainDNS01Certificate(ctx, effCfg, domains)
 		if err != nil {
+			RecordRateLimitError(effCfg.CertDir, domains, err.Error())
 			log.Printf("[tls] Zertifikat %q (%s) fehlgeschlagen: %v", mc.Name, strings.Join(domains, ", "), err)
 			m.setManagedError(id, err.Error())
 			m.notifyTLSEvent(notify.EventTLSError, notify.LevelError,
@@ -582,6 +592,7 @@ func (m *Manager) ObtainManaged(ctx context.Context, id string) (ManagedCertStat
 				fmt.Sprintf("DNS-01 für %s fehlgeschlagen: %s", strings.Join(domains, ", "), err.Error()))
 			return m.findManagedStatus(id), err
 		}
+		RecordIssuance(effCfg.CertDir, domains, effCfg.Staging)
 		cert, ct, kt, loadErr := loadCertWithModTime(certPath, keyPath)
 		m.mu.Lock()
 		if m.managed == nil {

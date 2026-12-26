@@ -696,6 +696,8 @@ type Config struct {
 	BlockFirefoxCanary       bool                 `json:"block_firefox_canary"`
 	BlockApplePrivateRelay   bool                 `json:"block_apple_private_relay"`
 	BlockDDR                 bool                 `json:"block_ddr"`
+	BlockPageEnabled         bool                 `json:"block_page_enabled,omitempty"`
+	BlockPageURL             string               `json:"block_page_url,omitempty"` // Public/LAN base URL used in Discord/Telegram/ntfy approval links
 	DNSACLEnabled            bool                 `json:"dns_acl_enabled"`
 	DNSAllowedCIDRs          []string             `json:"dns_allowed_cidrs,omitempty"`
 	PauseUntil               string               `json:"pause_until,omitempty"`
