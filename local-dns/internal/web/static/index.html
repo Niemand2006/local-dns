@@ -2658,7 +2658,18 @@
                   <select id="settings-blockmode">
                     <option value="null">NULL-Blocking (0.0.0.0 / ::) — empfohlen</option>
                     <option value="nxdomain">NXDOMAIN (Domain existiert nicht)</option>
+                    <option value="page">Sperrseite (/blocked mit Freigabe-Anfrage)</option>
                   </select>
+                </div>
+
+                <div class="field" id="settings-blockpage-fields">
+                  <label for="settings-blockpage-ip">Sperrseiten-IPv4 (für Modus „Sperrseite“)</label>
+                  <input type="text" id="settings-blockpage-ip" placeholder="z. B. 192.168.12.3">
+                  <label for="settings-blockpage-url" style="margin-top:8px">Basis-URL für Freigabe-Links (optional, z. B. für Discord/Telegram/ntfy)</label>
+                  <input type="text" id="settings-blockpage-url" placeholder="z. B. http://192.168.12.3:8080">
+                  <div style="margin-top:8px">
+                    <a href="/blocked?domain=beispiel.de&amp;reason=Test" target="_blank" class="btn btn-sm btn-ghost">Sperrseite testen</a>
+                  </div>
                 </div>
 
                 <div class="field">

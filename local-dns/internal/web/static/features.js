@@ -1149,6 +1149,7 @@
       }
 
       // 9. Weekly Report (opt-in, default OFF — preview never sends to Discord)
+      const notifyForm = document.getElementById("notify-form");
       if (notifyForm && !document.getElementById("weekly-report-box")) {
         const wbox = document.createElement("div");
         wbox.id = "weekly-report-box";
@@ -1181,13 +1182,63 @@
         loadW();
       }
 
-      // 6. Notify: Neue-Geräte- & Anomalie-Alerts
-      const notifyForm = document.getElementById("notify-form");
+      // 10. Diagnostics: DNS-Tunneling & Malware-DGA-Erkennung
+      if (diagView && !document.getElementById("threat-detection-card")) {
+        const tCard = document.createElement("article");
+        tCard.className = "card";
+        tCard.id = "threat-detection-card";
+        tCard.style.marginTop = "16px";
+        tCard.innerHTML = '<div class="card-header"><h3>DNS-Tunneling &amp; Malware-DGA-Erkennung</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-sm btn-ghost" id="btn-threats-refresh">Aktualisieren</button><button type="button" class="btn btn-sm btn-ghost" id="btn-threats-clear">Leeren</button></div></div><p class="muted card-desc">Heuristische Erkennung verdächtig langer bzw. zufällig wirkender Domains (Entropie-, Hex/Base32- &amp; Konsonanten-Analyse). Standardmäßig zum Testen nur protokollieren — optional automatisch blockieren.</p><div class="tls-checkbox-row" style="margin-bottom:10px"><label class="checkbox-label"><input type="checkbox" id="threat-enabled"> <span><strong>Erkennung aktivieren</strong></span></label><label class="checkbox-label"><input type="checkbox" id="threat-autoblock"> <span><strong>Verdächtige Domains automatisch blockieren</strong></span></label><button type="button" class="btn btn-sm btn-secondary" id="btn-threats-save">Speichern</button></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Zeit</th><th>Typ</th><th>Client</th><th>Domain</th><th>Status</th></tr></thead><tbody id="threats-tbody"><tr><td colspan="5" class="empty-state">Noch keine verdächtigen Domains erkannt.</td></tr></tbody></table></div>';
+        diagView.appendChild(tCard);
+        const loadThreats = async () => {
+          try {
+            const d = await apiFetch("/api/threats");
+            document.getElementById("threat-enabled").checked = !!d.enabled;
+            document.getElementById("threat-autoblock").checked = !!d.auto_block;
+            const tbody = document.getElementById("threats-tbody");
+            const evs = d.events || [];
+            if (!evs.length) {
+              tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Noch keine verdächtigen Domains erkannt.</td></tr>';
+              return;
+            }
+            tbody.innerHTML = evs.map((ev) => {
+              const kindBadge = ev.kind === "dns_tunneling" ? '<span class="badge badge-warn">Tunneling</span>' : '<span class="badge badge-warn">DGA</span>';
+              const who = ev.client_name ? `${esc(ev.client_name)} (${esc(ev.client_ip)})` : esc(ev.client_ip);
+              const ts = ev.timestamp ? new Date(ev.timestamp).toLocaleString("de-DE") : "—";
+              const st = ev.blocked ? '<span class="badge badge-warn">Blockiert</span>' : '<span class="badge badge-muted">Protokolliert</span>';
+              return `<tr><td>${esc(ts)}</td><td>${kindBadge}</td><td>${who}</td><td><code title="${esc(ev.reason)}">${esc(ev.domain)}</code></td><td>${st}</td></tr>`;
+            }).join("");
+          } catch (_) {}
+        };
+        tCard.querySelector("#btn-threats-save").addEventListener("click", async () => {
+          try {
+            const cur = await apiFetch("/api/settings");
+            const payload = Object.assign({}, cur, {
+              threat_detection_enabled: document.getElementById("threat-enabled").checked,
+              threat_auto_block: document.getElementById("threat-autoblock").checked,
+            });
+            await apiFetch("/api/settings", { method: "PUT", body: payload });
+            notify("Bedrohungserkennung gespeichert", "success");
+            loadThreats();
+          } catch (err) { notify("Fehler: " + err.message, "error"); }
+        });
+        tCard.querySelector("#btn-threats-refresh").addEventListener("click", loadThreats);
+        tCard.querySelector("#btn-threats-clear").addEventListener("click", async () => {
+          try {
+            await apiFetch("/api/threats", { method: "DELETE" });
+            notify("Threat-Log geleert", "success");
+            loadThreats();
+          } catch (err) { notify("Fehler: " + err.message, "error"); }
+        });
+        loadThreats();
+      }
+
+      // 6. Notify: Neue-Geräte-, Anomalie- & Bedrohungs-Alerts (opt-in)
       if (notifyForm && !document.getElementById("notify-extra-alerts")) {
         const box = document.createElement("div");
         box.id = "notify-extra-alerts";
         box.className = "field field-wide";
-        box.innerHTML = '<div class="tls-checkbox-row"><label class="checkbox-label"><input type="checkbox" id="notify-on-new-device"> <span><strong>Neues Gerät im Netzwerk</strong> melden (MAC-Erkennung)</span></label><label class="checkbox-label"><input type="checkbox" id="notify-on-anomaly"> <span><strong>DNS-Anomalie-Alert</strong> bei ungewöhnlich vielen Anfragen/Min</span></label></div><div style="margin-top:8px;max-width:220px"><label for="notify-anomaly-qpm" class="muted">Schwellwert (Queries/Min pro Gerät)</label><input type="number" id="notify-anomaly-qpm" min="30" max="5000" value="300"></div><div style="margin-top:8px"><button type="button" class="btn btn-sm btn-secondary" id="btn-save-extra-alerts">Alert-Optionen speichern</button></div>';
+        box.innerHTML = '<div class="tls-checkbox-row"><label class="checkbox-label"><input type="checkbox" id="notify-on-new-device"> <span><strong>Neues Gerät im Netzwerk</strong> melden (MAC-Erkennung)</span></label><label class="checkbox-label"><input type="checkbox" id="notify-on-anomaly"> <span><strong>DNS-Anomalie-Alert</strong> bei ungewöhnlich vielen Anfragen/Min</span></label><label class="checkbox-label"><input type="checkbox" id="notify-on-threat"> <span><strong>DNS-Tunneling / Malware-DGA</strong> melden (opt-in)</span></label></div><div style="margin-top:8px;max-width:220px"><label for="notify-anomaly-qpm" class="muted">Schwellwert (Queries/Min pro Gerät)</label><input type="number" id="notify-anomaly-qpm" min="30" max="5000" value="300"></div><div style="margin-top:8px"><button type="button" class="btn btn-sm btn-secondary" id="btn-save-extra-alerts">Alert-Optionen speichern</button></div>';
         notifyForm.appendChild(box);
         const loadExtraAlerts = async () => {
           try {
@@ -1195,6 +1246,7 @@
             const c = d.config || d || {};
             document.getElementById("notify-on-new-device").checked = !!c.on_new_device;
             document.getElementById("notify-on-anomaly").checked = !!c.on_anomaly;
+            document.getElementById("notify-on-threat").checked = !!c.on_threat_detected;
             document.getElementById("notify-anomaly-qpm").value = c.anomaly_qpm || 300;
           } catch (_) {}
         };
@@ -1204,10 +1256,11 @@
             const cfg = Object.assign({}, cur.config || cur || {}, {
               on_new_device: document.getElementById("notify-on-new-device").checked,
               on_anomaly: document.getElementById("notify-on-anomaly").checked,
+              on_threat_detected: document.getElementById("notify-on-threat").checked,
               anomaly_qpm: parseInt(document.getElementById("notify-anomaly-qpm").value, 10) || 300,
             });
             await apiFetch("/api/notify", { method: "PUT", body: cfg });
-            notify("Neue-Geräte- & Anomalie-Alerts gespeichert", "success");
+            notify("Alert-Optionen gespeichert", "success");
           } catch (err) {
             notify("Fehler: " + err.message, "error");
           }
@@ -1323,6 +1376,37 @@
         });
         actions.appendChild(focusBtn);
         actions.appendChild(upBtn);
+      });
+
+      document.querySelectorAll("#registered-devices-tbody tr, #discovered-devices-tbody tr").forEach((tr) => {
+        if (tr.querySelector(".btn-dev-wol") || tr.querySelector(".empty-state")) return;
+        const macSrc = tr.querySelector("[data-pick-mac], [data-dev-temp-bypass]");
+        let mac = macSrc ? (macSrc.dataset.pickMac || macSrc.dataset.devTempBypass || "") : "";
+        if (!mac) {
+          const m = tr.textContent.match(/\b([0-9a-f]{2}:){5}[0-9a-f]{2}\b/i);
+          if (m) mac = m[0];
+        }
+        if (!mac || mac.includes("•")) return;
+        const actionTd = tr.querySelector("td.col-right") || tr.lastElementChild;
+        if (!actionTd) return;
+        const wolBtn = document.createElement("button");
+        wolBtn.type = "button";
+        wolBtn.className = "btn btn-xs btn-ghost btn-dev-wol";
+        wolBtn.textContent = "WoL";
+        wolBtn.title = "Wake-on-LAN Paket senden (" + mac + ")";
+        wolBtn.style.marginLeft = "4px";
+        wolBtn.addEventListener("click", async () => {
+          wolBtn.disabled = true;
+          try {
+            const res = await apiFetch("/api/uptime/wol", { method: "POST", body: { mac } });
+            notify(res.message || "WoL-Paket gesendet", "success");
+          } catch (err) {
+            notify("WoL Fehler: " + err.message, "error");
+          } finally {
+            wolBtn.disabled = false;
+          }
+        });
+        actionTd.appendChild(wolBtn);
       });
 
       document.querySelectorAll("#query-tbody tr.row-blocked").forEach((tr) => {

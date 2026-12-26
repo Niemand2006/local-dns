@@ -11,8 +11,10 @@ import de.localdns.app.data.GroupItem
 import de.localdns.app.data.LocalDnsApi
 import de.localdns.app.data.QueryEntry
 import de.localdns.app.data.ServerConfig
+import de.localdns.app.data.ServerProfile
 import de.localdns.app.data.StatusSnapshot
 import de.localdns.app.data.UpdaterSummary
+import de.localdns.app.data.UptimeItem
 import de.localdns.app.widget.LocalDnsWidgetProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -23,12 +25,15 @@ import kotlinx.coroutines.launch
 
 data class UiState(
     val config: ServerConfig = ServerConfig(),
+    val profiles: List<ServerProfile> = emptyList(),
+    val activeProfileId: String = "",
     val status: StatusSnapshot = StatusSnapshot(),
     val queries: List<QueryEntry> = emptyList(),
     val querySearch: String = "",
     val queryFilter: String = "all",
     val devices: List<DeviceItem> = emptyList(),
     val groups: List<GroupItem> = emptyList(),
+    val uptimeTargets: List<UptimeItem> = emptyList(),
     val cluster: ClusterSummary = ClusterSummary(),
     val updater: UpdaterSummary = UpdaterSummary(),
     val updaterChecking: Boolean = false,
@@ -47,7 +52,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var api: LocalDnsApi = LocalDnsApi(store.load())
     private var updatePollJob: Job? = null
 
-    private val _ui = MutableStateFlow(UiState(config = store.load()))
+    private val _ui = MutableStateFlow(
+        UiState(
+            config = store.load(),
+            profiles = store.loadProfiles(),
+            activeProfileId = store.activeProfileId()
+        )
+    )
     val ui: StateFlow<UiState> = _ui
 
     init {
@@ -61,15 +72,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveAndTestConfig(newCfg: ServerConfig) {
-        store.save(newCfg)
-        api = LocalDnsApi(newCfg)
-        _ui.update { it.copy(config = newCfg, loading = true, error = null, message = null) }
+        val activeId = store.activeProfileId()
+        val curName = store.loadProfiles().firstOrNull { it.id == activeId }?.name ?: "Standard"
+        saveProfile(activeId.ifBlank { null }, curName, newCfg)
+    }
+
+    fun saveProfile(id: String?, name: String, newCfg: ServerConfig) {
+        val profile = ServerProfile(
+            id = id.orEmpty().trim(),
+            name = name.trim().ifBlank { newCfg.serverUrl.ifBlank { "Server" } },
+            config = newCfg
+        )
+        val updatedProfiles = store.upsertProfile(profile)
+        val activeId = store.activeProfileId()
+        val activeCfg = store.load()
+        api = LocalDnsApi(activeCfg)
+        _ui.update {
+            it.copy(
+                config = activeCfg,
+                profiles = updatedProfiles,
+                activeProfileId = activeId,
+                loading = true,
+                error = null,
+                message = null
+            )
+        }
         viewModelScope.launch {
             try {
                 val st = api.testConnection()
+                val groups = runCatching { api.fetchGroups() }.getOrDefault(emptyList())
+                val uptime = runCatching { api.fetchUptime() }.getOrDefault(emptyList())
                 _ui.update {
                     it.copy(
                         status = st,
+                        groups = groups,
+                        uptimeTargets = uptime,
                         loading = false,
                         message = "Verbindung erfolgreich gespeichert!"
                     )
@@ -86,6 +123,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectProfile(profileId: String) {
+        val selectedCfg = store.selectProfile(profileId)
+        api = LocalDnsApi(selectedCfg)
+        _ui.update {
+            it.copy(
+                config = selectedCfg,
+                profiles = store.loadProfiles(),
+                activeProfileId = store.activeProfileId(),
+                queries = emptyList(),
+                devices = emptyList(),
+                groups = emptyList(),
+                uptimeTargets = emptyList(),
+                error = null,
+                message = null
+            )
+        }
+        if (selectedCfg.isConfigured) {
+            refreshDashboard()
+        }
+    }
+
+    fun deleteProfile(profileId: String) {
+        val updated = store.deleteProfile(profileId)
+        val activeCfg = store.load()
+        api = LocalDnsApi(activeCfg)
+        _ui.update {
+            it.copy(
+                config = activeCfg,
+                profiles = updated,
+                activeProfileId = store.activeProfileId(),
+                message = "Profil entfernt"
+            )
+        }
+        if (activeCfg.isConfigured) {
+            refreshDashboard()
+        }
+    }
+
     fun refreshDashboard() {
         if (!_ui.value.config.isConfigured) return
         _ui.update { it.copy(loading = true, error = null) }
@@ -93,12 +168,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val st = api.fetchStatus()
                 val groups = runCatching { api.fetchGroups() }.getOrDefault(_ui.value.groups)
+                val uptime = runCatching { api.fetchUptime() }.getOrDefault(_ui.value.uptimeTargets)
                 val cluster = runCatching { api.fetchClusterSummary() }.getOrDefault(_ui.value.cluster)
                 val updater = runCatching { api.fetchUpdaterSummary() }.getOrDefault(_ui.value.updater)
                 _ui.update {
                     it.copy(
                         status = st,
                         groups = groups,
+                        uptimeTargets = uptime,
                         cluster = cluster,
                         updater = updater,
                         loading = false
@@ -227,6 +304,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(groups = updated, message = msg) }
             } catch (e: Exception) {
                 _ui.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun toggleGroupFocus(group: GroupItem, minutes: Int) {
+        viewModelScope.launch {
+            try {
+                val updated = api.setGroupFocus(group.id, minutes)
+                val msg = if (minutes > 0) "Fokus-Modus für ${group.name} (2 Std.) aktiviert" else "Fokus-Modus für ${group.name} beendet"
+                _ui.update { it.copy(groups = updated, message = msg) }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun sendWoL(mac: String, label: String = mac) {
+        if (mac.isBlank()) {
+            _ui.update { it.copy(error = "Keine MAC-Adresse vorhanden") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val msg = api.sendWoL(mac)
+                _ui.update { it.copy(message = if (label.isNotBlank() && label != mac) "WoL an $label gesendet" else msg) }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = "WoL fehlgeschlagen: ${e.message}") }
             }
         }
     }

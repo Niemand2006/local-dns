@@ -2466,6 +2466,10 @@
       const smartEl = document.getElementById("settings-smart-upstream");
       if (smartEl) smartEl.checked = data.smart_upstream_enabled !== false;
       document.getElementById("settings-blockmode").value = data.block_mode || "null";
+      const bpIpEl = document.getElementById("settings-blockpage-ip");
+      if (bpIpEl) bpIpEl.value = data.block_page_ip || "";
+      const bpUrlEl = document.getElementById("settings-blockpage-url");
+      if (bpUrlEl) bpUrlEl.value = data.block_page_url || "";
       document.getElementById("settings-router").value = data.router_addr || "";
       document.getElementById("settings-autoupdate").value = String(data.auto_update_hours ?? 24);
       document.getElementById("settings-cache-max").value = String(data.cache_max_entries || 4096);
@@ -5679,6 +5683,8 @@
         .filter(Boolean);
       const smartUpstreamEnabled = document.getElementById("settings-smart-upstream")?.checked !== false;
       const blockMode = document.getElementById("settings-blockmode").value;
+      const blockPageIP = (document.getElementById("settings-blockpage-ip")?.value || "").trim();
+      const blockPageURL = (document.getElementById("settings-blockpage-url")?.value || "").trim();
       const routerAddr = document.getElementById("settings-router").value.trim();
       const autoUpdateHours = parseInt(document.getElementById("settings-autoupdate").value, 10) || 0;
       const cacheMaxEntries = parseInt(document.getElementById("settings-cache-max").value, 10) || 4096;
@@ -5708,6 +5714,8 @@
             upstreams,
             smart_upstream_enabled: smartUpstreamEnabled,
             block_mode: blockMode,
+            block_page_ip: blockPageIP,
+            block_page_url: blockPageURL,
             router_addr: routerAddr,
             auto_update_hours: autoUpdateHours,
             cache_max_entries: cacheMaxEntries,

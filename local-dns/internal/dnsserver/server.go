@@ -64,6 +64,10 @@ type Server struct {
 	notifyMu sync.RWMutex
 	notifier *notify.Manager
 
+	threatMu     sync.Mutex
+	threats      []ThreatEvent
+	nextThreatID int64
+
 	prefetchSem chan struct{}
 }
 
@@ -459,6 +463,18 @@ func (s *Server) resolveQuery(r *dns.Msg, clientIP string, devDecision devices.P
 			resp, answerSummary := buildBlockedResponse(r, q, cfg.BlockMode)
 			recordEntry(querylog.StatusBlocked, source, answerSummary, false)
 			return resp, true
+		}
+	}
+
+	// 3b. Heuristic DNS-Tunneling & Malware-DGA detection.
+	if cfg.ThreatDetectionEnabled && !blockingExempt && !(s.blocklist != nil && s.blocklist.IsWhitelisted(domain)) {
+		if kind, reason, _, suspicious := AnalyzeDomainThreat(domain, q.Qtype); suspicious {
+			s.recordThreat(clientIP, devDecision.Client.Name, domain, q.Qtype, kind, reason, cfg.ThreatAutoBlock, cfg.Notify.OnThreatDetected)
+			if cfg.ThreatAutoBlock {
+				resp, answerSummary := buildBlockedResponse(r, q, cfg.BlockMode)
+				recordEntry(querylog.StatusBlocked, reason, answerSummary, false)
+				return resp, true
+			}
 		}
 	}
 

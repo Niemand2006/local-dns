@@ -41,7 +41,20 @@ data class GroupItem(
     val id: String,
     val name: String,
     val bypassBlocklists: Boolean = false,
-    val bypassUntil: String = ""
+    val bypassUntil: String = "",
+    val focusUntil: String = ""
+)
+
+data class UptimeItem(
+    val id: String,
+    val name: String,
+    val host: String,
+    val port: Int,
+    val mac: String = "",
+    val up: Boolean = false,
+    val checked: Boolean = false,
+    val latencyMs: Long = 0,
+    val uptimePct: Double = 0.0
 )
 
 data class ClusterNodeItem(

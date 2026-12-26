@@ -26,6 +26,7 @@ const (
 	EventSyncError    = "sync_error"
 	EventNewDevice    = "new_device"
 	EventAnomaly      = "anomaly"
+	EventThreat       = "threat"
 	EventWeeklyReport = "weekly_report"
 	EventBackup       = "backup"
 	EventUpdate       = "update"
@@ -177,6 +178,8 @@ func shouldDispatch(cfg config.NotifyConfig, event string) bool {
 		return cfg.OnNewDevice
 	case EventAnomaly:
 		return cfg.OnAnomaly
+	case EventThreat:
+		return cfg.OnThreatDetected
 	case EventWeeklyReport:
 		return cfg.WeeklyReportEnabled
 	default:

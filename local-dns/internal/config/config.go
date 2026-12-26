@@ -162,6 +162,7 @@ type NotifyConfig struct {
 	OnSyncError      bool   `json:"on_sync_error"`
 	OnNewDevice         bool   `json:"on_new_device"`
 	OnAnomaly           bool   `json:"on_anomaly"`
+	OnThreatDetected    bool   `json:"on_threat_detected"`
 	AnomalyQPM          int    `json:"anomaly_qpm,omitempty"`          // Queries/min per client threshold (default 300)
 	WeeklyReportEnabled bool   `json:"weekly_report_enabled"`          // Opt-in (default false — never spams Discord)
 	WeeklyReportDay     int    `json:"weekly_report_day"`              // 0=Sunday .. 6=Saturday
@@ -715,6 +716,8 @@ type Config struct {
 	BlockPageEnabled         bool                 `json:"block_page_enabled,omitempty"`
 	BlockPageURL             string               `json:"block_page_url,omitempty"` // Public/LAN base URL used in approval links
 	BlockPageIP              string               `json:"block_page_ip,omitempty"`  // Optional IPv4 returned when block_mode == "page"
+	ThreatDetectionEnabled   bool                 `json:"threat_detection_enabled"`
+	ThreatAutoBlock          bool                 `json:"threat_auto_block"`
 	DNSACLEnabled            bool                 `json:"dns_acl_enabled"`
 	DNSAllowedCIDRs          []string             `json:"dns_allowed_cidrs,omitempty"`
 	PauseUntil               string               `json:"pause_until,omitempty"`
@@ -2515,7 +2518,7 @@ func normalizeConfig(cfg *Config) {
 	if strings.TrimSpace(cfg.CacheDir) == "" {
 		cfg.CacheDir = def.CacheDir
 	}
-	if cfg.BlockMode != BlockModeNull && cfg.BlockMode != BlockModeNXDomain {
+	if cfg.BlockMode != BlockModeNull && cfg.BlockMode != BlockModeNXDomain && cfg.BlockMode != BlockModePage {
 		cfg.BlockMode = BlockModeNull
 	}
 	if len(cfg.Upstreams) == 0 {

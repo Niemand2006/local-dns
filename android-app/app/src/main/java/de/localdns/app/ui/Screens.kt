@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -77,6 +78,8 @@ import de.localdns.app.data.DeviceItem
 import de.localdns.app.data.GroupItem
 import de.localdns.app.data.QueryEntry
 import de.localdns.app.data.ServerConfig
+import de.localdns.app.data.ServerProfile
+import de.localdns.app.data.UptimeItem
 import de.localdns.app.service.LocalDnsVpnService
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -268,6 +271,9 @@ fun LocalDnsApp(
                     vpnStatus = vpnStatus,
                     onPause = { vm.setPause(it) },
                     onPauseGroup = { g, m -> vm.pauseGroup(g, m) },
+                    onFocusGroup = { g, m -> vm.toggleGroupFocus(g, m) },
+                    onSelectProfile = { vm.selectProfile(it) },
+                    onSendWoL = { mac, label -> vm.sendWoL(mac, label) },
                     onToggleVpn = onToggleVpn,
                     onOpenSetup = { tab = 4 }
                 )
@@ -280,7 +286,8 @@ fun LocalDnsApp(
                 )
                 2 -> DevicesScreen(
                     devices = ui.devices,
-                    onTempAllow = { vm.tempAllowDevice(it, 15) }
+                    onTempAllow = { vm.tempAllowDevice(it, 15) },
+                    onSendWoL = { vm.sendWoL(it.mac, it.name) }
                 )
                 3 -> UpdatesScreen(
                     ui = ui,
@@ -290,9 +297,13 @@ fun LocalDnsApp(
                     onOpenSetup = { tab = 4 }
                 )
                 else -> SettingsScreen(
+                    profiles = ui.profiles,
+                    activeProfileId = ui.activeProfileId,
                     current = ui.config,
                     loading = ui.loading,
-                    onSave = { vm.saveAndTestConfig(it) }
+                    onSelectProfile = { vm.selectProfile(it) },
+                    onDeleteProfile = { vm.deleteProfile(it) },
+                    onSaveProfile = { id, name, cfg -> vm.saveProfile(id, name, cfg) }
                 )
             }
         }
@@ -306,6 +317,9 @@ private fun DashboardScreen(
     vpnStatus: String,
     onPause: (Int) -> Unit,
     onPauseGroup: (GroupItem, Int) -> Unit,
+    onFocusGroup: (GroupItem, Int) -> Unit,
+    onSelectProfile: (String) -> Unit,
+    onSendWoL: (String, String) -> Unit,
     onToggleVpn: (Boolean) -> Unit,
     onOpenSetup: () -> Unit
 ) {
@@ -330,6 +344,24 @@ private fun DashboardScreen(
                 }
             }
             return
+        }
+
+        // Multi-Server Quick Switcher (shown when 2+ profiles exist)
+        if (ui.profiles.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ui.profiles.forEach { p ->
+                    FilterChip(
+                        selected = p.id == ui.activeProfileId,
+                        onClick = { onSelectProfile(p.id) },
+                        label = { Text(p.name, fontSize = 12.sp) }
+                    )
+                }
+            }
         }
 
         // Blocking Status & Quick Pause
@@ -394,15 +426,16 @@ private fun DashboardScreen(
             )
         }
 
-        // Gruppen-Schnellsteuerung (Punkt 1) — mit Live-Restzeit-Countdown
+        // Gruppen-Schnellsteuerung (inkl. Live-Restzeit-Countdown & Fokus-Modus)
         if (ui.groups.isNotEmpty()) {
             var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-            val hasTimedPause = ui.groups.any { g ->
-                val ms = runCatching { Instant.parse(g.bypassUntil).toEpochMilli() }.getOrDefault(0L)
-                ms > nowMs
+            val hasTimedState = ui.groups.any { g ->
+                val pMs = runCatching { Instant.parse(g.bypassUntil).toEpochMilli() }.getOrDefault(0L)
+                val fMs = runCatching { Instant.parse(g.focusUntil).toEpochMilli() }.getOrDefault(0L)
+                pMs > nowMs || fMs > nowMs
             }
-            LaunchedEffect(hasTimedPause, ui.groups) {
-                while (hasTimedPause) {
+            LaunchedEffect(hasTimedState, ui.groups) {
+                while (hasTimedState) {
                     kotlinx.coroutines.delay(1000L)
                     nowMs = System.currentTimeMillis()
                 }
@@ -414,10 +447,19 @@ private fun DashboardScreen(
                         val bypassMs = remember(g.bypassUntil) {
                             runCatching { Instant.parse(g.bypassUntil).toEpochMilli() }.getOrDefault(0L)
                         }
+                        val focusMs = remember(g.focusUntil) {
+                            runCatching { Instant.parse(g.focusUntil).toEpochMilli() }.getOrDefault(0L)
+                        }
                         val remMs = (bypassMs - nowMs).coerceAtLeast(0L)
+                        val focusRemMs = (focusMs - nowMs).coerceAtLeast(0L)
                         val isTempPaused = !g.bypassBlocklists && remMs > 0L
+                        val isFocusActive = focusRemMs > 0L
                         val sub = when {
                             g.bypassBlocklists -> "○ Dauerhaft frei"
+                            isFocusActive -> {
+                                val clock = SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(focusMs))
+                                "🎯 Fokus aktiv · noch ${formatRemainingMMSS(focusRemMs)} (bis $clock)"
+                            }
                             isTempPaused -> {
                                 val clock = SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(bypassMs))
                                 "⏸ Pausiert · noch ${formatRemainingMMSS(remMs)} (bis $clock)"
@@ -432,14 +474,27 @@ private fun DashboardScreen(
                                 Text(g.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Text(
                                     sub,
-                                    color = if (g.bypassBlocklists || isTempPaused) AmberWarn else EmeraldGreen,
+                                    color = when {
+                                        isFocusActive -> LocalPurple
+                                        g.bypassBlocklists || isTempPaused -> AmberWarn
+                                        else -> EmeraldGreen
+                                    },
                                     fontSize = 11.sp
                                 )
                             }
                             if (!g.bypassBlocklists) {
+                                if (isFocusActive) {
+                                    TextButton(onClick = { onFocusGroup(g, 0) }) {
+                                        Text("Fokus aus", color = LocalPurple, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                } else {
+                                    TextButton(onClick = { onFocusGroup(g, 120) }) {
+                                        Text("Fokus 2h", color = LocalPurple, fontSize = 12.sp)
+                                    }
+                                }
                                 if (isTempPaused) {
                                     TextButton(onClick = { onPauseGroup(g, 0) }) {
-                                        Text("Fortsetzen", color = EmeraldGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Weiter", color = EmeraldGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 } else {
                                     TextButton(onClick = { onPauseGroup(g, 15) }) {
@@ -448,6 +503,46 @@ private fun DashboardScreen(
                                     TextButton(onClick = { onPauseGroup(g, 60) }) {
                                         Text("1h", color = AccentCyan, fontSize = 12.sp)
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Uptime-Monitor & Wake-on-LAN card
+        if (ui.uptimeTargets.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = CardDark)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Uptime-Monitor & Wake-on-LAN", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    ui.uptimeTargets.forEach { t ->
+                        val statusColor = when {
+                            !t.checked -> TextMuted
+                            t.up -> EmeraldGreen
+                            else -> RoseDanger
+                        }
+                        val meta = buildList {
+                            add("${t.host}:${t.port}")
+                            if (t.checked) add("${t.latencyMs} ms")
+                            if (t.uptimePct > 0.0) add(String.format(Locale.GERMANY, "%.1f%%", t.uptimePct))
+                        }.joinToString(" · ")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${if (!t.checked) "○" else if (t.up) "●" else "●"} ${t.name}",
+                                    color = statusColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                                Text(meta, color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            if (t.mac.isNotBlank()) {
+                                OutlinedButton(onClick = { onSendWoL(t.mac, t.name) }) {
+                                    Text("WoL", fontSize = 11.sp)
                                 }
                             }
                         }
@@ -1024,7 +1119,11 @@ private fun QueryRow(
 }
 
 @Composable
-private fun DevicesScreen(devices: List<DeviceItem>, onTempAllow: (DeviceItem) -> Unit) {
+private fun DevicesScreen(
+    devices: List<DeviceItem>,
+    onTempAllow: (DeviceItem) -> Unit,
+    onSendWoL: (DeviceItem) -> Unit
+) {
     if (devices.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Keine Geräte geladen.", color = TextMuted)
@@ -1061,9 +1160,14 @@ private fun DevicesScreen(devices: List<DeviceItem>, onTempAllow: (DeviceItem) -
                         }
                     }
                     if (d.mac.isNotBlank()) {
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = { onTempAllow(d) }) {
-                            Text("⏱ 15m", fontSize = 12.sp)
+                        Spacer(Modifier.width(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
+                            OutlinedButton(onClick = { onTempAllow(d) }) {
+                                Text("⏱ 15m", fontSize = 11.sp)
+                            }
+                            OutlinedButton(onClick = { onSendWoL(d) }) {
+                                Text("WoL", fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -1073,12 +1177,25 @@ private fun DevicesScreen(devices: List<DeviceItem>, onTempAllow: (DeviceItem) -
 }
 
 @Composable
-private fun SettingsScreen(current: ServerConfig, loading: Boolean, onSave: (ServerConfig) -> Unit) {
-    var url by remember(current) { mutableStateOf(current.serverUrl) }
-    var user by remember(current) { mutableStateOf(current.username) }
-    var pass by remember(current) { mutableStateOf(current.password) }
-    var trustSelfSigned by remember(current) { mutableStateOf(current.trustSelfSigned) }
-    var dohUrl by remember(current) { mutableStateOf(current.dohUrl) }
+private fun SettingsScreen(
+    profiles: List<ServerProfile>,
+    activeProfileId: String,
+    current: ServerConfig,
+    loading: Boolean,
+    onSelectProfile: (String) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onSaveProfile: (String?, String, ServerConfig) -> Unit
+) {
+    val activeProfile = profiles.firstOrNull { it.id == activeProfileId }
+    var editingId by remember(activeProfileId, activeProfile) { mutableStateOf<String?>(activeProfile?.id) }
+    var profileName by remember(activeProfileId, activeProfile) { mutableStateOf(activeProfile?.name ?: "Standard") }
+    var url by remember(current, activeProfileId) { mutableStateOf(current.serverUrl) }
+    var user by remember(current, activeProfileId) { mutableStateOf(current.username) }
+    var pass by remember(current, activeProfileId) { mutableStateOf(current.password) }
+    var trustSelfSigned by remember(current, activeProfileId) { mutableStateOf(current.trustSelfSigned) }
+    var dohUrl by remember(current, activeProfileId) { mutableStateOf(current.dohUrl) }
+    var homeWifiAutoPause by remember(current, activeProfileId) { mutableStateOf(current.homeWifiAutoPause) }
+    var splitTunnelPackages by remember(current, activeProfileId) { mutableStateOf(current.splitTunnelPackages) }
 
     Column(
         modifier = Modifier
@@ -1087,7 +1204,51 @@ private fun SettingsScreen(current: ServerConfig, loading: Boolean, onSave: (Ser
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("LocalDNS Server-Verbindung", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("Server-Profile", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            profiles.forEach { p ->
+                FilterChip(
+                    selected = editingId == p.id,
+                    onClick = { onSelectProfile(p.id) },
+                    label = { Text(p.name, fontSize = 12.sp) }
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    editingId = null
+                    profileName = "Server ${profiles.size + 1}"
+                    url = ""
+                    user = "admin"
+                    pass = ""
+                    trustSelfSigned = true
+                    dohUrl = ""
+                    homeWifiAutoPause = false
+                    splitTunnelPackages = ""
+                }
+            ) {
+                Text("+ Neu", fontSize = 12.sp)
+            }
+        }
+        if (profiles.size > 1 && editingId != null) {
+            TextButton(onClick = { editingId?.let(onDeleteProfile) }) {
+                Text("Aktives Profil löschen", color = RoseDanger, fontSize = 12.sp)
+            }
+        }
+
+        Text("LocalDNS Server-Verbindung", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        OutlinedTextField(
+            value = profileName,
+            onValueChange = { profileName = it },
+            label = { Text("Profilname (z. B. Zuhause / Zweitstandort)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
         OutlinedTextField(
             value = url,
             onValueChange = { url = it },
@@ -1124,6 +1285,18 @@ private fun SettingsScreen(current: ServerConfig, loading: Boolean, onSave: (Ser
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("Im Heim-WLAN automatisch pausieren", modifier = Modifier.weight(1f), fontSize = 13.sp)
+            Switch(checked = homeWifiAutoPause, onCheckedChange = { homeWifiAutoPause = it })
+        }
+        OutlinedTextField(
+            value = splitTunnelPackages,
+            onValueChange = { splitTunnelPackages = it },
+            label = { Text("App-Ausnahmen / Split-Tunneling (Paketnamen, kommagetrennt)") },
+            placeholder = { Text("z. B. de.sparkasse.android, com.ing.diba") },
+            minLines = 2,
+            modifier = Modifier.fillMaxWidth()
+        )
         Text(
             "Zugangsdaten werden verschlüsselt im Android Keystore gespeichert.",
             color = TextMuted,
@@ -1131,20 +1304,24 @@ private fun SettingsScreen(current: ServerConfig, loading: Boolean, onSave: (Ser
         )
         Button(
             onClick = {
-                onSave(
+                onSaveProfile(
+                    editingId,
+                    profileName.trim().ifBlank { "Standard" },
                     ServerConfig(
                         serverUrl = url.trim(),
                         username = user.trim(),
                         password = pass,
                         trustSelfSigned = trustSelfSigned,
-                        dohUrl = dohUrl.trim()
+                        dohUrl = dohUrl.trim(),
+                        splitTunnelPackages = splitTunnelPackages.trim(),
+                        homeWifiAutoPause = homeWifiAutoPause
                     )
                 )
             },
             enabled = !loading && url.isNotBlank(),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (loading) "Teste Verbindung..." else "Speichern & Verbindung testen")
+            Text(if (loading) "Teste Verbindung..." else "Profil speichern & testen")
         }
     }
 }

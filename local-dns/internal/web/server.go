@@ -213,6 +213,8 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("DELETE /api/tls/deploy/targets/{id}", s.handleDeleteTLSDeployTarget)
 	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/run", s.handleRunTLSDeployTarget)
 	mux.HandleFunc("POST /api/tls/deploy/targets/{id}/verify", s.handleVerifyTLSDeployTarget)
+	mux.HandleFunc("GET /api/threats", s.handleGetThreats)
+	mux.HandleFunc("DELETE /api/threats", s.handleClearThreats)
 	mux.HandleFunc("GET /api/uptime", s.handleGetUptime)
 	mux.HandleFunc("POST /api/uptime", s.handleUpsertUptime)
 	mux.HandleFunc("DELETE /api/uptime/{id}", s.handleDeleteUptime)
@@ -1952,6 +1954,10 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"upstreams":                     cfg.Upstreams,
 		"smart_upstream_enabled":        cfg.SmartUpstreamEnabled,
 		"block_mode":                    cfg.BlockMode,
+		"block_page_ip":                 cfg.BlockPageIP,
+		"block_page_url":                cfg.BlockPageURL,
+		"threat_detection_enabled":      cfg.ThreatDetectionEnabled,
+		"threat_auto_block":             cfg.ThreatAutoBlock,
 		"blocking_enabled":              cfg.BlockingEnabled,
 		"cname_cloaking_enabled":        cfg.CNAMECloakingEnabled,
 		"dns_rebinding_protection":      cfg.DNSRebindingProtection,
@@ -1980,6 +1986,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		Upstreams                []string `json:"upstreams"`
 		SmartUpstreamEnabled     *bool    `json:"smart_upstream_enabled,omitempty"`
 		BlockMode                string   `json:"block_mode"`
+		BlockPageIP              *string  `json:"block_page_ip,omitempty"`
+		BlockPageURL             *string  `json:"block_page_url,omitempty"`
+		ThreatDetectionEnabled   *bool    `json:"threat_detection_enabled,omitempty"`
+		ThreatAutoBlock          *bool    `json:"threat_auto_block,omitempty"`
 		BlockingEnabled          *bool    `json:"blocking_enabled,omitempty"`
 		CNAMECloakingEnabled     *bool    `json:"cname_cloaking_enabled,omitempty"`
 		DNSRebindingProtection   *bool    `json:"dns_rebinding_protection,omitempty"`
@@ -2019,9 +2029,22 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		normalized = append(normalized, norm)
 	}
 
-	if body.BlockMode != config.BlockModeNull && body.BlockMode != config.BlockModeNXDomain {
-		writeError(w, http.StatusBadRequest, "Ungültiger Block-Modus (erlaubt: null, nxdomain)")
+	if body.BlockMode != config.BlockModeNull && body.BlockMode != config.BlockModeNXDomain && body.BlockMode != config.BlockModePage {
+		writeError(w, http.StatusBadRequest, "Ungültiger Block-Modus (erlaubt: null, nxdomain, page)")
 		return
+	}
+
+	var normBlockPageIP string
+	if body.BlockPageIP != nil {
+		normBlockPageIP = strings.TrimSpace(*body.BlockPageIP)
+		if normBlockPageIP != "" {
+			ip := net.ParseIP(normBlockPageIP)
+			if ip == nil || ip.To4() == nil {
+				writeError(w, http.StatusBadRequest, "Sperrseiten-IP muss eine gültige IPv4-Adresse sein (oder leer)")
+				return
+			}
+			normBlockPageIP = ip.To4().String()
+		}
 	}
 
 	var normRouter string
@@ -2042,6 +2065,18 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			c.SmartUpstreamEnabled = *body.SmartUpstreamEnabled
 		}
 		c.BlockMode = body.BlockMode
+		if body.BlockPageIP != nil {
+			c.BlockPageIP = normBlockPageIP
+		}
+		if body.BlockPageURL != nil {
+			c.BlockPageURL = strings.TrimSpace(*body.BlockPageURL)
+		}
+		if body.ThreatDetectionEnabled != nil {
+			c.ThreatDetectionEnabled = *body.ThreatDetectionEnabled
+		}
+		if body.ThreatAutoBlock != nil {
+			c.ThreatAutoBlock = *body.ThreatAutoBlock
+		}
 		if body.BlockingEnabled != nil {
 			c.BlockingEnabled = *body.BlockingEnabled
 		}
@@ -2106,6 +2141,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.store.Snapshot()
+	if body.BlockPageIP != nil {
+		dnsserver.SetBlockPageIP(cfg.BlockPageIP)
+	}
 	if s.querylog != nil {
 		s.querylog.SetRetentionDays(cfg.QueryLogRetentionDays)
 	}
@@ -2130,6 +2168,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		"upstreams":                     cfg.Upstreams,
 		"smart_upstream_enabled":        cfg.SmartUpstreamEnabled,
 		"block_mode":                    cfg.BlockMode,
+		"block_page_ip":                 cfg.BlockPageIP,
+		"block_page_url":                cfg.BlockPageURL,
+		"threat_detection_enabled":      cfg.ThreatDetectionEnabled,
+		"threat_auto_block":             cfg.ThreatAutoBlock,
 		"blocking_enabled":              cfg.BlockingEnabled,
 		"cname_cloaking_enabled":        cfg.CNAMECloakingEnabled,
 		"dns_rebinding_protection":      cfg.DNSRebindingProtection,

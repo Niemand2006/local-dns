@@ -209,7 +209,23 @@ class LocalDnsApi(private val config: ServerConfig) {
 
     suspend fun fetchGroups(): List<GroupItem> = withContext(Dispatchers.IO) {
         val root = executeJson("GET", "/api/groups")
-        val arr = root.optJSONArray("groups") ?: return@withContext emptyList()
+        parseGroups(root)
+    }
+
+    suspend fun pauseGroup(groupId: String, minutes: Int): List<GroupItem> = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(groupId, "UTF-8")
+        val root = executeJson("POST", "/api/groups/$encoded/pause", JSONObject().put("minutes", minutes))
+        parseGroups(root)
+    }
+
+    suspend fun setGroupFocus(groupId: String, minutes: Int): List<GroupItem> = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(groupId, "UTF-8")
+        val root = executeJson("POST", "/api/groups/$encoded/focus", JSONObject().put("minutes", minutes))
+        parseGroups(root)
+    }
+
+    private fun parseGroups(root: JSONObject): List<GroupItem> {
+        val arr = root.optJSONArray("groups") ?: return emptyList()
         val out = ArrayList<GroupItem>(arr.length())
         for (i in 0 until arr.length()) {
             val g = arr.optJSONObject(i) ?: continue
@@ -218,30 +234,40 @@ class LocalDnsApi(private val config: ServerConfig) {
                     id = g.optString("id"),
                     name = g.optString("name"),
                     bypassBlocklists = g.optBoolean("bypass_blocklists", false),
-                    bypassUntil = g.optString("bypass_until")
+                    bypassUntil = g.optString("bypass_until"),
+                    focusUntil = g.optString("focus_until")
+                )
+            )
+        }
+        return out
+    }
+
+    suspend fun fetchUptime(): List<UptimeItem> = withContext(Dispatchers.IO) {
+        val root = executeJson("GET", "/api/uptime")
+        val arr = root.optJSONArray("targets") ?: return@withContext emptyList()
+        val out = ArrayList<UptimeItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val t = arr.optJSONObject(i) ?: continue
+            out.add(
+                UptimeItem(
+                    id = t.optString("id"),
+                    name = t.optString("name").ifBlank { t.optString("host") },
+                    host = t.optString("host"),
+                    port = t.optInt("port", 80),
+                    mac = t.optString("mac"),
+                    up = t.optBoolean("up", false),
+                    checked = t.optBoolean("checked", false),
+                    latencyMs = t.optLong("latency_ms", 0L),
+                    uptimePct = t.optDouble("uptime_pct", 0.0)
                 )
             )
         }
         out
     }
 
-    suspend fun pauseGroup(groupId: String, minutes: Int): List<GroupItem> = withContext(Dispatchers.IO) {
-        val encoded = URLEncoder.encode(groupId, "UTF-8")
-        val root = executeJson("POST", "/api/groups/$encoded/pause", JSONObject().put("minutes", minutes))
-        val arr = root.optJSONArray("groups") ?: return@withContext emptyList()
-        val out = ArrayList<GroupItem>(arr.length())
-        for (i in 0 until arr.length()) {
-            val g = arr.optJSONObject(i) ?: continue
-            out.add(
-                GroupItem(
-                    id = g.optString("id"),
-                    name = g.optString("name"),
-                    bypassBlocklists = g.optBoolean("bypass_blocklists", false),
-                    bypassUntil = g.optString("bypass_until")
-                )
-            )
-        }
-        out
+    suspend fun sendWoL(mac: String): String = withContext(Dispatchers.IO) {
+        val root = executeJson("POST", "/api/uptime/wol", JSONObject().put("mac", mac.trim()))
+        root.optString("message").ifBlank { "Wake-on-LAN Paket an $mac gesendet" }
     }
 
     suspend fun fetchClusterSummary(): ClusterSummary = withContext(Dispatchers.IO) {

@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -25,6 +27,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URI
 import java.nio.ByteBuffer
 
 /**
@@ -56,6 +63,47 @@ class LocalDnsVpnService : VpnService() {
         ensureNotificationChannel()
         startForeground(NOTIF_ID, buildNotification(dohUrl))
 
+        if (cfg.homeWifiAutoPause) {
+            scope.launch {
+                if (isOnHomeLanWifi(cfg.serverUrl)) {
+                    _isRunning.value = false
+                    _status.value = "Im Heim-WLAN automatisch pausiert"
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@launch
+                }
+                establishTunnel(cfg, dohUrl)
+            }
+            return
+        }
+        establishTunnel(cfg, dohUrl)
+    }
+
+    private fun isOnHomeLanWifi(serverUrl: String): Boolean {
+        val raw = serverUrl.trim()
+        if (raw.isBlank()) return false
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
+
+        return try {
+            val normalized = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "http://$raw"
+            val uri = URI(normalized)
+            val host = uri.host ?: return false
+            val port = if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80
+            val addr = InetAddress.getByName(host)
+            if (addr !is Inet4Address || !addr.isSiteLocalAddress) return false
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(addr, port), 600)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun establishTunnel(cfg: de.localdns.app.data.ServerConfig, dohUrl: String) {
         try {
             val builder = Builder()
                 .setSession("LocalDNS DoH Tunnel")
@@ -66,6 +114,13 @@ class LocalDnsVpnService : VpnService() {
 
             // Exclude ourselves so our own HTTPS DoH requests bypass the TUN interface cleanly.
             runCatching { builder.addDisallowedApplication(packageName) }
+
+            // User-configured Split-Tunneling exclusions (comma/semicolon/newline/whitespace separated package names).
+            cfg.splitTunnelPackages
+                .split(Regex("[,;\\s]+"))
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != packageName }
+                .forEach { pkg -> runCatching { builder.addDisallowedApplication(pkg) } }
 
             tunFd?.close()
             tunFd = builder.establish() ?: run {
