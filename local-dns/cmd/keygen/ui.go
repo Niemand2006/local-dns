@@ -111,6 +111,7 @@ func (s *keygenUIServer) stateSnapshot() map[string]any {
 
 	proFeatures, proLimits := license.DefaultTierFeatures(license.TierPro)
 	bizFeatures, bizLimits := license.DefaultTierFeatures(license.TierBusiness)
+	ownerFeatures, ownerLimits := license.DefaultTierFeatures(license.TierOwner)
 
 	hasKey := false
 	pubHex := ""
@@ -137,6 +138,8 @@ func (s *keygenUIServer) stateSnapshot() map[string]any {
 		"default_pro_limits":        proLimits,
 		"default_business_features": bizFeatures,
 		"default_business_limits":   bizLimits,
+		"default_owner_features":    ownerFeatures,
+		"default_owner_limits":      ownerLimits,
 	}
 }
 
@@ -248,7 +251,7 @@ func (s *keygenUIServer) handleSign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tier := strings.ToLower(strings.TrimSpace(body.Tier))
-	if tier != license.TierPro && tier != license.TierBusiness {
+	if tier != license.TierPro && tier != license.TierBusiness && tier != license.TierOwner {
 		tier = license.TierPro
 	}
 	defFeatures, defLimits := license.DefaultTierFeatures(tier)
@@ -307,7 +310,7 @@ func (s *keygenUIServer) handleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tier := strings.ToLower(strings.TrimSpace(body.Tier))
-	if tier != license.TierPro && tier != license.TierBusiness {
+	if tier != license.TierPro && tier != license.TierBusiness && tier != license.TierOwner {
 		tier = license.TierPro
 	}
 	prefix := strings.ToUpper(strings.TrimSpace(body.Prefix))

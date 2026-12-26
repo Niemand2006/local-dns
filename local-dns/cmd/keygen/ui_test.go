@@ -113,4 +113,27 @@ func TestKeygenUIEndToEnd(t *testing.T) {
 		}
 		seen[line] = true
 	}
+
+	// Sign and verify owner key
+	ownerSignRec := postJSON("/api/sign", map[string]any{"tier": "owner", "email": "owner@local"})
+	if ownerSignRec.Code != http.StatusOK {
+		t.Fatalf("owner sign failed: %d %s", ownerSignRec.Code, ownerSignRec.Body.String())
+	}
+	var ownerSignOut struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(ownerSignRec.Body.Bytes(), &ownerSignOut); err != nil {
+		t.Fatal(err)
+	}
+	ownerVerRec := postJSON("/api/verify", map[string]any{"license": ownerSignOut.Key})
+	var ownerVerOut struct {
+		Valid  bool `json:"valid"`
+		Status struct {
+			IsOwner bool   `json:"is_owner"`
+			Tier    string `json:"tier"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(ownerVerRec.Body.Bytes(), &ownerVerOut); err != nil || !ownerVerOut.Valid || !ownerVerOut.Status.IsOwner || ownerVerOut.Status.Tier != "owner" {
+		t.Fatalf("expected valid owner verify result, got %s", ownerVerRec.Body.String())
+	}
 }

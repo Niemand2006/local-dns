@@ -50,8 +50,8 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, `Verwendung:
   keygen ui     [-addr 127.0.0.1:8787] [-key license-private.key] [-no-open]
   keygen init   [-out license-private.key] [-force]
-  keygen sign   -key license-private.key [-tier pro|business] [-email ...] [-id ...] [-expires YYYY-MM-DD] [-features a,b]
-  keygen batch  -key license-private.key [-tier pro|business] [-count 500] [-prefix LDNS] [-expires YYYY-MM-DD] [-out license-keys-pro.txt]
+  keygen sign   -key license-private.key [-tier owner|pro|business] [-email ...] [-id ...] [-expires YYYY-MM-DD] [-features a,b]
+  keygen batch  -key license-private.key [-tier owner|pro|business] [-count 500] [-prefix LDNS] [-expires YYYY-MM-DD] [-out license-keys-pro.txt]
   keygen verify -pub <64-hex-chars> -license <LDNS1...>`)
 }
 
@@ -120,7 +120,7 @@ func randomHex(n int) string {
 func runSign(args []string) error {
 	fs := flag.NewFlagSet("sign", flag.ContinueOnError)
 	keyPath := fs.String("key", "license-private.key", "Pfad zum Ed25519 Private Key")
-	tier := fs.String("tier", license.TierPro, "Lizenz-Stufe: pro oder business")
+	tier := fs.String("tier", license.TierPro, "Lizenz-Stufe: owner, pro oder business")
 	email := fs.String("email", "", "Optionaler Inhaber / E-Mail")
 	id := fs.String("id", "", "Optionale Lizenz-ID")
 	expires := fs.String("expires", "", "Ablaufdatum YYYY-MM-DD (leer = Lifetime)")
@@ -155,7 +155,7 @@ func runSign(args []string) error {
 func runBatch(args []string) error {
 	fs := flag.NewFlagSet("batch", flag.ContinueOnError)
 	keyPath := fs.String("key", "license-private.key", "Pfad zum Ed25519 Private Key")
-	tier := fs.String("tier", license.TierPro, "Lizenz-Stufe: pro oder business")
+	tier := fs.String("tier", license.TierPro, "Lizenz-Stufe: owner, pro oder business")
 	count := fs.Int("count", 500, "Anzahl zu erzeugender Keys")
 	prefix := fs.String("prefix", "LDNS", "ID-Präfix")
 	expires := fs.String("expires", "", "Ablaufdatum YYYY-MM-DD (leer = Lifetime)")

@@ -1039,15 +1039,19 @@
             const d = await apiFetch("/api/license");
             const st = d.status || {};
             const badge = document.getElementById("lic-tier-badge");
-            const tierLabel = st.tier === "business" ? "Business" : (st.tier === "pro" ? "Pro" : "Free");
+            const isOwner = Boolean(st.active && (st.is_owner || st.tier === "owner"));
+            const tierLabel = isOwner ? "Owner" : (st.tier === "business" ? "Business" : (st.tier === "pro" ? "Pro" : "Free"));
             badge.textContent = st.active ? tierLabel : (st.expired ? "Abgelaufen" : "Free");
             badge.className = st.active ? "badge badge-ok" : (st.expired ? "badge badge-warn" : "badge badge-muted");
             const lines = [];
             if (d.key_preview) lines.push("Aktiver Key: <code>" + esc(d.key_preview) + "</code>");
             if (st.active) {
+              if (isOwner) {
+                lines.push("<strong>Owner-Status aktiv</strong> — Voller, unbegrenzter Zugriff auf alle aktuellen und künftigen Funktionen.");
+              }
               if (st.license_id) lines.push("ID: <strong>" + esc(st.license_id) + "</strong>");
               if (st.holder) lines.push("Inhaber: " + esc(st.holder));
-              lines.push("Gültig bis: <strong>" + (st.expires_at ? esc(st.expires_at) : "Lifetime") + "</strong>" + (st.in_grace_period ? ' <span class="badge badge-warn">Kulanzzeit</span>' : ""));
+              lines.push("Gültig bis: <strong>" + ((isOwner || !st.expires_at) ? "Lifetime" : esc(st.expires_at)) + "</strong>" + (st.in_grace_period ? ' <span class="badge badge-warn">Kulanzzeit</span>' : ""));
               if (Array.isArray(st.features) && st.features.length) {
                 lines.push("Features: " + st.features.map((f) => '<code>' + esc(f) + '</code>').join(" "));
               }

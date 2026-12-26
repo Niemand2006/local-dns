@@ -21,6 +21,7 @@ const (
 	TierFree     = "free"
 	TierPro      = "pro"
 	TierBusiness = "business"
+	TierOwner    = "owner"
 
 	// GracePeriod allows timed licenses to keep working for 14 days after expiry so DNS never drops abruptly.
 	GracePeriod = 14 * 24 * time.Hour
@@ -54,7 +55,8 @@ type Claims struct {
 // Status describes the evaluated license state returned to the Web UI and API.
 type Status struct {
 	Active              bool     `json:"active"`
-	Tier                string   `json:"tier"` // "free", "pro", "business"
+	Tier                string   `json:"tier"` // "free", "pro", "business", "owner"
+	IsOwner             bool     `json:"is_owner,omitempty"`
 	Enforced            bool     `json:"enforced"`
 	PublicKeyConfigured bool     `json:"public_key_configured"`
 	KeyPresent          bool     `json:"key_present"`
@@ -89,6 +91,15 @@ func ActivePublicKey() (ed25519.PublicKey, bool) {
 // DefaultTierFeatures returns the recommended default features and limits for a given tier.
 func DefaultTierFeatures(tier string) ([]string, Limits) {
 	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case TierOwner:
+		return []string{"*"}, Limits{
+			MaxDeployTargets: -1,
+			MaxCertificates:  -1,
+			MaxGroups:        -1,
+			MaxClusterPeers:  -1,
+			MaxUptimeTargets: -1,
+			MaxLogDays:       -1,
+		}
 	case TierBusiness:
 		return []string{
 				"multi_cert",
@@ -135,7 +146,7 @@ func Sign(claims Claims, priv ed25519.PrivateKey) (string, error) {
 		return "", errors.New("ungültiger Ed25519 Private Key")
 	}
 	tier := strings.ToLower(strings.TrimSpace(claims.Tier))
-	if tier != TierPro && tier != TierBusiness {
+	if tier != TierPro && tier != TierBusiness && tier != TierOwner {
 		tier = TierPro
 	}
 	claims.Tier = tier
@@ -218,7 +229,7 @@ func VerifyWithPublicKey(rawKey string, pub ed25519.PublicKey, now time.Time) (S
 	}
 
 	tier := strings.ToLower(strings.TrimSpace(claims.Tier))
-	if tier != TierPro && tier != TierBusiness {
+	if tier != TierPro && tier != TierBusiness && tier != TierOwner {
 		tier = TierPro
 	}
 
@@ -228,6 +239,21 @@ func VerifyWithPublicKey(rawKey string, pub ed25519.PublicKey, now time.Time) (S
 	st.ExpiresAt = claims.ExpiresAt
 	st.Features = append([]string(nil), claims.Features...)
 	st.Limits = claims.Limits
+
+	if tier == TierOwner {
+		st.IsOwner = true
+		st.Active = true
+		st.Tier = TierOwner
+		st.Limits = Limits{
+			MaxDeployTargets: -1,
+			MaxCertificates:  -1,
+			MaxGroups:        -1,
+			MaxClusterPeers:  -1,
+			MaxUptimeTargets: -1,
+			MaxLogDays:       -1,
+		}
+		return st, nil
+	}
 
 	expTime, hasExp, err := parseExpiry(claims.ExpiresAt)
 	if err != nil {
@@ -291,16 +317,26 @@ func (s Status) HasFeature(feature string) bool {
 	if !s.Active {
 		return false
 	}
-	if s.Tier == TierBusiness {
+	if s.IsOwner || s.Tier == TierOwner || s.Tier == TierBusiness {
 		return true
 	}
 	want := strings.ToLower(strings.TrimSpace(feature))
 	for _, f := range s.Features {
-		if strings.ToLower(strings.TrimSpace(f)) == want {
+		cur := strings.ToLower(strings.TrimSpace(f))
+		if cur == "*" || cur == want {
 			return true
 		}
 	}
 	return false
+}
+
+// WithinLimit reports whether currentCount is allowed under freeLimit or the active license.
+// Owners and unenforced (Sanfter Start) installations are never restricted.
+func (s Status) WithinLimit(currentCount, freeLimit int) bool {
+	if !s.Enforced || (s.Active && (s.IsOwner || s.Tier == TierOwner)) || freeLimit <= 0 {
+		return true
+	}
+	return currentCount < freeLimit
 }
 
 // MaskKey returns a short non-sensitive preview of a license key for UI display.

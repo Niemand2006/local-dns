@@ -117,3 +117,33 @@ func TestEvaluateSoftStartHasFeature(t *testing.T) {
 		t.Fatal("expected HasFeature to return true when Enforced=false")
 	}
 }
+
+func TestOwnerKeyFullAccessWhenEnforced(t *testing.T) {
+	pub, priv := mustKeypair(t)
+	features, limits := DefaultTierFeatures(TierOwner)
+	key, err := Sign(Claims{
+		ID:        "OWNER-001",
+		Tier:      TierOwner,
+		Email:     "owner@example.de",
+		ExpiresAt: "2020-01-01", // owner keys remain valid lifetime
+		Features:  features,
+		Limits:    limits,
+	}, priv)
+	if err != nil {
+		t.Fatalf("Sign owner failed: %v", err)
+	}
+	st, err := VerifyWithPublicKey(key, pub, time.Now())
+	if err != nil {
+		t.Fatalf("VerifyWithPublicKey owner failed: %v", err)
+	}
+	if !st.Active || !st.IsOwner || st.Tier != TierOwner || st.Limits.MaxClusterPeers != -1 {
+		t.Fatalf("unexpected owner status: %+v", st)
+	}
+	st.Enforced = true
+	if !st.HasFeature("future_pro_feature") || !st.WithinLimit(9999, 1) {
+		t.Fatalf("expected owner to bypass all enforced features and limits")
+	}
+	if _, err := VerifyWithPublicKey(key+"tamper", pub, time.Now()); err == nil {
+		t.Fatal("expected tampered owner key to fail verification")
+	}
+}

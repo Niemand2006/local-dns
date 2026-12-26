@@ -223,6 +223,7 @@
         <select id="sign-tier">
           <option value="pro">Pro</option>
           <option value="business">Business / MSP</option>
+          <option value="owner">Owner (Alles freigeschaltet / Unbegrenzt)</option>
         </select>
       </div>
       <div>
@@ -369,6 +370,14 @@
   }
 
   function applyTierDefaults(tier) {
+    if (tier === "owner") {
+      renderFeatureCheckboxes(ALL_FEATURES);
+      ["lim-deploy", "lim-certs", "lim-groups", "lim-peers", "lim-uptime", "lim-logdays"].forEach((id) => {
+        document.getElementById(id).value = -1;
+      });
+      document.getElementById("sign-expires").value = "";
+      return;
+    }
     const feats = tier === "business" ? appState.default_business_features : appState.default_pro_features;
     const lim = (tier === "business" ? appState.default_business_limits : appState.default_pro_limits) || {};
     renderFeatureCheckboxes(feats);
@@ -552,7 +561,9 @@
       box.classList.remove("hidden");
       const st = res.status || {};
       if (res.valid) {
-        box.innerHTML = `<span class="pill ok">Gültig</span><br><br>ID: <strong>${esc(st.license_id || "—")}</strong><br>Tarif: <strong>${esc(st.tier || "")}</strong><br>Inhaber: ${esc(st.holder || "—")}<br>Gültig bis: <strong>${esc(st.expires_at || "Lifetime")}</strong>${st.in_grace_period ? ' <span class="pill warn">Kulanzzeit</span>' : ""}<br>Features: ${(st.features || []).map((f) => `<code>${esc(f)}</code>`).join(" ") || "—"}`;
+        const tierLabel = (st.is_owner || st.tier === "owner") ? "Owner (Unbegrenzt)" : (st.tier || "");
+        const badgeText = (st.is_owner || st.tier === "owner") ? "Owner" : "Gültig";
+        box.innerHTML = `<span class="pill ok">${badgeText}</span><br><br>ID: <strong>${esc(st.license_id || "—")}</strong><br>Tarif: <strong>${esc(tierLabel)}</strong><br>Inhaber: ${esc(st.holder || "—")}<br>Gültig bis: <strong>${esc((st.is_owner || st.tier === "owner") ? "Lifetime" : (st.expires_at || "Lifetime"))}</strong>${st.in_grace_period ? ' <span class="pill warn">Kulanzzeit</span>' : ""}<br>Features: ${(st.features || []).map((f) => `<code>${esc(f)}</code>`).join(" ") || "—"}`;
       } else {
         box.innerHTML = `<span class="pill danger">Ungültig</span> ${esc(res.error || st.error || "Signatur oder Datum ungültig")}`;
       }
