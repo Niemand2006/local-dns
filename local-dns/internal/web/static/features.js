@@ -1026,6 +1026,77 @@
         refreshTOTP();
       }
 
+      // 4b. Settings: Offline-Lizenzkey (Ed25519 — Sanfter Start)
+      if (settingsView && !document.getElementById("license-settings-card")) {
+        const lCard = document.createElement("article");
+        lCard.className = "card";
+        lCard.id = "license-settings-card";
+        lCard.style.marginTop = "16px";
+        lCard.innerHTML = '<div class="card-header"><h3>Lizenz (Offline-Key)</h3><span class="badge badge-muted" id="lic-tier-badge">Free</span></div><p class="muted card-desc">Offline Ed25519-Lizenzprüfung — kein Lizenzserver, kein Phone-Home. <strong>Sanfter Start aktiv:</strong> Alle Funktionen sind aktuell frei nutzbar.</p><div id="lic-status-box" class="muted" style="margin-bottom:10px;font-size:13px">Lade Lizenzstatus…</div><div class="field"><label for="license-key-input">Offline-Lizenzkey (<code>LDNS1.…</code>)</label><textarea id="license-key-input" rows="2" placeholder="LDNS1.eyJ…"></textarea></div><div class="field-actions" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary" id="btn-lic-save">Lizenzkey aktivieren</button><button type="button" class="btn btn-danger hidden" id="btn-lic-delete">Lizenz entfernen</button><a id="btn-lic-buy" class="btn btn-secondary hidden" target="_blank" rel="noopener noreferrer">Pro-Key holen</a></div>';
+        settingsView.appendChild(lCard);
+        const loadLicense = async () => {
+          try {
+            const d = await apiFetch("/api/license");
+            const st = d.status || {};
+            const badge = document.getElementById("lic-tier-badge");
+            const tierLabel = st.tier === "business" ? "Business" : (st.tier === "pro" ? "Pro" : "Free");
+            badge.textContent = st.active ? tierLabel : (st.expired ? "Abgelaufen" : "Free");
+            badge.className = st.active ? "badge badge-ok" : (st.expired ? "badge badge-warn" : "badge badge-muted");
+            const lines = [];
+            if (d.key_preview) lines.push("Aktiver Key: <code>" + esc(d.key_preview) + "</code>");
+            if (st.active) {
+              if (st.license_id) lines.push("ID: <strong>" + esc(st.license_id) + "</strong>");
+              if (st.holder) lines.push("Inhaber: " + esc(st.holder));
+              lines.push("Gültig bis: <strong>" + (st.expires_at ? esc(st.expires_at) : "Lifetime") + "</strong>" + (st.in_grace_period ? ' <span class="badge badge-warn">Kulanzzeit</span>' : ""));
+              if (Array.isArray(st.features) && st.features.length) {
+                lines.push("Features: " + st.features.map((f) => '<code>' + esc(f) + '</code>').join(" "));
+              }
+            } else if (st.error) {
+              lines.push('<span style="color:#f59e0b">' + esc(st.error) + '</span>');
+            } else if (!st.public_key_configured) {
+              lines.push('Public Key noch nicht hinterlegt — lokal per <code>go run ./cmd/keygen init</code> erzeugen und per <code>LOCALDNS_LICENSE_PUBKEY</code> oder Build-Flag einbinden.');
+            } else {
+              lines.push("Kein Lizenzkey hinterlegt (Free-Modus, Sanfter Start aktiv).");
+            }
+            document.getElementById("lic-status-box").innerHTML = lines.join("<br>");
+            document.getElementById("btn-lic-delete").classList.toggle("hidden", !d.has_key);
+            const buyLink = document.getElementById("btn-lic-buy");
+            if (d.checkout_url) {
+              buyLink.href = d.checkout_url;
+              buyLink.classList.remove("hidden");
+            } else {
+              buyLink.classList.add("hidden");
+            }
+          } catch (_) {}
+        };
+        lCard.querySelector("#btn-lic-save").addEventListener("click", async () => {
+          const val = (document.getElementById("license-key-input").value || "").trim();
+          if (!val) {
+            notify("Bitte einen LDNS1-Lizenzkey eingeben", "error");
+            return;
+          }
+          try {
+            await apiFetch("/api/license", { method: "PUT", body: { license_key: val } });
+            document.getElementById("license-key-input").value = "";
+            notify("Lizenzkey gespeichert", "success");
+            loadLicense();
+          } catch (err) {
+            notify("Lizenzkey ungültig: " + err.message, "error");
+          }
+        });
+        lCard.querySelector("#btn-lic-delete").addEventListener("click", async () => {
+          if (!confirm("Gespeicherten Lizenzkey wirklich entfernen?")) return;
+          try {
+            await apiFetch("/api/license", { method: "DELETE" });
+            notify("Lizenzkey entfernt", "success");
+            loadLicense();
+          } catch (err) {
+            notify("Fehler: " + err.message, "error");
+          }
+        });
+        loadLicense();
+      }
+
       // 5. Certificates: Auto-Deploy Wartungsfenster (03:00–05:00)
       const certViewEl = document.getElementById("view-certificates");
       if (certViewEl && !document.getElementById("deploy-window-card")) {

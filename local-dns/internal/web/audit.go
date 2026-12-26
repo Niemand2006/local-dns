@@ -46,7 +46,7 @@ func newConfigAuditTracker(initial config.Config) *configAuditTracker {
 
 func isSecretKey(key string) bool {
 	k := strings.ToLower(key)
-	for _, needle := range []string{"password", "token", "secret", "hash", "webhook", "apikey", "api_key"} {
+	for _, needle := range []string{"password", "token", "secret", "hash", "webhook", "apikey", "api_key", "license_key"} {
 		if strings.Contains(k, needle) {
 			return true
 		}

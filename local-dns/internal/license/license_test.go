@@ -1,0 +1,119 @@
+package license
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"strings"
+	"testing"
+	"time"
+)
+
+func mustKeypair(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub, priv
+}
+
+func TestSignAndVerifyLifetimePro(t *testing.T) {
+	pub, priv := mustKeypair(t)
+	features, limits := DefaultTierFeatures(TierPro)
+	key, err := Sign(Claims{
+		ID:       "LIC-2026-0001",
+		Tier:     TierPro,
+		Email:    "user@example.de",
+		Features: features,
+		Limits:   limits,
+	}, priv)
+	if err != nil {
+		t.Fatalf("Sign failed: %v", err)
+	}
+	if !strings.HasPrefix(key, "LDNS1.") {
+		t.Fatalf("expected LDNS1. prefix, got %q", key)
+	}
+
+	st, err := VerifyWithPublicKey(key, pub, time.Now())
+	if err != nil {
+		t.Fatalf("VerifyWithPublicKey failed: %v", err)
+	}
+	if !st.Active || st.Tier != TierPro || st.ExpiresAt != "" || st.Holder != "user@example.de" {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+}
+
+func TestTimedLicenseAndGracePeriod(t *testing.T) {
+	pub, priv := mustKeypair(t)
+	key, err := Sign(Claims{
+		ID:        "LIC-BIZ-1",
+		Tier:      TierBusiness,
+		ExpiresAt: "2026-06-30",
+	}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Before expiry
+	st, err := VerifyWithPublicKey(key, pub, time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC))
+	if err != nil || !st.Active || st.InGracePeriod || st.Tier != TierBusiness {
+		t.Fatalf("expected active business key before expiry, got %+v err=%v", st, err)
+	}
+
+	// Within 14-day grace period
+	st, err = VerifyWithPublicKey(key, pub, time.Date(2026, 7, 5, 12, 0, 0, 0, time.UTC))
+	if err != nil || !st.Active || !st.InGracePeriod || st.Tier != TierBusiness {
+		t.Fatalf("expected active grace-period status, got %+v err=%v", st, err)
+	}
+
+	// Past 14-day grace period
+	st, err = VerifyWithPublicKey(key, pub, time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC))
+	if err == nil || st.Active || !st.Expired || st.Tier != TierFree {
+		t.Fatalf("expected expired free status past grace period, got %+v err=%v", st, err)
+	}
+}
+
+func TestRejectTamperedWrongKeyAndMalformed(t *testing.T) {
+	pub, priv := mustKeypair(t)
+	otherPub, _ := mustKeypair(t)
+	key, err := Sign(Claims{ID: "LIC-T", Tier: TierPro}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Tamper 1 char inside payload
+	parts := strings.Split(key, ".")
+	b := []byte(parts[1])
+	if b[len(b)-1] == 'A' {
+		b[len(b)-1] = 'B'
+	} else {
+		b[len(b)-1] = 'A'
+	}
+	tampered := parts[0] + "." + string(b) + "." + parts[2]
+	if _, err := VerifyWithPublicKey(tampered, pub, time.Now()); err == nil {
+		t.Fatal("expected tampered key to fail verification")
+	}
+
+	// Wrong public key
+	if _, err := VerifyWithPublicKey(key, otherPub, time.Now()); err == nil {
+		t.Fatal("expected wrong public key to fail verification")
+	}
+
+	// Malformed inputs
+	for _, bad := range []string{"", "INVALID", "LDNS2.a.b", "LDNS1.onlytwo"} {
+		if _, err := VerifyWithPublicKey(bad, pub, time.Now()); err == nil {
+			t.Fatalf("expected malformed key %q to fail", bad)
+		}
+	}
+}
+
+func TestEvaluateSoftStartHasFeature(t *testing.T) {
+	t.Setenv("LOCALDNS_LICENSE_PUBKEY", "")
+	st := Evaluate("", time.Now())
+	if st.Enforced {
+		t.Fatal("expected Sanfter Start (Enforced=false)")
+	}
+	if !st.HasFeature("cluster_sync") || !st.HasFeature("anything") {
+		t.Fatal("expected HasFeature to return true when Enforced=false")
+	}
+}

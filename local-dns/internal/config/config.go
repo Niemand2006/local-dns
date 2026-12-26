@@ -755,6 +755,8 @@ type Config struct {
 	UptimeTargets            []UptimeTarget       `json:"uptime_targets,omitempty"`
 	MQTT                     MQTTConfig           `json:"mqtt"`
 	Auth                     AuthConfig           `json:"auth"`
+	LicenseKey               string               `json:"license_key,omitempty"`
+	LicenseCheckoutURL       string               `json:"license_checkout_url,omitempty"`
 }
 
 // IsBlockingActive returns true if global blocklists are enabled and not currently paused.

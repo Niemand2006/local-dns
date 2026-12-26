@@ -6,6 +6,7 @@ config.json
 certs/
 local-dns/certs/
 *.key
+license-keys*.txt
 *.pem
 *.crt
 *.p12

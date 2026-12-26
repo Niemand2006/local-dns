@@ -1,0 +1,79 @@
+package web
+
+import (
+	"net/http"
+	"strings"
+	"time"
+
+	"local-dns/internal/config"
+	"local-dns/internal/license"
+)
+
+func (s *Server) handleGetLicense(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Snapshot()
+	st := license.Evaluate(cfg.LicenseKey, time.Now())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       st,
+		"checkout_url": strings.TrimSpace(cfg.LicenseCheckoutURL),
+		"has_key":      strings.TrimSpace(cfg.LicenseKey) != "",
+		"key_preview":  license.MaskKey(cfg.LicenseKey),
+	})
+}
+
+func (s *Server) handleSetLicense(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		LicenseKey  *string `json:"license_key,omitempty"`
+		CheckoutURL *string `json:"checkout_url,omitempty"`
+		ClearKey    bool    `json:"clear_key,omitempty"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if body.LicenseKey != nil && strings.TrimSpace(*body.LicenseKey) != "" {
+		trimmed := strings.TrimSpace(*body.LicenseKey)
+		st := license.Evaluate(trimmed, time.Now())
+		if st.PublicKeyConfigured && !st.Active {
+			writeError(w, http.StatusBadRequest, st.Error)
+			return
+		}
+		if err := s.store.Update(func(c *config.Config) error {
+			c.LicenseKey = trimmed
+			if body.CheckoutURL != nil {
+				c.LicenseCheckoutURL = strings.TrimSpace(*body.CheckoutURL)
+			}
+			return nil
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.handleGetLicense(w, r)
+		return
+	}
+
+	if err := s.store.Update(func(c *config.Config) error {
+		if body.ClearKey {
+			c.LicenseKey = ""
+		}
+		if body.CheckoutURL != nil {
+			c.LicenseCheckoutURL = strings.TrimSpace(*body.CheckoutURL)
+		}
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.handleGetLicense(w, r)
+}
+
+func (s *Server) handleDeleteLicense(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.Update(func(c *config.Config) error {
+		c.LicenseKey = ""
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.handleGetLicense(w, r)
+}
