@@ -26,7 +26,8 @@ Das Frontend unter `static/` wird über `//go:embed` direkt in die Go-Binary ein
 - **`systemlog.go`** (~68 Z.) — `/api/logs`, `/api/logs/download` & `/api/logs/clear` für den System-Log-Viewer.
 - **`query_features.go`** (~400 Z.) — `/api/temp-allows*` (temporäre Freigaben), `/api/clients/stats` (Geräte-Detailansicht), Query-Filter-Parser & `/api/queries/stream` (SSE-Live-Stream mit `ResponseController`-Deadlines, Per-IP-Limit & Reset bei Reload/Shutdown).
 - **`backups.go`** (~128 Z.) — `/api/backups*` (Auto-Backup-Zeitplan, Rotation, manueller Snapshot, Download, 1-Klick-Restore & Löschen).
-- **`api_tokens.go`** — Scoped Bearer API-Tokens (`/api/auth/tokens*`, SHA-256 gehasht in `AuthConfig.APITokens`, Scope-Prüfung `read:status`, `read:queries`, `write:pause`, `write:temp-allow`).
+- **`budgets.go`** — Tageskontingente (`GET /api/groups/budgets`, `PUT /api/groups/{id}/budgets`, `POST /api/groups/{id}/budgets/{budgetId}/bonus`, `POST /api/groups/{id}/budgets/{budgetId}/reset`) & `syncPauseToCluster` (`cluster_sync`-Antwortfeld).
+- **`api_tokens.go`** — Scoped Bearer API-Tokens (`/api/auth/tokens*`, SHA-256 gehasht in `AuthConfig.APITokens`, Scope-Prüfung `read:status` inkl. `/api/groups/budgets`, `read:queries`, `write:pause` inkl. Gruppen-Pause/Focus/Budget-Bonus/Reset, `write:temp-allow`).
 - **`audit.go`** — Config-Audit-Log Ring-Buffer (`GET /api/audit`) & Snapshot-Diff (`GET /api/backups/diff?name=...`) mit Secret-Maskierung.
 - **`diagnose_client.go`** — 60s-Geräte-Diagnose (`GET /api/clients/diagnose?client=...&window_sec=60`, gruppiert nach Domain & Treffer-Quelle).
 - **`tls_verify.go`** — Live-TLS-Prüfung für Cert-Deploy-Ziele (`POST /api/tls/deploy/targets/{id}/verify` mit SHA-256-Abgleich).

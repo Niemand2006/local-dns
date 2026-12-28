@@ -82,6 +82,7 @@ type compiledGroupPolicy struct {
 	blockedDomains    map[string]string // normalized domain -> reason
 	allowedDomains    map[string]string // normalized domain -> reason
 	focusDomains      map[string]string // distraction domains blocked while focusUntil > now
+	timeBudgets       []compiledTimeBudget
 }
 
 type macPolicy struct {
@@ -106,6 +107,12 @@ type Manager struct {
 	refreshRunning bool
 	initialARPDone bool
 	onNewDevice    func(mac, ip, vendor, hostname string)
+
+	budgetMu          sync.Mutex
+	budgetUsage       map[string]*budgetUsageEntry
+	budgetFilePath    string
+	budgetDirty       bool
+	onBudgetExhausted func(groupName, budgetName string, usedMin, limitMin int)
 }
 
 // SetOnNewDevice registers a callback invoked once when a previously unseen LAN MAC appears after startup.
@@ -125,6 +132,7 @@ func NewManager(store *config.Store) *Manager {
 		compiledGroups: make(map[string]compiledGroupPolicy),
 		policies:       make(map[string]macPolicy),
 		seenByKey:      make(map[string]*seenRecord),
+		budgetUsage:    make(map[string]*budgetUsageEntry),
 	}
 }
 
@@ -181,6 +189,7 @@ func (m *Manager) Rebuild() {
 			blockedDomains:    make(map[string]string),
 			allowedDomains:    make(map[string]string),
 			focusDomains:      make(map[string]string),
+			timeBudgets:       compileTimeBudgets(grp.TimeBudgets),
 		}
 		if grp.FocusUntil != "" {
 			if ft, err := time.Parse(time.RFC3339, grp.FocusUntil); err == nil {
@@ -297,7 +306,7 @@ func (m *Manager) EvaluateForGroupIDs(clientIP, clientName string, groupIDs []st
 
 	decision.Client.GroupIDs = pol.groupIDs
 	decision.Client.GroupNames = pol.groupNames
-	applyPolicyAt(&decision, pol, normDomain, time.Now())
+	m.applyPolicyAt(&decision, pol, normDomain, time.Now(), true)
 	return decision
 }
 
@@ -445,7 +454,7 @@ func (m *Manager) EvaluateAt(clientIP string, domain string, now time.Time) Poli
 			decision.Client.Name = pol.deviceName
 			decision.Client.GroupIDs = pol.groupIDs
 			decision.Client.GroupNames = pol.groupNames
-			applyPolicyAt(&decision, pol, normDomain, now)
+			m.applyPolicyAt(&decision, pol, normDomain, now, true)
 		}
 	}
 	if decision.Client.Name == "" {
@@ -508,11 +517,11 @@ func (m *Manager) CheckForMACAt(mac string, domain string, now time.Time) Policy
 			GroupNames: append([]string(nil), pol.groupNames...),
 		},
 	}
-	applyPolicyAt(&decision, pol, normDomain, now)
+	m.applyPolicyAt(&decision, pol, normDomain, now, false)
 	return decision
 }
 
-func applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDomain string, now time.Time) {
+func (m *Manager) applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDomain string, now time.Time, countUsage bool) {
 	var (
 		wantSafeSearch bool
 		ytMode         string
@@ -524,7 +533,8 @@ func applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDomain string, n
 		if !grp.schedule.IsActiveAt(now) {
 			continue
 		}
-		if grp.bypassBlocklists || (!grp.bypassUntil.IsZero() && grp.bypassUntil.After(now)) {
+		grpBypassed := grp.bypassBlocklists || (!grp.bypassUntil.IsZero() && grp.bypassUntil.After(now))
+		if grpBypassed {
 			decision.BypassBlocklists = true
 		}
 		if len(grp.upstreams) > 0 {
@@ -577,6 +587,13 @@ func applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDomain string, n
 				decision.Blocked = true
 				decision.Reason = reason
 				decision.MatchedRule = matched
+			}
+		}
+		if !decision.Blocked && !decision.GroupAllowed && !grpBypassed && normDomain != "" && len(grp.timeBudgets) > 0 {
+			if bBlocked, bReason, bMatched := m.evaluateBudget(grp, normDomain, now, countUsage); bBlocked {
+				decision.Blocked = true
+				decision.Reason = bReason
+				decision.MatchedRule = bMatched
 			}
 		}
 	}

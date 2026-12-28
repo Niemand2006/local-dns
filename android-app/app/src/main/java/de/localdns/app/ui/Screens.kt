@@ -272,6 +272,8 @@ fun LocalDnsApp(
                     onPause = { vm.setPause(it) },
                     onPauseGroup = { g, m -> vm.pauseGroup(g, m) },
                     onFocusGroup = { g, m -> vm.toggleGroupFocus(g, m) },
+                    onBudgetBonus = { g, b -> vm.grantBudgetBonus(g, b, 15) },
+                    onBudgetReset = { g, b -> vm.resetBudget(g, b) },
                     onSelectProfile = { vm.selectProfile(it) },
                     onSendWoL = { mac, label -> vm.sendWoL(mac, label) },
                     onToggleVpn = onToggleVpn,
@@ -318,6 +320,8 @@ private fun DashboardScreen(
     onPause: (Int) -> Unit,
     onPauseGroup: (GroupItem, Int) -> Unit,
     onFocusGroup: (GroupItem, Int) -> Unit,
+    onBudgetBonus: (GroupItem, GroupBudgetStatus) -> Unit,
+    onBudgetReset: (GroupItem, GroupBudgetStatus) -> Unit,
     onSelectProfile: (String) -> Unit,
     onSendWoL: (String, String) -> Unit,
     onToggleVpn: (Boolean) -> Unit,
@@ -502,6 +506,45 @@ private fun DashboardScreen(
                                     }
                                     TextButton(onClick = { onPauseGroup(g, 60) }) {
                                         Text("1h", color = AccentCyan, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                        g.budgets.filter { it.enabled }.forEach { b ->
+                            val frac = (b.percentUsed / 100f).coerceIn(0f, 1f)
+                            val bColor = when {
+                                b.exhausted -> RoseDanger
+                                b.percentUsed >= 75f -> AmberWarn
+                                else -> AccentCyan
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${b.name} · ${b.usedMinutes}/${b.limitMinutes} Min." +
+                                            if (b.exhausted) " (gesperrt)" else "",
+                                        fontSize = 11.sp,
+                                        color = bColor
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { frac },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp),
+                                        color = bColor
+                                    )
+                                }
+                                TextButton(onClick = { onBudgetBonus(g, b) }) {
+                                    Text("+15m", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                if (b.exhausted) {
+                                    TextButton(onClick = { onBudgetReset(g, b) }) {
+                                        Text("Reset", color = EmeraldGreen, fontSize = 11.sp)
                                     }
                                 }
                             }

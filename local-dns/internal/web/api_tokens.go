@@ -46,7 +46,7 @@ func extractBearerToken(r *http.Request) string {
 func requiredScopeForRequest(method, path string) string {
 	if method == http.MethodGet {
 		switch path {
-		case "/api/status", "/api/stats/history", "/api/groups", "/api/devices", "/api/updater", "/api/cluster":
+		case "/api/status", "/api/stats/history", "/api/groups", "/api/groups/budgets", "/api/devices", "/api/updater", "/api/cluster":
 			return ScopeReadStatus
 		case "/api/queries", "/api/clients/stats", "/api/clients/diagnose":
 			return ScopeReadQueries
@@ -58,6 +58,16 @@ func requiredScopeForRequest(method, path string) string {
 			return ScopeWritePause
 		case "/api/temp-allows":
 			return ScopeWriteTempAllow
+		}
+		if strings.HasPrefix(path, "/api/groups/") {
+			rest := strings.TrimPrefix(path, "/api/groups/")
+			parts := strings.Split(rest, "/")
+			if len(parts) == 2 && parts[0] != "" && (parts[1] == "pause" || parts[1] == "focus") {
+				return ScopeWritePause
+			}
+			if len(parts) == 4 && parts[0] != "" && parts[1] == "budgets" && parts[2] != "" && (parts[3] == "bonus" || parts[3] == "reset") {
+				return ScopeWritePause
+			}
 		}
 	}
 	return ""

@@ -540,22 +540,37 @@ func parseClockMinutes(hhmm string) (int, bool) {
 	return h*60 + m, true
 }
 
+// GroupTimeBudget defines a daily usage quota (in minutes) for one or more services/domains in a group.
+type GroupTimeBudget struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Services          []string `json:"services,omitempty"`
+	CustomDomains     []string `json:"custom_domains,omitempty"`
+	DailyMinutes      int      `json:"daily_minutes"`
+	Enabled           bool     `json:"enabled"`
+	BonusDate         string   `json:"bonus_date,omitempty"`         // YYYY-MM-DD (server local time)
+	BonusMinutes      int      `json:"bonus_minutes,omitempty"`      // Extra minutes granted for BonusDate
+	ResetAt           string   `json:"reset_at,omitempty"`           // RFC3339: resets today's usage before this time (cluster-syncable)
+	NotifyOnExhausted bool     `json:"notify_on_exhausted,omitempty"`
+}
+
 // Group defines a device group with per-group blocked services, custom domains,
-// SafeSearch / YouTube Restricted Mode, and optional schedule.
+// SafeSearch / YouTube Restricted Mode, optional schedule, and daily time budgets.
 type Group struct {
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	Description       string         `json:"description,omitempty"`
-	BlockedServices   []string       `json:"blocked_services"`
-	CustomBlocked     []string       `json:"custom_blocked"`
-	CustomAllowed     []string       `json:"custom_allowed,omitempty"`
-	BypassBlocklists  bool           `json:"bypass_blocklists"`
-	BypassUntil       string         `json:"bypass_until,omitempty"` // RFC3339 temporary pause timestamp for dashboard quick-toggle
-	FocusUntil        string         `json:"focus_until,omitempty"`  // RFC3339 temporary focus/study mode timestamp (blocks distractions)
-	SafeSearch        bool           `json:"safe_search"`
-	YouTubeRestricted string         `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
-	Upstreams         []string       `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
-	Schedule          *GroupSchedule `json:"schedule,omitempty"`
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Description       string            `json:"description,omitempty"`
+	BlockedServices   []string          `json:"blocked_services"`
+	CustomBlocked     []string          `json:"custom_blocked"`
+	CustomAllowed     []string          `json:"custom_allowed,omitempty"`
+	BypassBlocklists  bool              `json:"bypass_blocklists"`
+	BypassUntil       string            `json:"bypass_until,omitempty"` // RFC3339 temporary pause timestamp for dashboard quick-toggle
+	FocusUntil        string            `json:"focus_until,omitempty"`  // RFC3339 temporary focus/study mode timestamp (blocks distractions)
+	SafeSearch        bool              `json:"safe_search"`
+	YouTubeRestricted string            `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
+	Upstreams         []string          `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
+	Schedule          *GroupSchedule    `json:"schedule,omitempty"`
+	TimeBudgets       []GroupTimeBudget `json:"time_budgets,omitempty"`
 }
 
 // Device identifies a LAN client by its MAC address and assigns it to one or more groups.
@@ -1558,6 +1573,123 @@ func ValidateTempAllowRule(r *TempAllowRule) error {
 	return nil
 }
 
+// ValidateTimeBudgets normalizes and validates daily time budgets for a group.
+func ValidateTimeBudgets(budgets []GroupTimeBudget) error {
+	if len(budgets) > 16 {
+		return errors.New("maximal 16 Zeitbudgets pro Gruppe erlaubt")
+	}
+	usedIDs := make(map[string]struct{}, len(budgets))
+	for i := range budgets {
+		b := &budgets[i]
+		b.ID = strings.TrimSpace(b.ID)
+		b.Name = strings.TrimSpace(b.Name)
+		if b.Name == "" {
+			b.Name = "Zeitbudget"
+		}
+		if len(b.Name) > 80 {
+			b.Name = b.Name[:80]
+		}
+		if b.DailyMinutes < 1 || b.DailyMinutes > 1440 {
+			return fmt.Errorf("Zeitbudget %q: Tageslimit muss zwischen 1 und 1440 Minuten liegen", b.Name)
+		}
+		if b.BonusMinutes < 0 {
+			b.BonusMinutes = 0
+		}
+		if b.BonusMinutes > 1440 {
+			b.BonusMinutes = 1440
+		}
+		b.BonusDate = strings.TrimSpace(b.BonusDate)
+		if b.BonusDate != "" {
+			if _, err := time.Parse("2006-01-02", b.BonusDate); err != nil {
+				b.BonusDate = ""
+				b.BonusMinutes = 0
+			}
+		} else {
+			b.BonusMinutes = 0
+		}
+		b.ResetAt = strings.TrimSpace(b.ResetAt)
+		if b.ResetAt != "" {
+			if t, err := time.Parse(time.RFC3339, b.ResetAt); err != nil {
+				b.ResetAt = ""
+			} else {
+				b.ResetAt = t.UTC().Format(time.RFC3339)
+			}
+		}
+
+		// Normalize & dedup services (lowercase trimmed).
+		if len(b.Services) > 0 {
+			seenSvc := make(map[string]struct{}, len(b.Services))
+			normSvc := make([]string, 0, len(b.Services))
+			for _, raw := range b.Services {
+				sid := strings.ToLower(strings.TrimSpace(raw))
+				if sid == "" {
+					continue
+				}
+				if _, dup := seenSvc[sid]; dup {
+					continue
+				}
+				seenSvc[sid] = struct{}{}
+				normSvc = append(normSvc, sid)
+			}
+			sort.Strings(normSvc)
+			b.Services = normSvc
+		} else {
+			b.Services = nil
+		}
+
+		// Normalize & dedup custom domains.
+		if len(b.CustomDomains) > 0 {
+			seenDom := make(map[string]struct{}, len(b.CustomDomains))
+			normDom := make([]string, 0, len(b.CustomDomains))
+			for _, raw := range b.CustomDomains {
+				d := NormalizeDomain(raw)
+				if d == "" {
+					continue
+				}
+				if _, dup := seenDom[d]; dup {
+					continue
+				}
+				seenDom[d] = struct{}{}
+				normDom = append(normDom, d)
+			}
+			sort.Strings(normDom)
+			b.CustomDomains = normDom
+		} else {
+			b.CustomDomains = nil
+		}
+
+		if len(b.Services) == 0 && len(b.CustomDomains) == 0 {
+			return fmt.Errorf("Zeitbudget %q: mindestens ein Dienst oder eine Domain erforderlich", b.Name)
+		}
+
+		// Ensure unique non-empty ID.
+		if b.ID == "" {
+			n := i + 1
+			for {
+				cand := fmt.Sprintf("tb-%d", n)
+				if _, exists := usedIDs[cand]; !exists {
+					b.ID = cand
+					break
+				}
+				n++
+			}
+		} else if _, dup := usedIDs[b.ID]; dup {
+			n := 2
+			base := b.ID
+			for {
+				cand := fmt.Sprintf("%s-%d", base, n)
+				if _, exists := usedIDs[cand]; !exists {
+					b.ID = cand
+					break
+				}
+				n++
+			}
+		}
+		usedIDs[b.ID] = struct{}{}
+	}
+	return nil
+}
+
 // ValidateConditionalForward normalizes and validates a conditional forwarding rule.
 func ValidateConditionalForward(cf *ConditionalForward) error {
 	d := NormalizeDomain(cf.Domain)
@@ -2077,7 +2209,7 @@ func ValidateClusterConfig(c *ClusterConfig) error {
 	c.SiteLabel = strings.TrimSpace(c.SiteLabel)
 	c.SharedSecret = strings.TrimSpace(c.SharedSecret)
 	c.PrimaryURL = strings.TrimRight(strings.TrimSpace(c.PrimaryURL), "/")
-	if c.PollIntervalSeconds < 10 {
+	if c.PollIntervalSeconds < 5 {
 		c.PollIntervalSeconds = 60
 	}
 	if c.PollIntervalSeconds > 3600 {
@@ -2733,6 +2865,21 @@ func normalizeConfig(cfg *Config) {
 				cfg.Groups[i].Schedule = nil
 			}
 		}
+		if len(cfg.Groups[i].TimeBudgets) > 0 {
+			cleanedTB := make([]GroupTimeBudget, 0, len(cfg.Groups[i].TimeBudgets))
+			for _, tb := range cfg.Groups[i].TimeBudgets {
+				single := []GroupTimeBudget{tb}
+				if ValidateTimeBudgets(single) == nil {
+					cleanedTB = append(cleanedTB, single[0])
+				}
+			}
+			if len(cleanedTB) > 0 {
+				_ = ValidateTimeBudgets(cleanedTB)
+				cfg.Groups[i].TimeBudgets = cleanedTB
+			} else {
+				cfg.Groups[i].TimeBudgets = nil
+			}
+		}
 		if cfg.Groups[i].ID != "" {
 			validGroupIDs[cfg.Groups[i].ID] = struct{}{}
 		}
@@ -2887,7 +3034,7 @@ func normalizeConfig(cfg *Config) {
 	if strings.TrimSpace(cfg.Cluster.NodeName) == "" {
 		cfg.Cluster.NodeName = defaultHostName()
 	}
-	if cfg.Cluster.PollIntervalSeconds < 10 {
+	if cfg.Cluster.PollIntervalSeconds < 5 {
 		cfg.Cluster.PollIntervalSeconds = 60
 	}
 	if cfg.Cluster.Peers == nil {
@@ -3140,6 +3287,24 @@ func cloneConfig(src Config) Config {
 				EndTime:   g.Schedule.EndTime,
 			}
 		}
+		var budgetsCopy []GroupTimeBudget
+		if len(g.TimeBudgets) > 0 {
+			budgetsCopy = make([]GroupTimeBudget, len(g.TimeBudgets))
+			for j, b := range g.TimeBudgets {
+				budgetsCopy[j] = GroupTimeBudget{
+					ID:                b.ID,
+					Name:              b.Name,
+					Services:          append([]string(nil), b.Services...),
+					CustomDomains:     append([]string(nil), b.CustomDomains...),
+					DailyMinutes:      b.DailyMinutes,
+					Enabled:           b.Enabled,
+					BonusDate:         b.BonusDate,
+					BonusMinutes:      b.BonusMinutes,
+					ResetAt:           b.ResetAt,
+					NotifyOnExhausted: b.NotifyOnExhausted,
+				}
+			}
+		}
 		dst.Groups[i] = Group{
 			ID:                g.ID,
 			Name:              g.Name,
@@ -3154,6 +3319,7 @@ func cloneConfig(src Config) Config {
 			YouTubeRestricted: g.YouTubeRestricted,
 			Upstreams:         append([]string(nil), g.Upstreams...),
 			Schedule:          schedCopy,
+			TimeBudgets:       budgetsCopy,
 		}
 	}
 	dst.Devices = make([]Device, len(src.Devices))

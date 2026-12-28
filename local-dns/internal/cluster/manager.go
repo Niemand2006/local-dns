@@ -81,6 +81,7 @@ type SyncPayload struct {
 	Whitelist       []string                  `json:"whitelist"`
 	Blacklist       []string                  `json:"blacklist"`
 	RegexBlacklist  []string                  `json:"regex_blacklist"`
+	TempAllows      []config.TempAllowRule    `json:"temp_allows,omitempty"`
 	Groups          []config.Group            `json:"groups"`
 	Devices         []config.Device           `json:"devices"`
 	RemoteDNS       RemoteDNSSnapshot         `json:"remote_dns"`
@@ -282,7 +283,7 @@ func (m *Manager) runLoop(ctx context.Context) {
 		_, _ = m.PullNow(ctx)
 	}
 
-	ticker := time.NewTicker(10 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
 	lastPull := time.Now()
@@ -297,7 +298,7 @@ func (m *Manager) runLoop(ctx context.Context) {
 			switch cfg.Role {
 			case config.ClusterRoleSecondary:
 				interval := time.Duration(cfg.PollIntervalSeconds) * time.Second
-				if interval < 10*time.Second {
+				if interval < 5*time.Second {
 					interval = 60 * time.Second
 				}
 				if time.Since(lastPull) >= interval {
@@ -401,16 +402,25 @@ func (m *Manager) BuildBundle() SyncBundle {
 		}
 	}
 
+	now := time.Now().UTC()
+	activeTempAllows := make([]config.TempAllowRule, 0, len(snap.TempAllows))
+	for _, ta := range snap.TempAllows {
+		if ta.IsActiveAt(now) {
+			activeTempAllows = append(activeTempAllows, ta)
+		}
+	}
+
 	payload := SyncPayload{
 		BlockingEnabled:      snap.BlockingEnabled,
 		CNAMECloakingEnabled: snap.CNAMECloakingEnabled,
 		PauseUntil:           snap.PauseUntil,
-		BlockMode:       snap.BlockMode,
-		Blocklists:      cleanBL,
-		Whitelist:       snap.Whitelist,
-		Blacklist:       snap.Blacklist,
-		RegexBlacklist:  snap.RegexBlacklist,
-		Groups:          snap.Groups,
+		BlockMode:            snap.BlockMode,
+		Blocklists:           cleanBL,
+		Whitelist:            snap.Whitelist,
+		Blacklist:            snap.Blacklist,
+		RegexBlacklist:       snap.RegexBlacklist,
+		TempAllows:           activeTempAllows,
+		Groups:               snap.Groups,
 		Devices:         snap.Devices,
 		RemoteDNS: RemoteDNSSnapshot{
 			DoHEnabled: snap.RemoteDNS.DoHEnabled,
@@ -1027,6 +1037,99 @@ type PushResult struct {
 	Message  string `json:"message"`
 }
 
+// InstantPushSummary reports the immediate delivery result for time-sensitive cluster actions (pause, focus, temp-allow, budget).
+type InstantPushSummary struct {
+	Role            string `json:"role"`
+	ConfiguredPeers int    `json:"configured_peers"`
+	PushedOK        int    `json:"pushed_ok"`
+	PushedFailed    int    `json:"pushed_failed"`
+	PullOnlyOnline  int    `json:"pull_only_online"`
+}
+
+// PushImmediate cancels any pending debounced push and pushes the current bundle in parallel
+// to all enabled Secondary peers, returning delivery counts for UI feedback.
+func (m *Manager) PushImmediate(ctx context.Context) InstantPushSummary {
+	cfg := m.store.Snapshot().Cluster
+	summary := InstantPushSummary{Role: cfg.Role}
+	if cfg.Role != config.ClusterRolePrimary {
+		return summary
+	}
+
+	m.pushTimerMu.Lock()
+	if m.pushTimer != nil {
+		m.pushTimer.Stop()
+		m.pushTimer = nil
+	}
+	m.pushTimerMu.Unlock()
+
+	enabledPeers := make([]config.ClusterPeerConfig, 0, len(cfg.Peers))
+	peerNames := make(map[string]struct{}, len(cfg.Peers))
+	peerHosts := make(map[string]struct{}, len(cfg.Peers))
+	for _, p := range cfg.Peers {
+		if !p.Enabled || strings.TrimSpace(p.URL) == "" {
+			continue
+		}
+		enabledPeers = append(enabledPeers, p)
+		if name := strings.ToLower(strings.TrimSpace(p.Name)); name != "" {
+			peerNames[name] = struct{}{}
+		}
+		if u, err := url.Parse(strings.TrimSpace(p.URL)); err == nil && u.Hostname() != "" {
+			peerHosts[strings.ToLower(u.Hostname())] = struct{}{}
+		}
+	}
+	summary.ConfiguredPeers = len(enabledPeers)
+
+	if len(enabledPeers) > 0 && cfg.SharedSecret != "" {
+		bundle := m.BuildBundle()
+		if body, err := json.Marshal(bundle); err == nil {
+			var (
+				wg     sync.WaitGroup
+				resMu  sync.Mutex
+				okCnt  int
+				errCnt int
+			)
+			for _, peer := range enabledPeers {
+				wg.Add(1)
+				go func(p config.ClusterPeerConfig) {
+					defer wg.Done()
+					res := m.pushToPeer(ctx, cfg, p, bundle.Revision, body)
+					resMu.Lock()
+					if res.Success {
+						okCnt++
+					} else {
+						errCnt++
+					}
+					resMu.Unlock()
+				}(peer)
+			}
+			wg.Wait()
+			summary.PushedOK = okCnt
+			summary.PushedFailed = errCnt
+		} else {
+			summary.PushedFailed = len(enabledPeers)
+		}
+	}
+
+	now := time.Now().UTC()
+	m.mu.RLock()
+	for _, n := range m.nodes {
+		if n == nil || n.Mode != "pull" || !n.Online {
+			continue
+		}
+		if !n.LastSeen.IsZero() && now.Sub(n.LastSeen) > offlineThreshold {
+			continue
+		}
+		_, matchedName := peerNames[strings.ToLower(strings.TrimSpace(n.NodeName))]
+		_, matchedHost := peerHosts[strings.ToLower(strings.TrimSpace(n.RemoteIP))]
+		if !matchedName && !matchedHost {
+			summary.PullOnlyOnline++
+		}
+	}
+	m.mu.RUnlock()
+
+	return summary
+}
+
 // PushAllNow immediately pushes the current SyncBundle to all enabled configured Peers on a Primary node.
 func (m *Manager) PushAllNow(ctx context.Context) []PushResult {
 	cfg := m.store.Snapshot().Cluster
@@ -1249,10 +1352,17 @@ func (m *Manager) ApplyBundle(bundle SyncBundle, direction string) (ApplyReport,
 		}
 		p := bundle.Payload
 
+		// Always sync global PauseUntil across the cluster so Primary pauses also apply on Secondaries.
+		if c.PauseUntil != p.PauseUntil {
+			c.PauseUntil = p.PauseUntil
+			if !scopes.SyncBlocklists {
+				report.Sections = append(report.Sections, "Globale Pause")
+			}
+		}
+
 		if scopes.SyncBlocklists {
 			c.BlockingEnabled = p.BlockingEnabled
 			c.CNAMECloakingEnabled = p.CNAMECloakingEnabled
-			c.PauseUntil = p.PauseUntil
 			c.BlockMode = p.BlockMode
 			c.Whitelist = append([]string(nil), p.Whitelist...)
 			c.Blacklist = append([]string(nil), p.Blacklist...)
@@ -1287,6 +1397,13 @@ func (m *Manager) ApplyBundle(bundle SyncBundle, direction string) (ApplyReport,
 			c.Devices = append([]config.Device(nil), p.Devices...)
 			report.GroupsChanged = true
 			report.Sections = append(report.Sections, "LAN-Geräte")
+		}
+
+		if scopes.SyncBlocklists || scopes.SyncGroups {
+			c.TempAllows = append([]config.TempAllowRule(nil), p.TempAllows...)
+			if len(p.TempAllows) > 0 {
+				report.Sections = append(report.Sections, "Temp.-Freigaben")
+			}
 		}
 
 		if scopes.SyncRemoteDNS {

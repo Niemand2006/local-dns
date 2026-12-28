@@ -1406,8 +1406,9 @@
                 <input type="url" id="cluster-primary-url" placeholder="https://dns.meinedomain.de oder http://192.168.178.2:8080">
               </div>
               <div class="field hidden" id="cluster-poll-field">
-                <label for="cluster-poll-sec">Pull-Intervall (Sekunden, Standard 60)</label>
-                <input type="number" id="cluster-poll-sec" min="10" max="3600" value="60">
+                <label for="cluster-poll-sec">Pull-Intervall (Sekunden, min. 5, Standard 60)</label>
+                <input type="number" id="cluster-poll-sec" min="5" max="3600" value="60">
+                <span class="muted" style="font-size:12px">Pausen auf dem Primary werden an konfigurierte Push-Peers sofort (&lt;1s) gesendet; Pull-only-Secondaries übernehmen sie beim nächsten Pull-Intervall.</span>
               </div>
               <div class="field field-wide hidden" id="cluster-insecure-field">
                 <label class="checkbox-label">

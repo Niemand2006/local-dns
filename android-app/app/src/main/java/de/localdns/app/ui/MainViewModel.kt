@@ -320,6 +320,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun grantBudgetBonus(group: GroupItem, budget: GroupBudgetStatus, minutes: Int = 15) {
+        viewModelScope.launch {
+            try {
+                val updated = api.addBudgetBonus(group.id, budget.budgetId, minutes)
+                _ui.update { it.copy(groups = updated, message = "+$minutes Min. Bonus für ${budget.name} (${group.name})") }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun resetBudget(group: GroupItem, budget: GroupBudgetStatus) {
+        viewModelScope.launch {
+            try {
+                val updated = api.resetBudget(group.id, budget.budgetId)
+                _ui.update { it.copy(groups = updated, message = "Zeitbudget ${budget.name} zurückgesetzt") }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
     fun sendWoL(mac: String, label: String = mac) {
         if (mac.isBlank()) {
             _ui.update { it.copy(error = "Keine MAC-Adresse vorhanden") }

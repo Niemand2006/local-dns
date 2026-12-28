@@ -265,3 +265,110 @@ func TestPauseGroupEndpoint(t *testing.T) {
 		t.Fatalf("expected bypass_until cleared after minutes=0")
 	}
 }
+
+func TestGroupTimeBudgetEndpointsAndTokenScopes(t *testing.T) {
+	srv, store, _ := newTestFeatureServer(t)
+	if err := store.Update(func(c *config.Config) error {
+		c.Groups = []config.Group{{ID: "kids", Name: "Kinder"}}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed group: %v", err)
+	}
+
+	// 1. Save time budget via PUT /api/groups/{id}/budgets
+	saveBody := `{"time_budgets":[{"name":"Gaming & Video","services":["youtube","invalid_svc"],"custom_domains":["poki.com"],"daily_minutes":30,"enabled":true,"notify_on_exhausted":true}]}`
+	req := httptest.NewRequest(http.MethodPut, "/api/groups/kids/budgets", bytes.NewBufferString(saveBody))
+	req.SetPathValue("id", "kids")
+	rec := httptest.NewRecorder()
+	srv.handleSaveGroupBudgets(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save budgets status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var saveResp struct {
+		Budgets []struct {
+			BudgetID     string   `json:"budget_id"`
+			Services     []string `json:"services"`
+			LimitMinutes int      `json:"limit_minutes"`
+		} `json:"budgets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &saveResp); err != nil {
+		t.Fatalf("unmarshal saveResp: %v", err)
+	}
+	if len(saveResp.Budgets) != 1 || saveResp.Budgets[0].LimitMinutes != 30 || len(saveResp.Budgets[0].Services) != 1 || saveResp.Budgets[0].Services[0] != "youtube" {
+		t.Fatalf("unexpected saved budget: %+v", saveResp.Budgets)
+	}
+	budgetID := saveResp.Budgets[0].BudgetID
+
+	// 2. Grant +15m bonus
+	bonusReq := httptest.NewRequest(http.MethodPost, "/api/groups/kids/budgets/"+budgetID+"/bonus", bytes.NewBufferString(`{"minutes":15}`))
+	bonusReq.SetPathValue("id", "kids")
+	bonusReq.SetPathValue("budgetId", budgetID)
+	bonusRec := httptest.NewRecorder()
+	srv.handleGroupBudgetBonus(bonusRec, bonusReq)
+	if bonusRec.Code != http.StatusOK {
+		t.Fatalf("bonus status=%d body=%s", bonusRec.Code, bonusRec.Body.String())
+	}
+	var bonusResp struct {
+		BonusMinutes int `json:"bonus_minutes"`
+	}
+	_ = json.Unmarshal(bonusRec.Body.Bytes(), &bonusResp)
+	if bonusResp.BonusMinutes != 15 {
+		t.Fatalf("expected bonus_minutes=15, got %d", bonusResp.BonusMinutes)
+	}
+
+	// 3. Reset budget usage
+	resetReq := httptest.NewRequest(http.MethodPost, "/api/groups/kids/budgets/"+budgetID+"/reset", bytes.NewBufferString(`{}`))
+	resetReq.SetPathValue("id", "kids")
+	resetReq.SetPathValue("budgetId", budgetID)
+	resetRec := httptest.NewRecorder()
+	srv.handleGroupBudgetReset(resetRec, resetReq)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("reset status=%d body=%s", resetRec.Code, resetRec.Body.String())
+	}
+
+	// 4. GET /api/groups/budgets
+	getReq := httptest.NewRequest(http.MethodGet, "/api/groups/budgets", nil)
+	getRec := httptest.NewRecorder()
+	srv.handleGetGroupBudgets(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get budgets status=%d", getRec.Code)
+	}
+
+	// 5. PUT /api/groups/{id} without time_budgets must preserve existing budgets
+	updReq := httptest.NewRequest(http.MethodPut, "/api/groups/kids", bytes.NewBufferString(`{"name":"Kinder Neu"}`))
+	updReq.SetPathValue("id", "kids")
+	updRec := httptest.NewRecorder()
+	srv.handleUpdateGroup(updRec, updReq)
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("update group status=%d body=%s", updRec.Code, updRec.Body.String())
+	}
+	if len(store.Snapshot().Groups[0].TimeBudgets) != 1 {
+		t.Fatalf("expected existing TimeBudgets preserved on group update")
+	}
+
+	// 6. Verify API token scope mapping for new endpoints
+	if got := requiredScopeForRequest(http.MethodGet, "/api/groups/budgets"); got != ScopeReadStatus {
+		t.Fatalf("expected GET /api/groups/budgets -> %s, got %q", ScopeReadStatus, got)
+	}
+	for _, p := range []string{
+		"/api/groups/kids/pause",
+		"/api/groups/kids/focus",
+		"/api/groups/kids/budgets/tb-1/bonus",
+		"/api/groups/kids/budgets/tb-1/reset",
+	} {
+		if got := requiredScopeForRequest(http.MethodPost, p); got != ScopeWritePause {
+			t.Fatalf("expected POST %s -> %s, got %q", p, ScopeWritePause, got)
+		}
+	}
+
+	// 7. Verify /api/blocking/pause includes cluster_sync key cleanly
+	pauseReq := httptest.NewRequest(http.MethodPost, "/api/blocking/pause", bytes.NewBufferString(`{"duration_seconds":60}`))
+	pauseRec := httptest.NewRecorder()
+	srv.handleBlockingPause(pauseRec, pauseReq)
+	if pauseRec.Code != http.StatusOK {
+		t.Fatalf("blocking pause status=%d body=%s", pauseRec.Code, pauseRec.Body.String())
+	}
+	if !bytes.Contains(pauseRec.Body.Bytes(), []byte(`"cluster_sync"`)) {
+		t.Fatalf("expected cluster_sync key in pause response: %s", pauseRec.Body.String())
+	}
+}

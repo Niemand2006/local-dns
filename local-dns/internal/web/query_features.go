@@ -125,10 +125,15 @@ func (s *Server) handleCreateTempAllow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	cs := s.syncPauseToCluster(r.Context())
 	cfg := s.store.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"rule":        rule,
-		"temp_allows": s.buildTempAllowViews(cfg, time.Now().UTC()),
+		"rule":         rule,
+		"temp_allows":  s.buildTempAllowViews(cfg, time.Now().UTC()),
+		"cluster_sync": cs,
 	})
 }
 
@@ -155,9 +160,14 @@ func (s *Server) handleDeleteTempAllow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	cs := s.syncPauseToCluster(r.Context())
 	cfg := s.store.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"temp_allows": s.buildTempAllowViews(cfg, time.Now().UTC()),
+		"temp_allows":  s.buildTempAllowViews(cfg, time.Now().UTC()),
+		"cluster_sync": cs,
 	})
 }
 

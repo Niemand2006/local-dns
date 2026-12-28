@@ -131,10 +131,14 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	// Services, Groups & MAC Devices
 	mux.HandleFunc("GET /api/services", s.handleGetServices)
 	mux.HandleFunc("GET /api/groups", s.handleGetGroups)
+	mux.HandleFunc("GET /api/groups/budgets", s.handleGetGroupBudgets)
 	mux.HandleFunc("POST /api/groups", s.handleCreateGroup)
 	mux.HandleFunc("PUT /api/groups/{id}", s.handleUpdateGroup)
 	mux.HandleFunc("DELETE /api/groups/{id}", s.handleDeleteGroup)
 	mux.HandleFunc("POST /api/groups/{id}/pause", s.handlePauseGroup)
+	mux.HandleFunc("PUT /api/groups/{id}/budgets", s.handleSaveGroupBudgets)
+	mux.HandleFunc("POST /api/groups/{id}/budgets/{budgetId}/bonus", s.handleGroupBudgetBonus)
+	mux.HandleFunc("POST /api/groups/{id}/budgets/{budgetId}/reset", s.handleGroupBudgetReset)
 	mux.HandleFunc("POST /api/groups/{id}/devices", s.handleAddDeviceToGroup)
 	mux.HandleFunc("POST /api/groups/{id}/focus", s.handleSetGroupFocus)
 	mux.HandleFunc("DELETE /api/groups/{id}/devices/{mac}", s.handleRemoveDeviceFromGroup)
@@ -797,12 +801,17 @@ func (s *Server) handleBlockingToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	cs := s.syncPauseToCluster(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"blocking_enabled":    body.Enabled,
 		"blocking_active":     body.Enabled,
 		"paused":              false,
 		"pause_until":         "",
 		"pause_remaining_sec": 0,
+		"cluster_sync":        cs,
 	})
 }
 
@@ -836,6 +845,10 @@ func (s *Server) handleBlockingPause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	cs := s.syncPauseToCluster(r.Context())
 	cfg := s.store.Snapshot()
 	paused, _, rem := cfg.PauseStatus(time.Now().UTC())
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -844,6 +857,7 @@ func (s *Server) handleBlockingPause(w http.ResponseWriter, r *http.Request) {
 		"paused":              paused,
 		"pause_until":         untilStr,
 		"pause_remaining_sec": rem,
+		"cluster_sync":        cs,
 	})
 }
 
@@ -915,25 +929,27 @@ func (s *Server) handleGetGroups(w http.ResponseWriter, r *http.Request) {
 		activeMap[g.ID] = g.Schedule.IsActiveAt(now)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"groups":       cfg.Groups,
-		"group_active": activeMap,
-		"server_time":  now.Format("15:04"),
-		"services":     devices.Catalog(),
+		"groups":        cfg.Groups,
+		"group_active":  activeMap,
+		"budget_status": s.devices.BudgetStatuses(now),
+		"server_time":   now.Format("15:04"),
+		"services":      devices.Catalog(),
 	})
 }
 
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name              string                `json:"name"`
-		Description       string                `json:"description"`
-		BlockedServices   []string              `json:"blocked_services"`
-		CustomBlocked     []string              `json:"custom_blocked"`
-		CustomAllowed     []string              `json:"custom_allowed"`
-		BypassBlocklists  bool                  `json:"bypass_blocklists"`
-		SafeSearch        bool                  `json:"safe_search"`
-		YouTubeRestricted string                `json:"youtube_restricted"`
-		Upstreams         []string              `json:"upstreams,omitempty"`
-		Schedule          *config.GroupSchedule `json:"schedule,omitempty"`
+		Name              string                   `json:"name"`
+		Description       string                   `json:"description"`
+		BlockedServices   []string                 `json:"blocked_services"`
+		CustomBlocked     []string                 `json:"custom_blocked"`
+		CustomAllowed     []string                 `json:"custom_allowed"`
+		BypassBlocklists  bool                     `json:"bypass_blocklists"`
+		SafeSearch        bool                     `json:"safe_search"`
+		YouTubeRestricted string                   `json:"youtube_restricted"`
+		Upstreams         []string                 `json:"upstreams,omitempty"`
+		Schedule          *config.GroupSchedule    `json:"schedule,omitempty"`
+		TimeBudgets       []config.GroupTimeBudget `json:"time_budgets,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -948,6 +964,20 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	if err := config.ValidateSchedule(body.Schedule); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	var budgets []config.GroupTimeBudget
+	if len(body.TimeBudgets) > 0 {
+		budgets = make([]config.GroupTimeBudget, len(body.TimeBudgets))
+		copy(budgets, body.TimeBudgets)
+		for i := range budgets {
+			if len(budgets[i].Services) > 0 {
+				budgets[i].Services = filterValidServiceIDs(budgets[i].Services)
+			}
+		}
+		if err := config.ValidateTimeBudgets(budgets); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	validServices := filterValidServiceIDs(body.BlockedServices)
@@ -966,6 +996,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 			SafeSearch:        body.SafeSearch,
 			YouTubeRestricted: config.NormalizeYouTubeRestrict(body.YouTubeRestricted),
 			Schedule:          body.Schedule,
+			TimeBudgets:       budgets,
 		}
 		c.Groups = append(c.Groups, created)
 		return nil
@@ -986,16 +1017,17 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Name              string                `json:"name"`
-		Description       string                `json:"description"`
-		BlockedServices   []string              `json:"blocked_services"`
-		CustomBlocked     []string              `json:"custom_blocked"`
-		CustomAllowed     []string              `json:"custom_allowed"`
-		BypassBlocklists  bool                  `json:"bypass_blocklists"`
-		SafeSearch        bool                  `json:"safe_search"`
-		YouTubeRestricted string                `json:"youtube_restricted"`
-		Upstreams         []string              `json:"upstreams,omitempty"`
-		Schedule          *config.GroupSchedule `json:"schedule,omitempty"`
+		Name              string                   `json:"name"`
+		Description       string                   `json:"description"`
+		BlockedServices   []string                 `json:"blocked_services"`
+		CustomBlocked     []string                 `json:"custom_blocked"`
+		CustomAllowed     []string                 `json:"custom_allowed"`
+		BypassBlocklists  bool                     `json:"bypass_blocklists"`
+		SafeSearch        bool                     `json:"safe_search"`
+		YouTubeRestricted string                   `json:"youtube_restricted"`
+		Upstreams         []string                 `json:"upstreams,omitempty"`
+		Schedule          *config.GroupSchedule    `json:"schedule,omitempty"`
+		TimeBudgets       []config.GroupTimeBudget `json:"time_budgets,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1010,6 +1042,20 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	if err := config.ValidateSchedule(body.Schedule); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	var budgets []config.GroupTimeBudget
+	if body.TimeBudgets != nil {
+		budgets = make([]config.GroupTimeBudget, len(body.TimeBudgets))
+		copy(budgets, body.TimeBudgets)
+		for i := range budgets {
+			if len(budgets[i].Services) > 0 {
+				budgets[i].Services = filterValidServiceIDs(budgets[i].Services)
+			}
+		}
+		if err := config.ValidateTimeBudgets(budgets); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	validServices := filterValidServiceIDs(body.BlockedServices)
@@ -1033,6 +1079,9 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 				}
 				c.Groups[i].Upstreams = normUp
 				c.Groups[i].Schedule = body.Schedule
+				if body.TimeBudgets != nil {
+					c.Groups[i].TimeBudgets = budgets
+				}
 				return nil
 			}
 		}
@@ -1080,10 +1129,15 @@ func (s *Server) handleSetGroupFocus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.devices.Rebuild()
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	cs := s.syncPauseToCluster(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"group_id":    id,
-		"focus_until": focusUntil,
-		"groups":      s.store.Snapshot().Groups,
+		"group_id":     id,
+		"focus_until":  focusUntil,
+		"groups":       s.store.Snapshot().Groups,
+		"cluster_sync": cs,
 	})
 }
 
@@ -1150,12 +1204,16 @@ func (s *Server) handlePauseGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.devices.Rebuild()
-	s.dns.ClearCache()
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	cs := s.syncPauseToCluster(r.Context())
 	cfg := s.store.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"group_id":     id,
 		"bypass_until": bypassUntil,
 		"groups":       cfg.Groups,
+		"cluster_sync": cs,
 	})
 }
 

@@ -37,12 +37,26 @@ data class DeviceItem(
     val lastActivity: String
 )
 
+data class GroupBudgetStatus(
+    val groupId: String,
+    val budgetId: String,
+    val name: String,
+    val limitMinutes: Int = 0,
+    val usedMinutes: Int = 0,
+    val remainingMinutes: Int = 0,
+    val bonusMinutes: Int = 0,
+    val percentUsed: Float = 0f,
+    val exhausted: Boolean = false,
+    val enabled: Boolean = true
+)
+
 data class GroupItem(
     val id: String,
     val name: String,
     val bypassBlocklists: Boolean = false,
     val bypassUntil: String = "",
-    val focusUntil: String = ""
+    val focusUntil: String = "",
+    val budgets: List<GroupBudgetStatus> = emptyList()
 )
 
 data class UptimeItem(

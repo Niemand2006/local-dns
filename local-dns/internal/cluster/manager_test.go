@@ -490,3 +490,93 @@ func TestClusterSyncHetznerDNSScope(t *testing.T) {
 		t.Fatalf("unexpected synced HetznerDNS config: %+v", got)
 	}
 }
+
+func TestClusterPauseSyncImmediateAndTempAllows(t *testing.T) {
+	secret := "0123456789abcdef0123456789abcdef"
+	pauseUntil := time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339)
+	tempExpiry := time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339)
+	expiredTemp := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
+	bypassUntil := time.Now().UTC().Add(20 * time.Minute).Format(time.RFC3339)
+	focusUntil := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339)
+
+	// Setup Secondary receiving push
+	dirB := t.TempDir()
+	storeB, err := config.Load(filepath.Join(dirB, "config.json"))
+	if err != nil {
+		t.Fatalf("load secondary: %v", err)
+	}
+	_ = storeB.Update(func(c *config.Config) error {
+		c.Cluster.Role = config.ClusterRoleSecondary
+		c.Cluster.NodeName = "Push-Secondary"
+		c.Cluster.SharedSecret = secret
+		c.Cluster.PrimaryURL = "http://127.0.0.1:8080"
+		c.Cluster.Scopes.SyncBlocklists = false // global PauseUntil must STILL sync!
+		c.Cluster.Scopes.SyncGroups = true
+		return nil
+	})
+	secMgr := New(storeB, nil, nil)
+	secMux := http.NewServeMux()
+	secMux.HandleFunc("POST /api/cluster/push", secMgr.HandleSecondaryPush)
+	secHTTP := httptest.NewServer(secMux)
+	defer secHTTP.Close()
+
+	// Setup Primary with push peer + one pull-only online node
+	dirA := t.TempDir()
+	storeA, err := config.Load(filepath.Join(dirA, "config.json"))
+	if err != nil {
+		t.Fatalf("load primary: %v", err)
+	}
+	_ = storeA.Update(func(c *config.Config) error {
+		c.Cluster.Role = config.ClusterRolePrimary
+		c.Cluster.NodeName = "Primary-Node"
+		c.Cluster.SharedSecret = secret
+		c.Cluster.Scopes.SyncBlocklists = false
+		c.Cluster.Scopes.SyncGroups = true
+		c.PauseUntil = pauseUntil
+		c.TempAllows = []config.TempAllowRule{
+			{ID: "ta-active", Domain: "shop.example", ExpiresAt: tempExpiry},
+			{ID: "ta-old", Domain: "old.example", ExpiresAt: expiredTemp},
+		}
+		c.Groups = []config.Group{{
+			ID:          "kids",
+			Name:        "Kinder",
+			BypassUntil: bypassUntil,
+			FocusUntil:  focusUntil,
+			TimeBudgets: []config.GroupTimeBudget{{
+				ID:           "tb-1",
+				Name:         "YouTube",
+				Services:     []string{"youtube"},
+				DailyMinutes: 60,
+				BonusDate:    "2026-12-28",
+				BonusMinutes: 15,
+				ResetAt:      pauseUntil,
+				Enabled:      true,
+			}},
+		}}
+		c.Cluster.Peers = []config.ClusterPeerConfig{
+			{ID: "push-b", Name: "Push-Secondary", URL: secHTTP.URL, Enabled: true},
+		}
+		return nil
+	})
+	primMgr := New(storeA, nil, nil)
+	primMgr.recordNodeHeartbeat("pull-only-1", "Pull-Branch", "Filiale", "10.20.30.40", AppVersion, "pull", "old", true, "", nil)
+
+	sum := primMgr.PushImmediate(context.Background())
+	if sum.PushedOK != 1 || sum.PushedFailed != 0 || sum.PullOnlyOnline != 1 {
+		t.Fatalf("unexpected InstantPushSummary: %+v", sum)
+	}
+
+	snapB := storeB.Snapshot()
+	if snapB.PauseUntil != pauseUntil {
+		t.Fatalf("expected global PauseUntil synced even with SyncBlocklists=false: got %q want %q", snapB.PauseUntil, pauseUntil)
+	}
+	if len(snapB.TempAllows) != 1 || snapB.TempAllows[0].ID != "ta-active" {
+		t.Fatalf("expected only active TempAllow synced, got %+v", snapB.TempAllows)
+	}
+	if len(snapB.Groups) != 1 || snapB.Groups[0].BypassUntil != bypassUntil || snapB.Groups[0].FocusUntil != focusUntil {
+		t.Fatalf("expected group pause/focus synced, got %+v", snapB.Groups)
+	}
+	if len(snapB.Groups[0].TimeBudgets) != 1 || snapB.Groups[0].TimeBudgets[0].BonusMinutes != 15 || snapB.Groups[0].TimeBudgets[0].ResetAt != pauseUntil {
+		t.Fatalf("expected group time budget synced with bonus/reset, got %+v", snapB.Groups[0].TimeBudgets)
+	}
+}

@@ -141,6 +141,15 @@ func main() {
 	store.AddOnChange(clusterMgr.NotifyConfigChanged)
 	tlsMgr.SetOnCertUpdated(clusterMgr.NotifyConfigChanged)
 	tlsMgr.StartRetryLoop(rootCtx)
+	devManager.EnableBudgetPersistence(rootCtx, filepath.Join(cfg.CacheDir, "budget-usage.json"))
+	devManager.SetOnBudgetExhausted(func(groupName, budgetName string, usedMin, limitMin int) {
+		notifier.NotifyRateLimited("budget:"+groupName+":"+budgetName, 60*time.Minute, notify.Message{
+			Event: notify.EventBudgetExhausted,
+			Level: notify.LevelWarning,
+			Title: fmt.Sprintf("Tageskontingent aufgebraucht: %s", budgetName),
+			Body:  fmt.Sprintf("Gruppe %q hat das Limit von %d Min. erreicht (%d Min. genutzt).", groupName, limitMin, usedMin),
+		})
+	})
 	devManager.SetOnNewDevice(func(mac, ip, vendor, hostname string) {
 		if !store.Snapshot().Notify.OnNewDevice {
 			return
@@ -384,6 +393,9 @@ func main() {
 	}
 	if err := dnsSrv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("[main] Fehler beim Beenden des DNS-Servers: %v", err)
+	}
+	if err := devManager.FlushBudgetUsage(); err != nil {
+		log.Printf("[main] Fehler beim Speichern der Zeitbudget-Nutzung: %v", err)
 	}
 	if err := dnsSrv.SaveCache(dnsCachePath); err != nil {
 		log.Printf("[main] Fehler beim Speichern des DNS-Caches: %v", err)

@@ -224,18 +224,63 @@ class LocalDnsApi(private val config: ServerConfig) {
         parseGroups(root)
     }
 
+    suspend fun addBudgetBonus(groupId: String, budgetId: String, minutes: Int = 15): List<GroupItem> =
+        withContext(Dispatchers.IO) {
+            val gEnc = URLEncoder.encode(groupId, "UTF-8")
+            val bEnc = URLEncoder.encode(budgetId, "UTF-8")
+            val root = executeJson(
+                "POST",
+                "/api/groups/$gEnc/budgets/$bEnc/bonus",
+                JSONObject().put("minutes", minutes)
+            )
+            parseGroups(root)
+        }
+
+    suspend fun resetBudget(groupId: String, budgetId: String): List<GroupItem> =
+        withContext(Dispatchers.IO) {
+            val gEnc = URLEncoder.encode(groupId, "UTF-8")
+            val bEnc = URLEncoder.encode(budgetId, "UTF-8")
+            val root = executeJson("POST", "/api/groups/$gEnc/budgets/$bEnc/reset", JSONObject())
+            parseGroups(root)
+        }
+
     private fun parseGroups(root: JSONObject): List<GroupItem> {
+        val budgetsByGroup = HashMap<String, MutableList<GroupBudgetStatus>>()
+        val bArr = root.optJSONArray("budget_status")
+        if (bArr != null) {
+            for (i in 0 until bArr.length()) {
+                val b = bArr.optJSONObject(i) ?: continue
+                val gid = b.optString("group_id")
+                val list = budgetsByGroup.getOrPut(gid) { ArrayList() }
+                list.add(
+                    GroupBudgetStatus(
+                        groupId = gid,
+                        budgetId = b.optString("budget_id"),
+                        name = b.optString("name"),
+                        limitMinutes = b.optInt("limit_minutes", 0),
+                        usedMinutes = b.optInt("used_minutes", 0),
+                        remainingMinutes = b.optInt("remaining_minutes", 0),
+                        bonusMinutes = b.optInt("bonus_minutes", 0),
+                        percentUsed = b.optDouble("percent_used", 0.0).toFloat(),
+                        exhausted = b.optBoolean("exhausted", false),
+                        enabled = b.optBoolean("enabled", true)
+                    )
+                )
+            }
+        }
         val arr = root.optJSONArray("groups") ?: return emptyList()
         val out = ArrayList<GroupItem>(arr.length())
         for (i in 0 until arr.length()) {
             val g = arr.optJSONObject(i) ?: continue
+            val gid = g.optString("id")
             out.add(
                 GroupItem(
-                    id = g.optString("id"),
+                    id = gid,
                     name = g.optString("name"),
                     bypassBlocklists = g.optBoolean("bypass_blocklists", false),
                     bypassUntil = g.optString("bypass_until"),
-                    focusUntil = g.optString("focus_until")
+                    focusUntil = g.optString("focus_until"),
+                    budgets = budgetsByGroup[gid] ?: emptyList()
                 )
             )
         }

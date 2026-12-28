@@ -27,6 +27,7 @@
     services: [],
     groups: [],
     groupActive: {},
+    budgetStatus: [],
     serverTime: "",
     devices: [],
     discovered: [],
@@ -492,6 +493,20 @@
     }
   }
 
+  function formatClusterSyncSuffix(cs) {
+    if (!cs || cs.role !== "primary") return "";
+    const parts = [];
+    if (cs.pushed_failed > 0) {
+      parts.push(`Cluster: ${cs.pushed_ok} OK, ${cs.pushed_failed} fehlgeschlagen`);
+    } else if (cs.pushed_ok > 0) {
+      parts.push(`Cluster: ${cs.pushed_ok} Secondary sofort synchronisiert`);
+    }
+    if (cs.pull_only_online > 0) {
+      parts.push(`${cs.pull_only_online} Pull-Secondary folgt beim nächsten Sync`);
+    }
+    return parts.length ? ` · ${parts.join(" · ")}` : "";
+  }
+
   async function pauseBlocking(seconds) {
     try {
       const res = await api("/api/blocking/pause", {
@@ -500,11 +515,12 @@
       });
       document.getElementById("pause-popover").classList.add("hidden");
       updateGlobalHeader(res);
+      const csSuffix = formatClusterSyncSuffix(res.cluster_sync);
       if (seconds > 0) {
         const mins = Math.round(seconds / 60);
-        toast(`Blocklisten für ${mins} Minute(n) pausiert`, "warning");
+        toast(`Blocklisten für ${mins} Minute(n) pausiert${csSuffix}`, res.cluster_sync && res.cluster_sync.pushed_failed > 0 ? "warning" : "warning");
       } else {
-        toast("Blocklisten sofort wieder aktiviert", "success");
+        toast(`Blocklisten sofort wieder aktiviert${csSuffix}`, res.cluster_sync && res.cluster_sync.pushed_failed > 0 ? "warning" : "success");
       }
       loadStatus();
     } catch (err) {
@@ -1112,6 +1128,7 @@
       state.services = grpData.services || [];
       state.groups = grpData.groups || [];
       state.groupActive = grpData.group_active || {};
+      state.budgetStatus = grpData.budget_status || [];
       state.serverTime = grpData.server_time || "";
       state.devices = devData.devices || [];
       state.discovered = devData.discovered || [];
@@ -1278,6 +1295,62 @@
         if (grp.youtube_restricted === "strict") safeBadges.push(`<span class="badge badge-local">YT Streng</span>`);
         if (grp.youtube_restricted === "moderate") safeBadges.push(`<span class="badge badge-local">YT Moderat</span>`);
 
+        const grpBudgets = (state.budgetStatus || []).filter((b) => b.group_id === grp.id);
+        const budgetRowsHtml = grpBudgets.length
+          ? `<div class="budget-list">${grpBudgets
+              .map((b) => {
+                const pct = Math.min(100, Math.max(0, Number(b.percent_used) || 0));
+                const fillClass = b.exhausted || pct >= 100 ? "danger" : pct >= 75 ? "warn" : "ok";
+                const svcNames = (b.services || []).map((sid) => {
+                  const found = state.services.find((s) => s.id === sid);
+                  return found ? found.name : sid;
+                });
+                const scopeParts = [...svcNames, ...(b.custom_domains || [])];
+                const scopeLabel = scopeParts.length ? scopeParts.join(", ") : "—";
+                const bonusBadge = b.bonus_minutes > 0 ? `<span class="badge badge-allowed">+${b.bonus_minutes}m Bonus</span>` : "";
+                const statusBadge = !b.enabled
+                  ? `<span class="badge badge-type">Pausiert</span>`
+                  : b.exhausted
+                  ? `<span class="badge badge-blocked">Aufgebraucht</span>`
+                  : b.active_session
+                  ? `<span class="budget-live-dot" title="Aktive Sitzung wird gezählt"></span><span class="badge badge-allowed">Läuft</span>`
+                  : `<span class="badge badge-type">${b.remaining_minutes}m übrig</span>`;
+                return `
+                  <div class="budget-row ${!b.enabled ? "budget-disabled" : ""} ${b.exhausted ? "budget-exhausted" : ""}">
+                    <div class="budget-row-top">
+                      <span class="budget-title">${escapeHtml(b.name)}</span>
+                      ${statusBadge}
+                      ${bonusBadge}
+                      <span class="muted" style="margin-left:auto;font-variant-numeric:tabular-nums"><strong>${b.used_minutes}</strong> / ${b.limit_minutes} Min.</span>
+                    </div>
+                    <div class="budget-bar"><div class="budget-bar-fill ${fillClass}" style="width:${pct}%"></div></div>
+                    <div class="budget-row-bottom">
+                      <span class="muted">${escapeHtml(scopeLabel)}</span>
+                      <span class="budget-actions">
+                        <button type="button" class="btn btn-sm btn-ghost" data-budget-bonus="${escapeHtml(b.budget_id)}" data-grp-id="${escapeHtml(grp.id)}" data-mins="15" title="15 Bonusminuten für heute geben">+15m Bonus</button>
+                        <button type="button" class="btn btn-sm btn-ghost" data-budget-reset="${escapeHtml(b.budget_id)}" data-grp-id="${escapeHtml(grp.id)}" title="Heutigen Zähler auf 0 zurücksetzen">Reset</button>
+                        <button type="button" class="btn btn-sm btn-ghost" data-budget-toggle="${escapeHtml(b.budget_id)}" data-grp-id="${escapeHtml(grp.id)}">${b.enabled ? "Aus" : "Ein"}</button>
+                        <button type="button" class="btn btn-sm btn-danger-ghost" data-budget-delete="${escapeHtml(b.budget_id)}" data-grp-id="${escapeHtml(grp.id)}" title="Zeitbudget löschen">&times;</button>
+                      </span>
+                    </div>
+                  </div>`;
+              })
+              .join("")}</div>`
+          : `<div class="muted" style="font-size:12px">Noch kein Tageskontingent angelegt (z. B. YouTube/TikTok max. 60 Min./Tag).</div>`;
+
+        const budgetSvcChipsHtml = state.services
+          .map(
+            (svc) => `
+              <button type="button"
+                class="service-chip"
+                data-budget-svc-pick="${escapeHtml(svc.id)}"
+                data-grp-id="${escapeHtml(grp.id)}">
+                <span class="service-chip-dot"></span>
+                <span>${escapeHtml(svc.name)}</span>
+              </button>`
+          )
+          .join("");
+
         return `
           <article class="group-card" data-group-id="${escapeHtml(grp.id)}">
             <div class="group-card-head">
@@ -1358,6 +1431,41 @@
             <div>
               <div class="muted" style="margin-bottom:8px">Dienste per Klick deaktivieren (rot = gesperrt):</div>
               <div class="service-chip-grid">${chipsHtml}</div>
+            </div>
+
+            <div class="group-budgets-box" data-budgets-box="${escapeHtml(grp.id)}">
+              <div class="group-budgets-head">
+                <strong>Tageskontingente (Zeitbudgets)</strong>
+                <button type="button" class="btn btn-sm btn-ghost" data-budget-add-toggle="${escapeHtml(grp.id)}">+ Zeitbudget</button>
+              </div>
+              ${budgetRowsHtml}
+              <div class="budget-add-form hidden" data-budget-add-form="${escapeHtml(grp.id)}">
+                <div class="budget-add-grid">
+                  <div class="field">
+                    <label>Name</label>
+                    <input type="text" data-budget-name="${escapeHtml(grp.id)}" placeholder="z. B. YouTube &amp; TikTok">
+                  </div>
+                  <div class="field">
+                    <label>Limit (Min./Tag)</label>
+                    <input type="number" min="1" max="1440" value="60" data-budget-mins="${escapeHtml(grp.id)}">
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Dienste auswählen (aktiv = wird gezählt)</label>
+                  <div class="service-chip-grid">${budgetSvcChipsHtml}</div>
+                </div>
+                <div class="field">
+                  <label>Zusätzliche Domains (optional, kommagetrennt)</label>
+                  <input type="text" data-budget-domains="${escapeHtml(grp.id)}" placeholder="z. B. poki.com, twitch.tv">
+                </div>
+                <div class="field-actions">
+                  <label class="checkbox-label">
+                    <input type="checkbox" data-budget-notify="${escapeHtml(grp.id)}" checked>
+                    <span>Push-Info bei Ablauf</span>
+                  </label>
+                  <button type="button" class="btn btn-sm btn-primary" data-budget-save-new="${escapeHtml(grp.id)}">Zeitbudget anlegen</button>
+                </div>
+              </div>
             </div>
             <div class="field">
               <label>Zusätzliche gesperrte Domains (optional, kommagetrennt)</label>
@@ -4791,7 +4899,8 @@
           body: JSON.stringify({ enabled }),
         });
         updateGlobalHeader(res);
-        toast(enabled ? "DNS-Blocking aktiviert" : "DNS-Blocking dauerhaft deaktiviert", enabled ? "success" : "warning");
+        const csSuffix = formatClusterSyncSuffix(res.cluster_sync);
+        toast((enabled ? "DNS-Blocking aktiviert" : "DNS-Blocking dauerhaft deaktiviert") + csSuffix, enabled ? "success" : "warning");
         loadStatus();
       } catch (err) {
         e.target.checked = !enabled;
@@ -5089,7 +5198,7 @@
         const mins = parseInt(tempGrpBtn.dataset.mins, 10) || 15;
         const grp = state.groups.find((g) => g.id === grpId);
         try {
-          await api("/api/temp-allows", {
+          const res = await api("/api/temp-allows", {
             method: "POST",
             body: JSON.stringify({
               domain: "*",
@@ -5098,7 +5207,143 @@
               note: `Gruppe "${grp ? grp.name : grpId}" freigegeben`,
             }),
           });
-          toast(`Gruppe "${grp ? grp.name : grpId}" für ${mins} Minuten freigegeben`, "success");
+          toast(`Gruppe "${grp ? grp.name : grpId}" für ${mins} Minuten freigegeben${formatClusterSyncSuffix(res.cluster_sync)}`, "success");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const budgetToggleAddBtn = e.target.closest("[data-budget-add-toggle]");
+      if (budgetToggleAddBtn) {
+        const gid = budgetToggleAddBtn.dataset.budgetAddToggle;
+        const form = groupsGrid.querySelector(`[data-budget-add-form="${CSS.escape(gid)}"]`);
+        if (form) form.classList.toggle("hidden");
+        return;
+      }
+
+      const budgetSvcBtn = e.target.closest("[data-budget-svc-pick]");
+      if (budgetSvcBtn) {
+        budgetSvcBtn.classList.toggle("blocked");
+        return;
+      }
+
+      const budgetSaveNewBtn = e.target.closest("[data-budget-save-new]");
+      if (budgetSaveNewBtn) {
+        const gid = budgetSaveNewBtn.dataset.budgetSaveNew;
+        const grp = state.groups.find((g) => g.id === gid);
+        if (!grp) return;
+        const nameEl = groupsGrid.querySelector(`[data-budget-name="${CSS.escape(gid)}"]`);
+        const minsEl = groupsGrid.querySelector(`[data-budget-mins="${CSS.escape(gid)}"]`);
+        const domEl = groupsGrid.querySelector(`[data-budget-domains="${CSS.escape(gid)}"]`);
+        const notifyEl = groupsGrid.querySelector(`[data-budget-notify="${CSS.escape(gid)}"]`);
+        const selectedSvcs = Array.from(
+          groupsGrid.querySelectorAll(`[data-budget-add-form="${CSS.escape(gid)}"] [data-budget-svc-pick].blocked`)
+        ).map((b) => b.dataset.budgetSvcPick);
+        const customDomains = parseDomainInput(domEl ? domEl.value : "");
+        const dailyMinutes = parseInt(minsEl ? minsEl.value : "60", 10) || 60;
+        if (!selectedSvcs.length && !customDomains.length) {
+          toast("Bitte mindestens einen Dienst oder eine Domain für das Zeitbudget auswählen.", "error");
+          return;
+        }
+        const nextBudgets = [...(grp.time_budgets || [])];
+        nextBudgets.push({
+          id: "",
+          name: (nameEl && nameEl.value.trim()) || "Zeitbudget",
+          services: selectedSvcs,
+          custom_domains: customDomains,
+          daily_minutes: dailyMinutes,
+          enabled: true,
+          notify_on_exhausted: Boolean(notifyEl && notifyEl.checked),
+        });
+        try {
+          const res = await api(`/api/groups/${encodeURIComponent(gid)}/budgets`, {
+            method: "PUT",
+            body: JSON.stringify({ time_budgets: nextBudgets }),
+          });
+          toast(`Zeitbudget gespeichert${formatClusterSyncSuffix(res.cluster_sync)}`, "success");
+          await loadDevicesAndGroups();
+          await loadDashboardGroups();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const budgetBonusBtn = e.target.closest("[data-budget-bonus]");
+      if (budgetBonusBtn) {
+        const gid = budgetBonusBtn.dataset.grpId;
+        const bid = budgetBonusBtn.dataset.budgetBonus;
+        const mins = parseInt(budgetBonusBtn.dataset.mins, 10) || 15;
+        try {
+          const res = await api(`/api/groups/${encodeURIComponent(gid)}/budgets/${encodeURIComponent(bid)}/bonus`, {
+            method: "POST",
+            body: JSON.stringify({ minutes: mins }),
+          });
+          toast(`+${mins} Bonusminuten gewährt${formatClusterSyncSuffix(res.cluster_sync)}`, "success");
+          await loadDevicesAndGroups();
+          await loadDashboardGroups();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const budgetResetBtn = e.target.closest("[data-budget-reset]");
+      if (budgetResetBtn) {
+        const gid = budgetResetBtn.dataset.grpId;
+        const bid = budgetResetBtn.dataset.budgetReset;
+        try {
+          const res = await api(`/api/groups/${encodeURIComponent(gid)}/budgets/${encodeURIComponent(bid)}/reset`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          toast(`Tageskontingent zurückgesetzt${formatClusterSyncSuffix(res.cluster_sync)}`, "success");
+          await loadDevicesAndGroups();
+          await loadDashboardGroups();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const budgetToggleBtn = e.target.closest("[data-budget-toggle]");
+      if (budgetToggleBtn) {
+        const gid = budgetToggleBtn.dataset.grpId;
+        const bid = budgetToggleBtn.dataset.budgetToggle;
+        const grp = state.groups.find((g) => g.id === gid);
+        if (!grp) return;
+        const nextBudgets = (grp.time_budgets || []).map((b) => (b.id === bid ? { ...b, enabled: !b.enabled } : b));
+        try {
+          const res = await api(`/api/groups/${encodeURIComponent(gid)}/budgets`, {
+            method: "PUT",
+            body: JSON.stringify({ time_budgets: nextBudgets }),
+          });
+          toast(`Zeitbudget aktualisiert${formatClusterSyncSuffix(res.cluster_sync)}`, "success");
+          await loadDevicesAndGroups();
+          await loadDashboardGroups();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+
+      const budgetDelBtn = e.target.closest("[data-budget-delete]");
+      if (budgetDelBtn) {
+        const gid = budgetDelBtn.dataset.grpId;
+        const bid = budgetDelBtn.dataset.budgetDelete;
+        const grp = state.groups.find((g) => g.id === gid);
+        if (!grp) return;
+        if (!confirm("Dieses Zeitbudget wirklich löschen?")) return;
+        const nextBudgets = (grp.time_budgets || []).filter((b) => b.id !== bid);
+        try {
+          const res = await api(`/api/groups/${encodeURIComponent(gid)}/budgets`, {
+            method: "PUT",
+            body: JSON.stringify({ time_budgets: nextBudgets }),
+          });
+          toast(`Zeitbudget gelöscht${formatClusterSyncSuffix(res.cluster_sync)}`, "success");
+          await loadDevicesAndGroups();
+          await loadDashboardGroups();
         } catch (err) {
           toast(err.message, "error");
         }
@@ -7716,6 +7961,8 @@
       try {
         const res = await api("/api/groups");
         const groups = res.groups || [];
+        const budgetStatus = res.budget_status || [];
+        state.budgetStatus = budgetStatus;
         if (!groups.length) {
           card.classList.add("hidden");
           return;
@@ -7745,10 +7992,33 @@
               : paused
               ? "border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.05)"
               : "border-color:var(--border);background:var(--surface-2,rgba(255,255,255,0.03))";
+            const gBudgets = budgetStatus.filter((b) => b.group_id === g.id && b.enabled);
+            const budgetsHtml = gBudgets.length
+              ? `<div class="dash-budget-list">${gBudgets
+                  .map((b) => {
+                    const pct = Math.min(100, Math.max(0, Number(b.percent_used) || 0));
+                    const fillClass = b.exhausted || pct >= 100 ? "danger" : pct >= 75 ? "warn" : "ok";
+                    const colorStyle = b.exhausted ? "color:#ef4444;font-weight:600" : pct >= 75 ? "color:#f59e0b" : "color:var(--text-muted)";
+                    const resetBtn = b.exhausted
+                      ? `<button type="button" class="btn btn-xs btn-ghost" data-dash-budget-reset="${escapeHtml(b.budget_id)}" data-grp-id="${escapeHtml(g.id)}">Reset</button>`
+                      : "";
+                    return `<div class="dash-budget-row">
+                      <span>${escapeHtml(b.name)}</span>
+                      <span class="dash-budget-bar"><span class="budget-bar-fill ${fillClass}" style="display:block;width:${pct}%"></span></span>
+                      <span style="font-variant-numeric:tabular-nums;${colorStyle}">${b.used_minutes}/${b.limit_minutes} Min.${b.exhausted ? " · gesperrt" : ""}</span>
+                      <span style="display:inline-flex;gap:4px;margin-left:auto">
+                        <button type="button" class="btn btn-xs btn-ghost" data-dash-budget-bonus="${escapeHtml(b.budget_id)}" data-grp-id="${escapeHtml(g.id)}">+15m</button>
+                        ${resetBtn}
+                      </span>
+                    </div>`;
+                  })
+                  .join("")}</div>`
+              : "";
             return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid;${borderStyle};border-radius:10px;flex-wrap:wrap">
               <strong style="font-size:12.5px">${escapeHtml(g.name)}</strong>
               ${badge}
               <span style="display:inline-flex;gap:4px;margin-left:auto">${controls}</span>
+              ${budgetsHtml}
             </div>`;
           })
           .join("");
@@ -7760,16 +8030,53 @@
             btn.disabled = true;
             btn.textContent = "…";
             try {
-              await api(`/api/groups/${encodeURIComponent(gid)}/pause`, {
+              const pres = await api(`/api/groups/${encodeURIComponent(gid)}/pause`, {
                 method: "POST",
                 body: JSON.stringify({ minutes: mins }),
               });
-              toast(mins > 0 ? `Gruppe für ${mins} Minuten pausiert` : "Gruppen-Schutz wieder aktiv", "success");
+              const csSuffix = formatClusterSyncSuffix(pres.cluster_sync);
+              toast((mins > 0 ? `Gruppe für ${mins} Minuten pausiert` : "Gruppen-Schutz wieder aktiv") + csSuffix, "success");
               await loadDashboardGroups();
             } catch (err) {
               toast(err.message, "error");
               btn.disabled = false;
               btn.textContent = origLabel;
+            }
+          });
+        });
+        list.querySelectorAll("[data-dash-budget-bonus]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const gid = btn.getAttribute("data-grp-id");
+            const bid = btn.getAttribute("data-dash-budget-bonus");
+            btn.disabled = true;
+            try {
+              const bres = await api(`/api/groups/${encodeURIComponent(gid)}/budgets/${encodeURIComponent(bid)}/bonus`, {
+                method: "POST",
+                body: JSON.stringify({ minutes: 15 }),
+              });
+              toast(`+15 Bonusminuten gewährt${formatClusterSyncSuffix(bres.cluster_sync)}`, "success");
+              await loadDashboardGroups();
+            } catch (err) {
+              toast(err.message, "error");
+              btn.disabled = false;
+            }
+          });
+        });
+        list.querySelectorAll("[data-dash-budget-reset]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const gid = btn.getAttribute("data-grp-id");
+            const bid = btn.getAttribute("data-dash-budget-reset");
+            btn.disabled = true;
+            try {
+              const bres = await api(`/api/groups/${encodeURIComponent(gid)}/budgets/${encodeURIComponent(bid)}/reset`, {
+                method: "POST",
+                body: JSON.stringify({}),
+              });
+              toast(`Zeitbudget zurückgesetzt${formatClusterSyncSuffix(bres.cluster_sync)}`, "success");
+              await loadDashboardGroups();
+            } catch (err) {
+              toast(err.message, "error");
+              btn.disabled = false;
             }
           });
         });

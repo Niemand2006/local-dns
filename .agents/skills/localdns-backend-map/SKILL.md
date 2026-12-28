@@ -56,7 +56,8 @@ Alle Pfade relativ zu `C:\Users\Christian\antigravity\DNS\local-dns\`.
 - `manager.go` (~670 Z.): `Manager`, `Startup`, `IsWhitelisted`, `IsBlocked`, `CheckDomain`, `ParseDomains` (Hosts, Domains, Wildcards, ABP `||domain^`), Regex-Matching, Parent-Domain-Lookup (`matchParentSet`/`matchParentMap`)
 
 ### `internal/devices/`
-- `manager.go` (~620 Z.): `Manager`, `ClientIdentity`, `PolicyDecision`, kompilierte Gruppen-/MAC-Policies inkl. Zeitplänen
+- `manager.go` (~940 Z.): `Manager`, `ClientIdentity`, `PolicyDecision`, kompilierte Gruppen-/MAC-Policies inkl. Zeitplänen & Zeitbudgets
+- `budget.go` (~350 Z.): Tageskontingente (`GroupTimeBudget`) mit 5-Min.-Sitzungsfenster, `budget-usage.json`-Persistenz, Mitternachts-Rollover, Bonusminuten, `ResetAt`-Sync & Erschöpfungs-Callback (`EventBudgetExhausted`)
 - `arp.go` (~220 Z.): Plattformabhängiger ARP-Tabellen-Parser (Windows/Linux)
 - `oui.go` (~440 Z.): Offline-MAC-Hersteller-Lookup (OUI-Tabelle) & IEEE-802.3-LAA-Zufalls-MAC-Erkennung (exkl. Docker/Proxmox/KVM/VirtualBox)
 - `fingerprint.go` (~165 Z.): Regelbasiertes DNS-Geräte-Fingerprinting (`GuessDeviceFromDomains`)
@@ -77,7 +78,7 @@ Alle Pfade relativ zu `C:\Users\Christian\antigravity\DNS\local-dns\`.
 - `deploy.go` (~1.270 Z.) & `deploy_unifi.go` (~260 Z.): 1-Klick-Deployment (`DeployToTarget`, `DeployAutoForCert`) an FRITZ!Box, OPNsense (Trust REST-API In-Place + Caddy Reload), UniFi Cloud Key / UniFi OS (SSH + SHA256-Host-Key-Pinning + `activeCertId`/`unifi-core.crt` Auto-Erkennung), Synology DSM, Proxmox VE, TrueNAS und Webhook pro zugeordnetem Zertifikat
 
 ### `internal/cluster/`
-- `manager.go` (~1.229 Z.): Primary/Secondary-Sync über HMAC-SHA256 (`VerifyRequest`, `HandlePrimarySync`, `HandleSecondaryPush`, `PullNow`, `PushAllNow`, `ApplyBundle`), Node-Heartbeats, `ClusterDailyHistory` & Smart-DynDNS-Auto-Failover (`TriggerFailover`)
+- `manager.go` (~1.820 Z.): Primary/Secondary-Sync über HMAC-SHA256 (`VerifyRequest`, `HandlePrimarySync`, `HandleSecondaryPush`, `PullNow`, `PushAllNow`, `PushImmediate` für sofortigen Pause-/Focus-/TempAllow-/Budget-Push, `ApplyBundle` inkl. stets synchronisierter globaler `PauseUntil` & aktiver `TempAllows`), Pull-Intervall ab 5s, Node-Heartbeats, `ClusterDailyHistory` & Smart-DynDNS-Auto-Failover (`TriggerFailover`)
 
 ### `internal/dyndns/`, `internal/hetznerdns/`, `internal/mikrotik/`, `internal/notify/`, `internal/querylog/`, `internal/applog/`
 - `applog/applog.go` (~255 Z.): `Buffer`, `InstallStandardLogger`, Ring-Buffer mit `[tag]`-Kategorie-/Level-Erkennung, Secret-Sanitizer, `Recent` & `ExportText`
