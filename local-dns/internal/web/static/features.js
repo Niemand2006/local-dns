@@ -1406,13 +1406,12 @@
         const idEl = card.querySelector("[data-group-id]") || card;
         const gid = (idEl.dataset && idEl.dataset.groupId) || card.dataset.groupId || "";
         if (!gid) return;
-        const actions = card.querySelector(".group-card-actions, .card-header") || card;
+        const actions = card.querySelector(".group-head-actions, .group-card-actions, .card-header") || card;
         const focusBtn = document.createElement("button");
         focusBtn.type = "button";
-        focusBtn.className = "btn btn-xs btn-ghost btn-group-focus";
+        focusBtn.className = "btn btn-sm btn-ghost btn-group-focus";
         focusBtn.textContent = "Fokus 2h";
         focusBtn.title = "Social Media & Spiele für 2 Stunden sperren";
-        focusBtn.style.marginLeft = "4px";
         focusBtn.addEventListener("click", async () => {
           try {
             const data = await apiFetch("/api/groups");
@@ -1428,9 +1427,8 @@
         });
         const upBtn = document.createElement("button");
         upBtn.type = "button";
-        upBtn.className = "btn btn-xs btn-ghost btn-group-upstreams";
+        upBtn.className = "btn btn-sm btn-ghost btn-group-upstreams";
         upBtn.textContent = "Upstreams";
-        upBtn.style.marginLeft = "4px";
         upBtn.addEventListener("click", async () => {
           try {
             const data = await apiFetch("/api/groups");

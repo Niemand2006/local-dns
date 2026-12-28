@@ -1730,10 +1730,10 @@
           : "";
         return `
           <tr>
-            <td>${ipCell}</td>
-            <td>${macDisplay}</td>
-            <td><div class="tag-list">${statusBadge}${activityBadge}${hintBadge}</div></td>
-            <td class="col-right">${btnHtml}</td>
+            <td data-label="Gerät / IP">${ipCell}</td>
+            <td data-label="MAC-Adresse">${macDisplay}</td>
+            <td data-label="Status"><div class="tag-list">${statusBadge}${activityBadge}${hintBadge}</div></td>
+            <td data-label="Aktion" class="col-right">${btnHtml}</td>
           </tr>`;
       })
       .join("");
@@ -1786,17 +1786,17 @@
 
         return `
           <tr>
-            <td><button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px;font-weight:600" data-inspect-client="${escapeHtml(d.last_ip || d.mac)}" title="Geräte-Details anzeigen">${escapeHtml(d.name)}</button></td>
-            <td class="mono">${escapeHtml(d.mac)}</td>
-            <td>
+            <td data-label="Gerät"><button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px;font-weight:600" data-inspect-client="${escapeHtml(d.last_ip || d.mac)}" title="Geräte-Details anzeigen">${escapeHtml(d.name)}</button></td>
+            <td data-label="MAC-Adresse" class="mono">${escapeHtml(d.mac)}</td>
+            <td data-label="Letzte IP">
               <div class="client-cell">
                 <span class="mono">${escapeHtml(d.last_ip || "—")}</span>
                 <div class="tag-list" style="margin-top:3px">${actBadge}</div>
               </div>
             </td>
-            <td>${badges}</td>
-            <td class="muted">${escapeHtml(d.notes || "—")}</td>
-            <td class="col-right">
+            <td data-label="Gruppen">${badges}</td>
+            <td data-label="Notiz" class="muted">${escapeHtml(d.notes || "—")}</td>
+            <td data-label="Aktionen" class="col-right">
               <button class="btn btn-sm btn-ghost" data-dev-temp-bypass="${escapeHtml(d.mac)}" data-dev-name="${escapeHtml(d.name)}" title="Gerät 15 Min. freigeben">&#9201; 15m</button>
               <button class="btn btn-sm btn-ghost" data-edit-device="${escapeHtml(d.mac)}">Bearbeiten</button>
               <button class="btn btn-sm btn-danger-ghost" data-del-device="${escapeHtml(d.mac)}">Löschen</button>
