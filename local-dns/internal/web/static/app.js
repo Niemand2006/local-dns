@@ -1363,6 +1363,7 @@
                   ${schedBadgeHtml}
                   ${safeBadges.join("")}
                   ${grp.bypass_blocklists ? `<span class="badge badge-local">Ohne globale Blocklisten</span>` : ""}
+                  ${grp.allow_portal_requests ? `<span class="badge badge-type">Portal-Auswahl</span>` : ""}
                 </div>
               </div>
               <div class="group-head-actions">
@@ -1482,10 +1483,16 @@
               </div>
             </div>
             <div class="group-card-footer" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between">
-              <label class="checkbox-label">
-                <input type="checkbox" data-grp-bypass="${escapeHtml(grp.id)}" ${grp.bypass_blocklists ? "checked" : ""}>
-                <span>Globale Blocklisten umgehen</span>
-              </label>
+              <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
+                <label class="checkbox-label">
+                  <input type="checkbox" data-grp-bypass="${escapeHtml(grp.id)}" ${grp.bypass_blocklists ? "checked" : ""}>
+                  <span>Globale Blocklisten umgehen</span>
+                </label>
+                <label class="checkbox-label" title="Wenn aktiv, können andere Geräte im LAN diese Geräte auf /blocked auswählen und Freigaben dafür anfragen (z. B. Fernseher).">
+                  <input type="checkbox" data-grp-portal-req="${escapeHtml(grp.id)}" ${grp.allow_portal_requests ? "checked" : ""}>
+                  <span>Im Geräte-Portal (/blocked) auswählbar</span>
+                </label>
+              </div>
               <div style="display:flex;gap:6px">
                 <button type="button" class="btn btn-sm btn-ghost" data-grp-temp-bypass="${escapeHtml(grp.id)}" data-mins="15" title="Gruppe 15 Minuten komplett freigeben">&#9201; 15m frei</button>
                 <button type="button" class="btn btn-sm btn-ghost" data-grp-temp-bypass="${escapeHtml(grp.id)}" data-mins="60" title="Gruppe 1 Stunde komplett freigeben">&#9201; 1h frei</button>
@@ -1507,6 +1514,7 @@
           custom_blocked: grp.custom_blocked || [],
           custom_allowed: grp.custom_allowed || [],
           bypass_blocklists: Boolean(grp.bypass_blocklists),
+          allow_portal_requests: Boolean(grp.allow_portal_requests),
           safe_search: Boolean(grp.safe_search),
           youtube_restricted: grp.youtube_restricted || "",
           schedule: grp.schedule || null,
@@ -5416,6 +5424,20 @@
         await saveGroupUpdate(
           { ...grp, youtube_restricted: mode },
           `YouTube Restricted Mode für "${grp.name}": ${label}`
+        );
+        return;
+      }
+
+      const portalReqInput = e.target.closest("[data-grp-portal-req]");
+      if (portalReqInput) {
+        const grpId = portalReqInput.dataset.grpPortalReq;
+        const grp = state.groups.find((g) => g.id === grpId);
+        if (!grp) return;
+        await saveGroupUpdate(
+          { ...grp, allow_portal_requests: portalReqInput.checked },
+          portalReqInput.checked
+            ? `"${grp.name}" ist jetzt im Geräte-Portal (/blocked) auswählbar`
+            : `"${grp.name}" ist im Geräte-Portal (/blocked) ausgeblendet`
         );
         return;
       }

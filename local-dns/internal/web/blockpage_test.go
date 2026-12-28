@@ -142,7 +142,20 @@ func TestBlockPageBudgetBonusUnlockFlow(t *testing.T) {
 		Minutes:    15,
 		Exp:        time.Now().Add(5 * time.Minute).Unix(),
 	})
-	appReq := httptest.NewRequest(http.MethodGet, "/unlock/approve?token="+url.QueryEscape(tok), nil)
+	// Preview GET (e.g. Discord bot prefetch) must NOT consume token or grant bonus.
+	getReq := httptest.NewRequest(http.MethodGet, "/unlock/approve?token="+url.QueryEscape(tok), nil)
+	getRec := httptest.NewRecorder()
+	srv.handleApproveUnlockPage(getRec, getReq)
+	if getRec.Code != http.StatusOK || !strings.Contains(getRec.Body.String(), "Jetzt genehmigen") {
+		t.Fatalf("expected GET confirmation page, got %d %s", getRec.Code, getRec.Body.String())
+	}
+	if store.Snapshot().Groups[0].TimeBudgets[0].BonusMinutes != 0 {
+		t.Fatalf("GET preview must NOT grant bonus minutes")
+	}
+
+	// POST consumes token and grants +15 bonus minutes.
+	appReq := httptest.NewRequest(http.MethodPost, "/unlock/approve", strings.NewReader("token="+url.QueryEscape(tok)))
+	appReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	appRec := httptest.NewRecorder()
 	srv.handleApproveUnlock(appRec, appReq)
 	if appRec.Code != http.StatusOK {
@@ -151,6 +164,15 @@ func TestBlockPageBudgetBonusUnlockFlow(t *testing.T) {
 	snap := store.Snapshot()
 	if snap.Groups[0].TimeBudgets[0].BonusMinutes != 15 {
 		t.Fatalf("expected BonusMinutes=15, got %d", snap.Groups[0].TimeBudgets[0].BonusMinutes)
+	}
+
+	// Second POST must be rejected (single-use).
+	appReq2 := httptest.NewRequest(http.MethodPost, "/unlock/approve", strings.NewReader("token="+url.QueryEscape(tok)))
+	appReq2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	appRec2 := httptest.NewRecorder()
+	srv.handleApproveUnlock(appRec2, appReq2)
+	if appRec2.Code != http.StatusBadRequest {
+		t.Fatalf("expected replay POST rejected with 400, got %d", appRec2.Code)
 	}
 }
 
@@ -244,6 +266,134 @@ func TestBlockPageSelfServicePortalAndPrivacy(t *testing.T) {
 	for _, leak := range []string{"Kinder-iPad", "www.youtube.com", "other-client.example", "Tageskontingente heute"} {
 		if strings.Contains(bodyPub, leak) {
 			t.Fatalf("public portal leaked LAN data: %q", leak)
+		}
+	}
+}
+
+func TestBlockPageDeviceSelectorServiceAllowAndDuration(t *testing.T) {
+	srv, store, _ := newTestFeatureServer(t)
+	handyMAC := "aa:bb:cc:dd:ee:01"
+	tvMAC := "aa:bb:cc:dd:ee:02"
+	livingMAC := "aa:bb:cc:dd:ee:03"
+	parentMAC := "aa:bb:cc:dd:ee:04"
+
+	if err := store.Update(func(c *config.Config) error {
+		c.Groups = []config.Group{
+			{ID: "kids", Name: "Kinder", BlockedServices: []string{"youtube"}},
+			{ID: "living", Name: "Wohnzimmer", BlockedServices: []string{"netflix"}, AllowPortalRequests: true},
+			{ID: "parents", Name: "Eltern", BlockedServices: []string{"tiktok"}, AllowPortalRequests: false},
+		}
+		c.Devices = []config.Device{
+			{MAC: handyMAC, Name: "Kinder-Handy", GroupIDs: []string{"kids"}, LastIP: "192.168.12.10"},
+			{MAC: tvMAC, Name: "Fernseher", GroupIDs: []string{"kids"}, LastIP: "192.168.12.20"},
+			{MAC: livingMAC, Name: "Wohnzimmer-TV", GroupIDs: []string{"living"}, LastIP: "192.168.12.30"},
+			{MAC: parentMAC, Name: "Eltern-PC", GroupIDs: []string{"parents"}, LastIP: "192.168.12.40"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+	srv.devices.Rebuild()
+	srv.devices.MergeExternalHosts([]devices.ExternalHost{
+		{IP: "192.168.12.10", MAC: handyMAC, Hostname: "Kinder-Handy"},
+		{IP: "192.168.12.20", MAC: tvMAC, Hostname: "Fernseher"},
+		{IP: "192.168.12.30", MAC: livingMAC, Hostname: "Wohnzimmer-TV"},
+		{IP: "192.168.12.40", MAC: parentMAC, Hostname: "Eltern-PC"},
+	})
+
+	// 1. Portal lists Fernseher (same group) and Wohnzimmer-TV (AllowPortalRequests=true), NOT Eltern-PC.
+	req := httptest.NewRequest(http.MethodGet, "http://192.168.12.3:8080/blocked?device="+url.QueryEscape(tvMAC), nil)
+	req.RemoteAddr = "192.168.12.10:55555"
+	rec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("portal status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Für welches Gerät?", "Fernseher", "Wohnzimmer-TV", "YouTube", "15 Min.", "30 Min.", "60 Min.", "2 Std."} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected portal to contain %q", want)
+		}
+	}
+	if strings.Contains(body, "Eltern-PC") {
+		t.Fatalf("portal must NOT expose Eltern-PC")
+	}
+
+	// 2. Spoofed request targeting Eltern-PC must be rejected with 403 Forbidden.
+	badBody := fmt.Sprintf(`{"kind":"service_allow","service_id":"tiktok","target_mac":"%s","minutes":30}`, parentMAC)
+	badReq := httptest.NewRequest(http.MethodPost, "/api/unlock/request", bytes.NewBufferString(badBody))
+	badReq.RemoteAddr = "192.168.12.10:55555"
+	badRec := httptest.NewRecorder()
+	srv.handleRequestUnlock(badRec, badReq)
+	if badRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed target_mac, got %d body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	// 3. Request YouTube for Fernseher for 60 minutes.
+	okBody := fmt.Sprintf(`{"kind":"service_allow","service_id":"youtube","target_mac":"%s","minutes":60}`, tvMAC)
+	okReq := httptest.NewRequest(http.MethodPost, "/api/unlock/request", bytes.NewBufferString(okBody))
+	okReq.RemoteAddr = "192.168.12.10:55555"
+	okRec := httptest.NewRecorder()
+	srv.handleRequestUnlock(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for allowed service request, got %d body=%s", okRec.Code, okRec.Body.String())
+	}
+
+	// 4. Approve signed service_allow token and verify ALL YouTube domains are temp-allowed for tvMAC for ~60m.
+	tok := signUnlockToken(unlockTokenPayload{
+		Nonce:       fmt.Sprintf("svc-nonce-%d", time.Now().UnixNano()),
+		Kind:        "service_allow",
+		ClientIP:    "192.168.12.10",
+		TargetMAC:   tvMAC,
+		TargetName:  "Fernseher",
+		ServiceID:   "youtube",
+		ServiceName: "YouTube",
+		Minutes:     60,
+		Exp:         time.Now().Add(5 * time.Minute).Unix(),
+	})
+	// Multiple GET previews (e.g. Discord/Telegram link preview bots) must NOT consume the token or add rules.
+	for i := 0; i < 2; i++ {
+		previewReq := httptest.NewRequest(http.MethodGet, "/unlock/approve?token="+url.QueryEscape(tok), nil)
+		previewRec := httptest.NewRecorder()
+		srv.handleApproveUnlockPage(previewRec, previewReq)
+		if previewRec.Code != http.StatusOK || !strings.Contains(previewRec.Body.String(), "Jetzt genehmigen") || !strings.Contains(previewRec.Body.String(), "Fernseher") {
+			t.Fatalf("GET preview #%d failed: %d %s", i+1, previewRec.Code, previewRec.Body.String())
+		}
+		if len(store.Snapshot().TempAllows) != 0 {
+			t.Fatalf("GET preview must NOT create temp allow rules")
+		}
+	}
+
+	// Approve via POST and verify ALL YouTube domains are temp-allowed for tvMAC for ~60m.
+	appReq := httptest.NewRequest(http.MethodPost, "/unlock/approve", strings.NewReader("token="+url.QueryEscape(tok)))
+	appReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	appRec := httptest.NewRecorder()
+	srv.handleApproveUnlock(appRec, appReq)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("approve service_allow failed: %d body=%s", appRec.Code, appRec.Body.String())
+	}
+
+	svc, _ := devices.ServiceByID("youtube")
+	snap := store.Snapshot()
+	foundDoms := make(map[string]bool)
+	now := time.Now().UTC()
+	for _, r := range snap.TempAllows {
+		if !strings.EqualFold(r.DeviceMAC, tvMAC) {
+			continue
+		}
+		exp, ok := r.ExpiryTime()
+		if !ok {
+			t.Fatalf("invalid expiry on temp allow: %+v", r)
+		}
+		rem := exp.Sub(now)
+		if rem < 58*time.Minute || rem > 61*time.Minute {
+			t.Fatalf("expected ~60m expiry for %s, got %v", r.Domain, rem)
+		}
+		foundDoms[r.Domain] = true
+	}
+	for _, dom := range svc.Domains {
+		if !foundDoms[config.NormalizeDomain(dom)] {
+			t.Fatalf("missing temp allow for YouTube domain %q on Fernseher MAC (got %v)", dom, foundDoms)
 		}
 	}
 }

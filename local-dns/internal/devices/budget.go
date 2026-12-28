@@ -550,3 +550,201 @@ func (m *Manager) BudgetStatusesForIP(clientIP string, now time.Time) (ClientIde
 	}
 	return ident, out
 }
+
+// PortalTarget describes a LAN device selectable in the /blocked self-service portal.
+type PortalTarget struct {
+	MAC        string
+	IP         string
+	Name       string
+	GroupIDs   []string
+	GroupNames []string
+	IsSelf     bool
+}
+
+// PortalTargetsForIP resolves the requesting LAN client (self) and all registered devices
+// it is allowed to request unlocks for: itself, devices sharing at least one group with self,
+// and devices in any group with AllowPortalRequests enabled.
+func (m *Manager) PortalTargetsForIP(clientIP string) (PortalTarget, []PortalTarget) {
+	cfg := m.store.Snapshot()
+
+	m.mu.RLock()
+	selfMAC := m.ipToMAC[clientIP]
+	selfHostname := m.ipHostnames[clientIP]
+	var selfPol macPolicy
+	var hasSelfPol bool
+	if selfMAC != "" {
+		selfPol, hasSelfPol = m.policies[selfMAC]
+	}
+	macToLiveIP := make(map[string]string, len(m.ipToMAC))
+	for ip, mac := range m.ipToMAC {
+		if mac != "" {
+			macToLiveIP[mac] = ip
+		}
+	}
+	groupInfo := make(map[string]compiledGroupPolicy, len(m.compiledGroups))
+	for id, cg := range m.compiledGroups {
+		groupInfo[id] = cg
+	}
+	m.mu.RUnlock()
+
+	self := PortalTarget{
+		MAC:    selfMAC,
+		IP:     clientIP,
+		Name:   selfHostname,
+		IsSelf: true,
+	}
+	if hasSelfPol {
+		if selfPol.deviceName != "" {
+			self.Name = selfPol.deviceName
+		}
+		self.GroupIDs = append([]string(nil), selfPol.groupIDs...)
+		self.GroupNames = append([]string(nil), selfPol.groupNames...)
+	}
+	if self.Name == "" {
+		self.Name = clientIP
+	}
+
+	selfGroupSet := make(map[string]struct{}, len(self.GroupIDs))
+	for _, gid := range self.GroupIDs {
+		selfGroupSet[gid] = struct{}{}
+	}
+
+	seen := make(map[string]struct{})
+	targets := make([]PortalTarget, 0, len(cfg.Devices)+1)
+	targets = append(targets, self)
+	if self.MAC != "" {
+		seen[strings.ToLower(self.MAC)] = struct{}{}
+	}
+
+	var others []PortalTarget
+	for _, dev := range cfg.Devices {
+		normMAC, err := config.NormalizeMAC(dev.MAC)
+		if err != nil {
+			continue
+		}
+		if _, dup := seen[normMAC]; dup {
+			continue
+		}
+		allowed := false
+		gIDs := make([]string, 0, len(dev.GroupIDs))
+		gNames := make([]string, 0, len(dev.GroupIDs))
+		for _, gid := range dev.GroupIDs {
+			cg, ok := groupInfo[gid]
+			if !ok {
+				continue
+			}
+			gIDs = append(gIDs, cg.groupID)
+			gNames = append(gNames, cg.groupName)
+			if cg.allowPortalRequests {
+				allowed = true
+			}
+			if _, same := selfGroupSet[gid]; same {
+				allowed = true
+			}
+		}
+		if !allowed {
+			continue
+		}
+		seen[normMAC] = struct{}{}
+		ip := macToLiveIP[normMAC]
+		if ip == "" {
+			ip = strings.TrimSpace(dev.LastIP)
+		}
+		name := strings.TrimSpace(dev.Name)
+		if name == "" {
+			if ip != "" {
+				name = ip
+			} else {
+				name = normMAC
+			}
+		}
+		others = append(others, PortalTarget{
+			MAC:        normMAC,
+			IP:         ip,
+			Name:       name,
+			GroupIDs:   gIDs,
+			GroupNames: gNames,
+		})
+	}
+
+	sort.Slice(others, func(i, j int) bool {
+		return strings.ToLower(others[i].Name) < strings.ToLower(others[j].Name)
+	})
+	targets = append(targets, others...)
+	return self, targets
+}
+
+// PortalDetailsForTarget returns enabled time budgets and currently blocked services
+// (from active groups' BlockedServices plus FocusUntil distraction services) for target.
+// Strictly read-only.
+func (m *Manager) PortalDetailsForTarget(target PortalTarget, now time.Time) ([]BudgetStatus, []Service) {
+	if len(target.GroupIDs) == 0 {
+		return nil, nil
+	}
+	groupSet := make(map[string]struct{}, len(target.GroupIDs))
+	for _, gid := range target.GroupIDs {
+		groupSet[gid] = struct{}{}
+	}
+
+	allBudgets := m.BudgetStatuses(now)
+	var budgets []BudgetStatus
+	for _, b := range allBudgets {
+		if !b.Enabled {
+			continue
+		}
+		if _, ok := groupSet[b.GroupID]; ok {
+			budgets = append(budgets, b)
+		}
+	}
+
+	svcSeen := make(map[string]struct{})
+	var blockedServices []Service
+
+	m.mu.RLock()
+	for _, gid := range target.GroupIDs {
+		cg, ok := m.compiledGroups[gid]
+		if !ok || !cg.schedule.IsActiveAt(now) {
+			continue
+		}
+		for _, sid := range cg.blockedServiceIDs {
+			if _, dup := svcSeen[sid]; dup {
+				continue
+			}
+			if svc, ok := ServiceByID(sid); ok {
+				svcSeen[sid] = struct{}{}
+				blockedServices = append(blockedServices, Service{
+					ID:       svc.ID,
+					Name:     svc.Name,
+					Category: svc.Category,
+					Domains:  append([]string(nil), svc.Domains...),
+				})
+			}
+		}
+		if !cg.focusUntil.IsZero() && cg.focusUntil.After(now) {
+			for _, sid := range defaultFocusServiceIDs {
+				if _, dup := svcSeen[sid]; dup {
+					continue
+				}
+				if svc, ok := ServiceByID(sid); ok {
+					svcSeen[sid] = struct{}{}
+					blockedServices = append(blockedServices, Service{
+						ID:       svc.ID,
+						Name:     svc.Name,
+						Category: svc.Category,
+						Domains:  append([]string(nil), svc.Domains...),
+					})
+				}
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	sort.Slice(blockedServices, func(i, j int) bool {
+		if blockedServices[i].Category != blockedServices[j].Category {
+			return blockedServices[i].Category < blockedServices[j].Category
+		}
+		return blockedServices[i].Name < blockedServices[j].Name
+	})
+
+	return budgets, blockedServices
+}

@@ -69,20 +69,24 @@ type seenRecord struct {
 	queryCount uint64
 }
 
+var defaultFocusServiceIDs = []string{"tiktok", "youtube", "instagram", "facebook", "snapchat", "reddit", "twitch", "netflix", "roblox", "fortnite", "minecraft", "discord", "steam", "gaming"}
+
 type compiledGroupPolicy struct {
-	groupID           string
-	groupName         string
-	schedule          *config.GroupSchedule
-	bypassBlocklists  bool
-	bypassUntil       time.Time
-	focusUntil        time.Time
-	safeSearch        bool
-	youtubeRestricted string
-	upstreams         []string
-	blockedDomains    map[string]string // normalized domain -> reason
-	allowedDomains    map[string]string // normalized domain -> reason
-	focusDomains      map[string]string // distraction domains blocked while focusUntil > now
-	timeBudgets       []compiledTimeBudget
+	groupID             string
+	groupName           string
+	schedule            *config.GroupSchedule
+	bypassBlocklists    bool
+	bypassUntil         time.Time
+	focusUntil          time.Time
+	safeSearch          bool
+	youtubeRestricted   string
+	upstreams           []string
+	allowPortalRequests bool
+	blockedServiceIDs   []string
+	blockedDomains      map[string]string // normalized domain -> reason
+	allowedDomains      map[string]string // normalized domain -> reason
+	focusDomains        map[string]string // distraction domains blocked while focusUntil > now
+	timeBudgets         []compiledTimeBudget
 }
 
 type macPolicy struct {
@@ -184,20 +188,21 @@ func (m *Manager) Rebuild() {
 			bypassBlocklists:  grp.BypassBlocklists,
 			bypassUntil:       bypassUntil,
 			safeSearch:        grp.SafeSearch,
-			youtubeRestricted: config.NormalizeYouTubeRestrict(grp.YouTubeRestricted),
-			upstreams:         append([]string(nil), grp.Upstreams...),
-			blockedDomains:    make(map[string]string),
-			allowedDomains:    make(map[string]string),
-			focusDomains:      make(map[string]string),
-			timeBudgets:       compileTimeBudgets(grp.TimeBudgets),
+			youtubeRestricted:   config.NormalizeYouTubeRestrict(grp.YouTubeRestricted),
+			upstreams:           append([]string(nil), grp.Upstreams...),
+			allowPortalRequests: grp.AllowPortalRequests,
+			blockedServiceIDs:   append([]string(nil), grp.BlockedServices...),
+			blockedDomains:      make(map[string]string),
+			allowedDomains:      make(map[string]string),
+			focusDomains:        make(map[string]string),
+			timeBudgets:         compileTimeBudgets(grp.TimeBudgets),
 		}
 		if grp.FocusUntil != "" {
 			if ft, err := time.Parse(time.RFC3339, grp.FocusUntil); err == nil {
 				cg.focusUntil = ft
 			}
 		}
-		focusServices := []string{"tiktok", "youtube", "instagram", "facebook", "snapchat", "reddit", "twitch", "netflix", "roblox", "fortnite", "minecraft", "discord", "steam", "gaming"}
-		for _, sid := range focusServices {
+		for _, sid := range defaultFocusServiceIDs {
 			if svc, ok := ServiceByID(sid); ok {
 				fReason := fmt.Sprintf("Fokus-/Lernmodus: %s (Gruppe \"%s\")", svc.Name, grp.Name)
 				for _, dom := range svc.Domains {

@@ -568,9 +568,10 @@ type Group struct {
 	FocusUntil        string            `json:"focus_until,omitempty"`  // RFC3339 temporary focus/study mode timestamp (blocks distractions)
 	SafeSearch        bool              `json:"safe_search"`
 	YouTubeRestricted string            `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
-	Upstreams         []string          `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
-	Schedule          *GroupSchedule    `json:"schedule,omitempty"`
-	TimeBudgets       []GroupTimeBudget `json:"time_budgets,omitempty"`
+	Upstreams           []string          `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
+	Schedule            *GroupSchedule    `json:"schedule,omitempty"`
+	TimeBudgets         []GroupTimeBudget `json:"time_budgets,omitempty"`
+	AllowPortalRequests bool              `json:"allow_portal_requests,omitempty"` // Allow other LAN devices to pick this group's devices on /blocked
 }
 
 // Device identifies a LAN client by its MAC address and assigns it to one or more groups.
@@ -3317,9 +3318,10 @@ func cloneConfig(src Config) Config {
 			FocusUntil:        g.FocusUntil,
 			SafeSearch:        g.SafeSearch,
 			YouTubeRestricted: g.YouTubeRestricted,
-			Upstreams:         append([]string(nil), g.Upstreams...),
-			Schedule:          schedCopy,
-			TimeBudgets:       budgetsCopy,
+			Upstreams:           append([]string(nil), g.Upstreams...),
+			Schedule:            schedCopy,
+			TimeBudgets:         budgetsCopy,
+			AllowPortalRequests: g.AllowPortalRequests,
 		}
 	}
 	dst.Devices = make([]Device, len(src.Devices))

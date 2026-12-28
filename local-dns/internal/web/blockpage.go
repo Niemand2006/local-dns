@@ -25,15 +25,19 @@ import (
 const blockPageCSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
 
 type unlockTokenPayload struct {
-	Nonce      string `json:"n"`
-	Kind       string `json:"k,omitempty"` // "" / "domain_allow" or "budget_bonus"
-	Domain     string `json:"d"`
-	ClientIP   string `json:"ip"`
-	GroupID    string `json:"g,omitempty"`
-	BudgetID   string `json:"b,omitempty"`
-	BudgetName string `json:"bn,omitempty"`
-	Minutes    int    `json:"m"`
-	Exp        int64  `json:"e"`
+	Nonce       string `json:"n"`
+	Kind        string `json:"k,omitempty"` // "" / "domain_allow", "service_allow", "budget_bonus"
+	Domain      string `json:"d,omitempty"`
+	ClientIP    string `json:"ip"`
+	TargetMAC   string `json:"tm,omitempty"`
+	TargetName  string `json:"tn,omitempty"`
+	ServiceID   string `json:"s,omitempty"`
+	ServiceName string `json:"sn,omitempty"`
+	GroupID     string `json:"g,omitempty"`
+	BudgetID    string `json:"b,omitempty"`
+	BudgetName  string `json:"bn,omitempty"`
+	Minutes     int    `json:"m"`
+	Exp         int64  `json:"e"`
 }
 
 type recentBlockedItem struct {
@@ -68,7 +72,15 @@ func signUnlockToken(p unlockTokenPayload) string {
 	return b64 + "." + sig
 }
 
+func peekUnlockToken(tok string, now time.Time) (unlockTokenPayload, error) {
+	return verifyUnlockToken(tok, now, false)
+}
+
 func verifyAndConsumeUnlockToken(tok string, now time.Time) (unlockTokenPayload, error) {
+	return verifyUnlockToken(tok, now, true)
+}
+
+func verifyUnlockToken(tok string, now time.Time, consume bool) (unlockTokenPayload, error) {
 	var p unlockTokenPayload
 	parts := strings.Split(tok, ".")
 	if len(parts) != 2 {
@@ -101,7 +113,9 @@ func verifyAndConsumeUnlockToken(tok string, now time.Time) (unlockTokenPayload,
 	if _, already := unlockUsed[p.Nonce]; already {
 		return p, fmt.Errorf("dieser Freigabe-Link wurde bereits verwendet")
 	}
-	unlockUsed[p.Nonce] = time.Unix(p.Exp, 0)
+	if consume {
+		unlockUsed[p.Nonce] = time.Unix(p.Exp, 0)
+	}
 	return p, nil
 }
 
@@ -287,6 +301,69 @@ func (s *Server) recentBlockedForClient(clientIP, clientMAC string, now time.Tim
 	return out
 }
 
+func serviceAllowedUntilForTarget(rules []config.TempAllowRule, svc devices.Service, target devices.PortalTarget, now time.Time) (time.Time, bool) {
+	if len(rules) == 0 || len(svc.Domains) == 0 {
+		return time.Time{}, false
+	}
+	ident := devices.ClientIdentity{
+		IP:       target.IP,
+		MAC:      target.MAC,
+		Name:     target.Name,
+		GroupIDs: target.GroupIDs,
+	}
+	var earliest time.Time
+	for _, dom := range svc.Domains {
+		norm := config.NormalizeDomain(dom)
+		if norm == "" {
+			continue
+		}
+		var bestForDom time.Time
+		for _, rule := range rules {
+			exp, ok := rule.ExpiryTime()
+			if !ok || !now.Before(exp) {
+				continue
+			}
+			if rule.GroupID != "" && !containsStringFold(ident.GroupIDs, rule.GroupID) {
+				continue
+			}
+			if rule.DeviceMAC != "" && !strings.EqualFold(ident.MAC, rule.DeviceMAC) {
+				continue
+			}
+			if rule.ClientIP != "" && ident.IP != rule.ClientIP {
+				continue
+			}
+			if rule.Domain == "*" || norm == rule.Domain || strings.HasSuffix(norm, "."+rule.Domain) {
+				if bestForDom.IsZero() || exp.After(bestForDom) {
+					bestForDom = exp
+				}
+			}
+		}
+		if bestForDom.IsZero() {
+			return time.Time{}, false
+		}
+		if earliest.IsZero() || bestForDom.Before(earliest) {
+			earliest = bestForDom
+		}
+	}
+	return earliest, !earliest.IsZero()
+}
+
+func containsStringFold(list []string, target string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatDurationDE(minutes int) string {
+	if minutes == 120 {
+		return "2 Std."
+	}
+	return fmt.Sprintf("%d Min.", minutes)
+}
+
 func (s *Server) handleBlockPage(w http.ResponseWriter, r *http.Request) {
 	domain := strings.TrimSpace(r.URL.Query().Get("domain"))
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
@@ -306,17 +383,41 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 	cfg := s.store.Snapshot()
 	now := time.Now()
 
-	// Privacy rule: only resolve LAN device identity, time budgets, and recent blocked queries for private LAN/loopback clients.
+	// Privacy rule: only resolve LAN device identity, selectable targets, time budgets,
+	// blocked services, and recent blocked queries for private LAN/loopback clients.
 	var (
-		clientIdent   devices.ClientIdentity
-		clientBudgets []devices.BudgetStatus
-		recentBlocked []recentBlockedItem
+		selfTarget            devices.PortalTarget
+		activeTarget          devices.PortalTarget
+		portalTargets         []devices.PortalTarget
+		targetBudgets         []devices.BudgetStatus
+		targetBlockedServices []devices.Service
+		recentBlocked         []recentBlockedItem
 	)
 	if isPrivate {
 		if s.devices != nil {
-			clientIdent, clientBudgets = s.devices.BudgetStatusesForIP(clientIP, now)
+			selfTarget, portalTargets = s.devices.PortalTargetsForIP(clientIP)
+			activeTarget = selfTarget
+			if reqDev := strings.TrimSpace(r.URL.Query().Get("device")); reqDev != "" {
+				if normMAC, err := config.NormalizeMAC(reqDev); err == nil {
+					for _, t := range portalTargets {
+						if strings.EqualFold(t.MAC, normMAC) {
+							activeTarget = t
+							break
+						}
+					}
+				}
+			}
+			targetBudgets, targetBlockedServices = s.devices.PortalDetailsForTarget(activeTarget, now)
+		} else {
+			selfTarget = devices.PortalTarget{IP: clientIP, Name: clientIP, IsSelf: true}
+			activeTarget = selfTarget
 		}
-		recentBlocked = s.recentBlockedForClient(clientIP, clientIdent.MAC, now, 5*time.Minute, 12)
+		recentBlocked = s.recentBlockedForClient(activeTarget.IP, activeTarget.MAC, now, 5*time.Minute, 12)
+	}
+
+	targetMACPayload := ""
+	if !activeTarget.IsSelf {
+		targetMACPayload = activeTarget.MAC
 	}
 
 	var topCardHTML strings.Builder
@@ -363,8 +464,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		}
 
 		payloadMap := map[string]any{
-			"domain":  domainNorm,
-			"minutes": 15,
+			"domain": domainNorm,
 		}
 		title := "Zugriff gesperrt"
 		accentClass := "accent-red"
@@ -385,7 +485,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			payloadMap["group_id"] = exhaustedBudget.GroupID
 			payloadMap["budget_id"] = exhaustedBudget.BudgetID
 			payloadJSON, _ := json.Marshal(payloadMap)
-			actionHTML = fmt.Sprintf(`<button type="button" class="btn-primary unlock-btn" data-payload="%s">+15 Min. Zeitbudget-Bonus anfragen</button>`, html.EscapeString(string(payloadJSON)))
+			actionHTML = fmt.Sprintf(`<button type="button" class="btn-primary unlock-btn" data-label-kind="budget-long" data-payload="%s">+15 Min. Zeitbudget-Bonus anfragen</button>`, html.EscapeString(string(payloadJSON)))
 		} else if alreadyAllowed && explicitReason == "" {
 			title = "Domain ist freigegeben"
 			accentClass = "accent-green"
@@ -393,7 +493,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		} else {
 			payloadMap["kind"] = "domain_allow"
 			payloadJSON, _ := json.Marshal(payloadMap)
-			actionHTML = fmt.Sprintf(`<button type="button" class="btn-primary unlock-btn" data-payload="%s">15 Min. Freigabe anfragen</button>`, html.EscapeString(string(payloadJSON)))
+			actionHTML = fmt.Sprintf(`<button type="button" class="btn-primary unlock-btn" data-label-kind="allow-long" data-payload="%s">15 Min. Freigabe anfragen</button>`, html.EscapeString(string(payloadJSON)))
 		}
 		pageTitle = title
 
@@ -415,26 +515,32 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			actionHTML,
 		)
 	} else {
-		deviceLabel := clientIP
-		if clientIdent.Name != "" {
-			deviceLabel = fmt.Sprintf("%s (%s)", clientIdent.Name, clientIP)
+		targetLabel := activeTarget.Name
+		if activeTarget.IP != "" && activeTarget.IP != activeTarget.Name {
+			targetLabel = fmt.Sprintf("%s (%s)", activeTarget.Name, activeTarget.IP)
 		}
 		var groupBadges strings.Builder
-		for _, gn := range clientIdent.GroupNames {
+		for _, gn := range activeTarget.GroupNames {
 			fmt.Fprintf(&groupBadges, `<span class="badge badge-group">%s</span>`, html.EscapeString(gn))
 		}
 		fmt.Fprintf(&topCardHTML, `<section class="card portal-head">
 <div class="head-row">
   <div>
     <h1 class="accent-cyan">LocalDNS — Geräte-Portal</h1>
-    <p class="sub">Gerät: <strong>%s</strong></p>
+    <p class="sub">Ausgewähltes Gerät: <strong>%s</strong>%s</p>
   </div>
   <button type="button" class="btn-ghost" id="portalRefreshBtn">Aktualisieren</button>
 </div>
 %s
-<p class="hint">Hier kannst du für dieses Gerät direkt Zeitbudget-Bonusminuten oder temporäre Freigaben (auch für HTTPS-Seiten &amp; Apps) anfragen.</p>
+<p class="hint">Hier kannst du direkt gesperrte Dienste (z. B. YouTube auf dem Fernseher), Zeitbudget-Bonusminuten oder temporäre Freigaben (auch für HTTPS-Seiten &amp; Apps) anfragen.</p>
 </section>`,
-			html.EscapeString(deviceLabel),
+			html.EscapeString(targetLabel),
+			func() string {
+				if activeTarget.IsSelf {
+					return ` <span class="badge badge-ok">Dieses Gerät</span>`
+				}
+				return ` <span class="badge badge-warn">Anderes Gerät</span>`
+			}(),
 			func() string {
 				if groupBadges.Len() == 0 {
 					return ""
@@ -446,14 +552,91 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 
 	var portalSections strings.Builder
 	if isPrivate {
-		// Section 1: Active time budgets for this device's group(s)
-		if isPortalMode || len(clientBudgets) > 0 {
+		// Controls card: Device selector (when > 1 allowed target) + Duration selector
+		if len(portalTargets) > 1 {
+			portalSections.WriteString(`<section class="card"><h2>Für welches Gerät?</h2><div class="pill-row">`)
+			for _, t := range portalTargets {
+				isActive := (t.IsSelf && activeTarget.IsSelf) || (!t.IsSelf && !activeTarget.IsSelf && strings.EqualFold(t.MAC, activeTarget.MAC))
+				href := "/blocked"
+				params := url.Values{}
+				if !isPortalMode && domainNorm != "" {
+					params.Set("domain", domainNorm)
+				}
+				if !t.IsSelf && t.MAC != "" {
+					params.Set("device", t.MAC)
+				}
+				if enc := params.Encode(); enc != "" {
+					href += "?" + enc
+				}
+				label := t.Name
+				if t.IsSelf {
+					label = "Dieses Gerät (" + t.Name + ")"
+				}
+				cls := "pill-link"
+				if isActive {
+					cls += " active"
+				}
+				fmt.Fprintf(&portalSections, `<a class="%s" href="%s">%s</a>`, cls, html.EscapeString(href), html.EscapeString(label))
+			}
+			portalSections.WriteString(`</div></section>`)
+		}
+
+		portalSections.WriteString(`<section class="card"><h2>Gewünschte Dauer für Anfragen</h2><div class="pill-row" id="durationPills">`)
+		for _, mins := range []int{15, 30, 60, 120} {
+			activeCls := ""
+			if mins == 15 {
+				activeCls = " active"
+			}
+			fmt.Fprintf(&portalSections, `<button type="button" class="pill-btn%s" data-duration-mins="%d">%s</button>`, activeCls, mins, formatDurationDE(mins))
+		}
+		portalSections.WriteString(`</div></section>`)
+
+		// Section 1: Blocked Services for the selected target (e.g. YouTube on TV!)
+		if len(targetBlockedServices) > 0 {
+			portalSections.WriteString(`<section class="card"><h2>Gesperrte Dienste</h2><div class="list">`)
+			for _, svc := range targetBlockedServices {
+				expTime, isAllowed := serviceAllowedUntilForTarget(cfg.TempAllows, svc, activeTarget, now)
+				statusHTML := ""
+				if isAllowed {
+					statusHTML = fmt.Sprintf(` <span class="badge badge-ok">Frei bis %s</span>`, html.EscapeString(expTime.Local().Format("15:04")))
+				}
+				plMap := map[string]any{
+					"kind":       "service_allow",
+					"service_id": svc.ID,
+				}
+				if targetMACPayload != "" {
+					plMap["target_mac"] = targetMACPayload
+				}
+				pl, _ := json.Marshal(plMap)
+				fmt.Fprintf(&portalSections, `<div class="item">
+  <div class="item-top">
+    <strong>%s</strong>%s
+    <span class="muted item-ago">%s</span>
+  </div>
+  <div class="item-bottom">
+    <span class="muted">%d Domains komplett freischalten</span>
+    <button type="button" class="btn-sm unlock-btn" data-label-kind="allow" data-payload="%s">15 Min. anfragen</button>
+  </div>
+  <div class="row-msg"></div>
+</div>`,
+					html.EscapeString(svc.Name),
+					statusHTML,
+					html.EscapeString(svc.Category),
+					len(svc.Domains),
+					html.EscapeString(string(pl)),
+				)
+			}
+			portalSections.WriteString(`</div></section>`)
+		}
+
+		// Section 2: Active time budgets for the selected target's group(s)
+		if isPortalMode || len(targetBudgets) > 0 {
 			portalSections.WriteString(`<section class="card"><h2>Tageskontingente heute</h2>`)
-			if len(clientBudgets) == 0 {
+			if len(targetBudgets) == 0 {
 				portalSections.WriteString(`<p class="empty">Für dieses Gerät sind keine aktiven Zeitbudgets eingerichtet.</p>`)
 			} else {
 				portalSections.WriteString(`<div class="list">`)
-				for _, b := range clientBudgets {
+				for _, b := range targetBudgets {
 					pct := b.PercentUsed
 					if pct < 0 {
 						pct = 0
@@ -476,12 +659,15 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 					if b.BonusMinutes > 0 {
 						bonusBadge = fmt.Sprintf(` <span class="badge badge-ok">+%dm Bonus</span>`, b.BonusMinutes)
 					}
-					pl, _ := json.Marshal(map[string]any{
+					plMap := map[string]any{
 						"kind":      "budget_bonus",
 						"group_id":  b.GroupID,
 						"budget_id": b.BudgetID,
-						"minutes":   15,
-					})
+					}
+					if targetMACPayload != "" {
+						plMap["target_mac"] = targetMACPayload
+					}
+					pl, _ := json.Marshal(plMap)
 					fmt.Fprintf(&portalSections, `<div class="item">
   <div class="item-top">
     <strong>%s</strong> %s%s
@@ -490,7 +676,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
   <div class="bar"><div class="bar-fill %s" style="width:%.1f%%"></div></div>
   <div class="item-bottom">
     <span class="muted">Gruppe „%s“</span>
-    <button type="button" class="btn-sm unlock-btn" data-payload="%s">+15 Min. anfragen</button>
+    <button type="button" class="btn-sm unlock-btn" data-label-kind="budget" data-payload="%s">+15 Min. anfragen</button>
   </div>
   <div class="row-msg"></div>
 </div>`,
@@ -510,7 +696,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			portalSections.WriteString(`</section>`)
 		}
 
-		// Section 2: Recently blocked domains for this device (last 5 minutes)
+		// Section 3: Recently blocked domains for the selected target (last 5 minutes)
 		if isPortalMode || len(recentBlocked) > 0 {
 			portalSections.WriteString(`<section class="card"><h2>Zuletzt blockiert (letzte 5 Min.)</h2>`)
 			if len(recentBlocked) == 0 {
@@ -518,11 +704,14 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			} else {
 				portalSections.WriteString(`<div class="list">`)
 				for _, item := range recentBlocked {
-					pl, _ := json.Marshal(map[string]any{
-						"kind":    "domain_allow",
-						"domain":  item.Domain,
-						"minutes": 15,
-					})
+					plMap := map[string]any{
+						"kind":   "domain_allow",
+						"domain": item.Domain,
+					}
+					if targetMACPayload != "" {
+						plMap["target_mac"] = targetMACPayload
+					}
+					pl, _ := json.Marshal(plMap)
 					fmt.Fprintf(&portalSections, `<div class="item">
   <div class="item-top">
     <span class="item-dom">%s</span>
@@ -530,7 +719,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
   </div>
   <div class="item-bottom">
     <span class="muted">%s</span>
-    <button type="button" class="btn-sm unlock-btn" data-payload="%s">15 Min. anfragen</button>
+    <button type="button" class="btn-sm unlock-btn" data-label-kind="allow" data-payload="%s">15 Min. anfragen</button>
   </div>
   <div class="row-msg"></div>
 </div>`,
@@ -545,16 +734,16 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			portalSections.WriteString(`</section>`)
 		}
 
-		// Section 3: Manual domain unlock request (shown on portal mode)
+		// Section 4: Manual domain unlock request (shown on portal mode)
 		if isPortalMode {
-			portalSections.WriteString(`<section class="card">
+			portalSections.WriteString(fmt.Sprintf(`<section class="card">
 <h2>Andere Domain anfragen</h2>
-<form id="manualReqForm" class="manual-form">
+<form id="manualReqForm" class="manual-form" data-target-mac="%s">
   <input type="text" id="manualDomainInput" placeholder="z. B. youtube.com oder beispiel.de" autocomplete="off" autocapitalize="none" required>
-  <button type="submit" class="btn-primary">15 Min. anfragen</button>
+  <button type="submit" class="btn-primary" data-label-kind="allow">15 Min. anfragen</button>
 </form>
 <div class="row-msg" id="manualReqMsg"></div>
-</section>`)
+</section>`, html.EscapeString(targetMACPayload)))
 		}
 	} else if isPortalMode {
 		portalSections.WriteString(`<section class="card">
@@ -572,9 +761,9 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;background:#0b101b;color:#e6edf7;font-family:system-ui,-apple-system,sans-serif;padding:18px 14px;display:flex;justify-content:center;align-items:flex-start}
 .wrap{width:100%%;max-width:560px;display:flex;flex-direction:column;gap:14px}
-.card{background:#151e30;border:1px solid #24324c;border-radius:16px;padding:20px 22px;box-shadow:0 16px 40px rgba(0,0,0,.35)}
+.card{background:#151e30;border:1px solid #24324c;border-radius:16px;padding:18px 20px;box-shadow:0 16px 40px rgba(0,0,0,.35)}
 h1{margin:0 0 6px;font-size:21px}
-h2{margin:0 0 12px;font-size:15px;color:#cbd5e1;letter-spacing:.01em}
+h2{margin:0 0 11px;font-size:14.5px;color:#cbd5e1;letter-spacing:.01em}
 .accent-red{color:#f43f5e}.accent-amber{color:#fbbf24}.accent-green{color:#10b981}.accent-cyan{color:#38bdf8}
 .head-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .sub,.meta,.hint,.empty{color:#9aaac4;line-height:1.45;margin:6px 0;font-size:14px}
@@ -589,6 +778,9 @@ h2{margin:0 0 12px;font-size:15px;color:#cbd5e1;letter-spacing:.01em}
 .badge-ok{background:rgba(16,185,129,.14);color:#34d399}
 .badge-warn{background:rgba(245,158,11,.16);color:#fbbf24}
 .badge-danger{background:rgba(244,63,94,.16);color:#fb7185}
+.pill-row{display:flex;gap:8px;flex-wrap:wrap}
+.pill-link,.pill-btn{display:inline-flex;align-items:center;padding:8px 13px;border-radius:999px;border:1px solid #334155;background:#0d1422;color:#cbd5e1;text-decoration:none;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
+.pill-link.active,.pill-btn.active{background:#38bdf8;border-color:#38bdf8;color:#06121e}
 .list{display:flex;flex-direction:column;gap:10px}
 .item{background:#0d1422;border:1px solid #24324c;border-radius:12px;padding:11px 12px;display:flex;flex-direction:column;gap:7px}
 .item-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -616,6 +808,26 @@ button:disabled{opacity:.6;cursor:default}
 %s
 </main>
 <script>
+let selectedMinutes=15;
+function fmtDur(m){return m===120?"2 Std.":(m+" Min.");}
+function refreshButtonLabels(){
+  const d=fmtDur(selectedMinutes);
+  document.querySelectorAll("[data-label-kind]").forEach((btn)=>{
+    if(btn.disabled)return;
+    const k=btn.dataset.labelKind;
+    if(k==="budget")btn.textContent="+"+d+" anfragen";
+    else if(k==="budget-long")btn.textContent="+"+d+" Zeitbudget-Bonus anfragen";
+    else if(k==="allow-long")btn.textContent=d+" Freigabe anfragen";
+    else btn.textContent=d+" anfragen";
+  });
+}
+document.querySelectorAll("[data-duration-mins]").forEach((btn)=>{
+  btn.addEventListener("click",()=>{
+    selectedMinutes=parseInt(btn.dataset.durationMins,10)||15;
+    document.querySelectorAll("[data-duration-mins]").forEach((b)=>b.classList.toggle("active",b===btn));
+    refreshButtonLabels();
+  });
+});
 const refreshBtn=document.getElementById("portalRefreshBtn");
 if(refreshBtn){refreshBtn.addEventListener("click",()=>location.reload());}
 const reloadBtn=document.getElementById("reloadDomainBtn");
@@ -625,8 +837,9 @@ async function sendUnlock(payload,btn,msgEl){
   const origText=btn.textContent;
   btn.textContent="Sende…";
   if(msgEl){msgEl.className="row-msg";msgEl.textContent="";}
+  const reqBody=Object.assign({},payload,{minutes:selectedMinutes});
   try{
-    const r=await fetch("/api/unlock/request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+    const r=await fetch("/api/unlock/request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(reqBody)});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||"Fehler");
     btn.textContent="Gesendet ✓";
@@ -654,7 +867,10 @@ if(manualForm){
     const msgEl=document.getElementById("manualReqMsg");
     const dom=(inp?inp.value:"").trim();
     if(!dom)return;
-    sendUnlock({kind:"domain_allow",domain:dom,minutes:15},btn,msgEl);
+    const pl={kind:"domain_allow",domain:dom};
+    const tmac=(manualForm.dataset.targetMac||"").trim();
+    if(tmac)pl.target_mac=tmac;
+    sendUnlock(pl,btn,msgEl);
   });
 }
 </script></body></html>`,
@@ -666,11 +882,13 @@ if(manualForm){
 
 func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Kind     string `json:"kind"`
-		Domain   string `json:"domain"`
-		GroupID  string `json:"group_id"`
-		BudgetID string `json:"budget_id"`
-		Minutes  int    `json:"minutes"`
+		Kind      string `json:"kind"`
+		Domain    string `json:"domain"`
+		ServiceID string `json:"service_id"`
+		GroupID   string `json:"group_id"`
+		BudgetID  string `json:"budget_id"`
+		TargetMAC string `json:"target_mac"`
+		Minutes   int    `json:"minutes"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -680,7 +898,7 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 	if kind == "" {
 		kind = "domain_allow"
 	}
-	if kind != "domain_allow" && kind != "budget_bonus" {
+	if kind != "domain_allow" && kind != "service_allow" && kind != "budget_bonus" {
 		writeError(w, http.StatusBadRequest, "Ungültiger Anfrage-Typ")
 		return
 	}
@@ -689,8 +907,53 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 	if minutes <= 0 {
 		minutes = 15
 	}
-	if minutes > 60 {
-		minutes = 60
+	if minutes > 240 {
+		minutes = 240
+	}
+
+	clientIP := effectiveClientIP(r)
+	isPrivate := isEffectiveClientPrivate(r)
+	rawTargetMAC := strings.TrimSpace(body.TargetMAC)
+
+	var (
+		activeTarget devices.PortalTarget
+		targetMAC    string
+		targetName   string
+		requesterLbl = clientIP
+	)
+	if isPrivate && s.devices != nil {
+		selfTarget, allowedTargets := s.devices.PortalTargetsForIP(clientIP)
+		activeTarget = selfTarget
+		if selfTarget.Name != "" && selfTarget.Name != clientIP {
+			requesterLbl = fmt.Sprintf("%s (%s)", selfTarget.Name, clientIP)
+		}
+		if rawTargetMAC != "" {
+			normMAC, err := config.NormalizeMAC(rawTargetMAC)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "Ungültige Ziel-MAC-Adresse")
+				return
+			}
+			matched := false
+			for _, t := range allowedTargets {
+				if strings.EqualFold(t.MAC, normMAC) {
+					activeTarget = t
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				writeError(w, http.StatusForbidden, "Dieses Gerät darf über das Portal nicht angefragt werden")
+				return
+			}
+			targetMAC = activeTarget.MAC
+			targetName = activeTarget.Name
+		} else if selfTarget.MAC != "" && kind == "service_allow" {
+			targetMAC = selfTarget.MAC
+			targetName = selfTarget.Name
+		}
+	} else if rawTargetMAC != "" {
+		writeError(w, http.StatusForbidden, "Geräte-Auswahl ist nur im lokalen Heimnetzwerk erlaubt")
+		return
 	}
 
 	domain := config.NormalizeDomain(body.Domain)
@@ -699,7 +962,21 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientIP := effectiveClientIP(r)
+	serviceID := strings.ToLower(strings.TrimSpace(body.ServiceID))
+	serviceName := ""
+	if kind == "service_allow" {
+		if serviceID == "" {
+			writeError(w, http.StatusBadRequest, "Dienst fehlt")
+			return
+		}
+		svc, ok := devices.ServiceByID(serviceID)
+		if !ok {
+			writeError(w, http.StatusNotFound, "Dienst nicht gefunden")
+			return
+		}
+		serviceName = svc.Name
+	}
+
 	if !allowUnlockRequestRate(clientIP, time.Now()) {
 		writeError(w, http.StatusTooManyRequests, "Zu viele Anfragen — bitte kurz warten")
 		return
@@ -712,6 +989,10 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 	if kind == "budget_bonus" {
 		if groupID == "" || budgetID == "" {
 			writeError(w, http.StatusBadRequest, "Gruppe oder Zeitbudget fehlt")
+			return
+		}
+		if (rawTargetMAC != "" || len(activeTarget.GroupIDs) > 0) && !containsStringFold(activeTarget.GroupIDs, groupID) {
+			writeError(w, http.StatusForbidden, "Dieses Zeitbudget gehört nicht zum ausgewählten Gerät")
 			return
 		}
 		found := false
@@ -737,15 +1018,19 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 	nonceBytes := make([]byte, 12)
 	_, _ = rand.Read(nonceBytes)
 	tok := signUnlockToken(unlockTokenPayload{
-		Nonce:      base64.RawURLEncoding.EncodeToString(nonceBytes),
-		Kind:       kind,
-		Domain:     domain,
-		ClientIP:   clientIP,
-		GroupID:    groupID,
-		BudgetID:   budgetID,
-		BudgetName: budgetName,
-		Minutes:    minutes,
-		Exp:        time.Now().Add(10 * time.Minute).Unix(),
+		Nonce:       base64.RawURLEncoding.EncodeToString(nonceBytes),
+		Kind:        kind,
+		Domain:      domain,
+		ClientIP:    clientIP,
+		TargetMAC:   targetMAC,
+		TargetName:  targetName,
+		ServiceID:   serviceID,
+		ServiceName: serviceName,
+		GroupID:     groupID,
+		BudgetID:    budgetID,
+		BudgetName:  budgetName,
+		Minutes:     minutes,
+		Exp:         time.Now().Add(10 * time.Minute).Unix(),
 	})
 
 	base := strings.TrimRight(strings.TrimSpace(s.store.Snapshot().BlockPageURL), "/")
@@ -757,33 +1042,126 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 		base = scheme + "://" + r.Host
 	}
 	approveURL := base + "/unlock/approve?token=" + url.QueryEscape(tok)
+	durLbl := formatDurationDE(minutes)
+	forDeviceLbl := requesterLbl
+	if targetName != "" && !activeTarget.IsSelf {
+		forDeviceLbl = fmt.Sprintf("%s (angefragt von %s)", targetName, requesterLbl)
+	}
 
 	if s.notifier != nil {
-		if kind == "budget_bonus" {
+		switch kind {
+		case "budget_bonus":
 			s.notifier.NotifyAsync(notify.Message{
 				Event: notify.EventTest, // always deliver regardless of secondary event toggles
 				Level: notify.LevelWarning,
 				Title: fmt.Sprintf("Zeitbudget-Anfrage: %s (%s)", budgetName, groupName),
-				Body:  fmt.Sprintf("Gerät %s bittet um +%d Min. Bonus für das Zeitbudget %q (Gruppe %q).\n\n+%d Min. gewähren: %s", clientIP, minutes, budgetName, groupName, minutes, approveURL),
+				Body:  fmt.Sprintf("%s bittet um +%s Bonus für %q (Gruppe %q).\n\n+%s gewähren: %s", requesterLbl, durLbl, budgetName, groupName, durLbl, approveURL),
 			})
-		} else {
+		case "service_allow":
 			s.notifier.NotifyAsync(notify.Message{
-				Event: notify.EventTest, // always deliver regardless of secondary event toggles
+				Event: notify.EventTest,
 				Level: notify.LevelWarning,
-				Title: fmt.Sprintf("Freigabe-Anfrage: %s", domain),
-				Body:  fmt.Sprintf("Gerät %s bittet um %d Min. Freigabe für %s.\n\n%d Min. freigeben: %s", clientIP, minutes, domain, minutes, approveURL),
+				Title: fmt.Sprintf("Dienst-Anfrage: %s (%s)", serviceName, durLbl),
+				Body:  fmt.Sprintf("%s — bitte um %s Freigabe für %s.\n\n%s freigeben: %s", forDeviceLbl, durLbl, serviceName, durLbl, approveURL),
+			})
+		default:
+			s.notifier.NotifyAsync(notify.Message{
+				Event: notify.EventTest,
+				Level: notify.LevelWarning,
+				Title: fmt.Sprintf("Freigabe-Anfrage: %s (%s)", domain, durLbl),
+				Body:  fmt.Sprintf("%s — bitte um %s Freigabe für %s.\n\n%s freigeben: %s", forDeviceLbl, durLbl, domain, durLbl, approveURL),
 			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"kind":    kind,
-		"message": "Anfrage wurde gesendet (Discord / ntfy / Telegram).",
+		"minutes": minutes,
+		"message": fmt.Sprintf("Anfrage (%s) wurde gesendet (Discord / ntfy / Telegram).", durLbl),
 	})
 }
 
-func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
+// handleApproveUnlockPage serves GET /unlock/approve?token=... without consuming the token,
+// preventing Discord/Telegram/iOS link-preview bots from accidentally approving or burning the link.
+func (s *Server) handleApproveUnlockPage(w http.ResponseWriter, r *http.Request) {
 	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	p, err := peekUnlockToken(tok, time.Now())
+	if err != nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fehler</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:440px;width:100%%}h1{color:#f43f5e;margin-top:0}</style></head><body><div class="card"><h1>Link ungültig</h1><p>%s</p></div></body></html>`, html.EscapeString(err.Error()))
+		return
+	}
+
+	minutes := p.Minutes
+	if minutes <= 0 {
+		minutes = 15
+	}
+	if minutes > 240 {
+		minutes = 240
+	}
+	durLbl := formatDurationDE(minutes)
+	targetLbl := p.ClientIP
+	if p.TargetName != "" && p.TargetMAC != "" {
+		targetLbl = fmt.Sprintf("%s (%s)", p.TargetName, p.TargetMAC)
+	} else if p.TargetMAC != "" {
+		targetLbl = p.TargetMAC
+	}
+
+	title := "Freigabe bestätigen"
+	detail := fmt.Sprintf("Domain: <strong>%s</strong>", html.EscapeString(p.Domain))
+	switch p.Kind {
+	case "budget_bonus":
+		lbl := p.BudgetName
+		if lbl == "" {
+			lbl = p.BudgetID
+		}
+		title = "Zeitbudget-Bonus bestätigen"
+		detail = fmt.Sprintf("Zeitbudget: <strong>%s</strong> (+%s)", html.EscapeString(lbl), html.EscapeString(durLbl))
+	case "service_allow":
+		lbl := p.ServiceName
+		if lbl == "" {
+			lbl = p.ServiceID
+		}
+		title = "Dienst-Freigabe bestätigen"
+		detail = fmt.Sprintf("Dienst: <strong>%s</strong>", html.EscapeString(lbl))
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s — LocalDNS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}
+.card{background:#151e30;padding:28px;border-radius:16px;border:1px solid #24324c;max-width:460px;width:100%%;box-shadow:0 16px 40px rgba(0,0,0,.35)}
+h1{margin:0 0 12px;font-size:21px;color:#38bdf8}
+.box{background:#0d1422;border:1px solid #24324c;border-radius:10px;padding:12px 14px;line-height:1.6;margin:12px 0 18px;font-size:14.5px}
+.muted{color:#8fa3bf;font-size:12.5px;margin:0 0 14px}
+button{width:100%%;padding:13px 16px;border:0;border-radius:10px;background:#10b981;color:#052e1e;font-weight:700;font-size:16px;cursor:pointer}
+</style></head><body><div class="card">
+<h1>%s</h1>
+<div class="box">%s<br>Dauer: <strong>%s</strong><br>Zielgerät: <code>%s</code></div>
+<p class="muted">Schutz vor Link-Vorschauen: Die Freigabe wird erst nach Klick auf den Button ausgelöst.</p>
+<form method="POST" action="/unlock/approve">
+  <input type="hidden" name="token" value="%s">
+  <button type="submit">&#10003; Jetzt genehmigen</button>
+</form>
+</div></body></html>`,
+		html.EscapeString(title),
+		html.EscapeString(title),
+		detail,
+		html.EscapeString(durLbl),
+		html.EscapeString(targetLbl),
+		html.EscapeString(tok),
+	)
+}
+
+func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
+	tok := strings.TrimSpace(r.FormValue("token"))
+	if tok == "" {
+		tok = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
 	p, err := verifyAndConsumeUnlockToken(tok, time.Now())
 	if err != nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -791,6 +1169,14 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Fehler</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:440px}h1{color:#f43f5e;margin-top:0}</style></head><body><div class="card"><h1>Link ungültig</h1><p>%s</p></div></body></html>`, html.EscapeString(err.Error()))
 		return
+	}
+
+	minutes := p.Minutes
+	if minutes <= 0 {
+		minutes = 15
+	}
+	if minutes > 240 {
+		minutes = 240
 	}
 
 	if p.Kind == "budget_bonus" {
@@ -809,7 +1195,7 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 						b.BonusDate = today
 						b.BonusMinutes = 0
 					}
-					b.BonusMinutes += p.Minutes
+					b.BonusMinutes += minutes
 					if b.BonusMinutes > 1440 {
 						b.BonusMinutes = 1440
 					}
@@ -838,21 +1224,109 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bonus gewährt</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Bonusminuten gewährt</h1><p>Für <strong>%s</strong> wurden <strong>+%d Minuten</strong> für heute freigeschaltet.</p></div></body></html>`,
-			html.EscapeString(label), p.Minutes)
+		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bonus gewährt</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Bonusminuten gewährt</h1><p>Für <strong>%s</strong> wurden <strong>+%s</strong> für heute freigeschaltet.</p></div></body></html>`,
+			html.EscapeString(label), html.EscapeString(formatDurationDE(minutes)))
 		return
 	}
 
 	now := time.Now().UTC()
+	expStr := now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	targetMAC := strings.TrimSpace(p.TargetMAC)
+	targetIP := ""
+	targetLabel := p.ClientIP
+	if targetMAC == "" {
+		targetIP = p.ClientIP
+	} else if p.TargetName != "" {
+		targetLabel = fmt.Sprintf("%s (%s)", p.TargetName, targetMAC)
+	} else {
+		targetLabel = targetMAC
+	}
+
+	if p.Kind == "service_allow" {
+		svc, ok := devices.ServiceByID(p.ServiceID)
+		if !ok {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Fehler</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:440px}h1{color:#f43f5e;margin-top:0}</style></head><body><div class="card"><h1>Fehler</h1><p>Dienst nicht gefunden.</p></div></body></html>`)
+			return
+		}
+		_ = s.store.Update(func(c *config.Config) error {
+			newDoms := make(map[string]struct{}, len(svc.Domains))
+			for _, d := range svc.Domains {
+				if nd := config.NormalizeDomain(d); nd != "" {
+					newDoms[nd] = struct{}{}
+				}
+			}
+			out := make([]config.TempAllowRule, 0, len(c.TempAllows)+len(newDoms))
+			for _, existing := range c.TempAllows {
+				if !existing.IsActiveAt(now) {
+					continue
+				}
+				if _, dup := newDoms[existing.Domain]; dup &&
+					strings.EqualFold(existing.DeviceMAC, targetMAC) &&
+					existing.ClientIP == targetIP &&
+					existing.GroupID == "" {
+					continue
+				}
+				out = append(out, existing)
+			}
+			idx := 0
+			for dom := range newDoms {
+				idx++
+				rule := config.TempAllowRule{
+					ID:        fmt.Sprintf("unlock-%s-%d-%d", svc.ID, now.UnixNano(), idx),
+					Domain:    dom,
+					DeviceMAC: targetMAC,
+					ClientIP:  targetIP,
+					Note:      "Portal Dienst-Freigabe: " + svc.Name,
+					ExpiresAt: expStr,
+				}
+				if config.ValidateTempAllowRule(&rule) == nil {
+					out = append(out, rule)
+				}
+			}
+			c.TempAllows = out
+			return nil
+		})
+		if s.dns != nil {
+			s.dns.ClearCache()
+		}
+		s.syncPauseToCluster(r.Context())
+
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dienst freigegeben</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Dienst freigegeben</h1><p><strong>%s</strong> (%d Domains) wurde für <strong>%s</strong> auf <code>%s</code> freigegeben.</p></div></body></html>`,
+			html.EscapeString(svc.Name), len(svc.Domains), html.EscapeString(formatDurationDE(minutes)), html.EscapeString(targetLabel))
+		return
+	}
+
 	rule := config.TempAllowRule{
 		ID:        fmt.Sprintf("unlock-%d", now.UnixNano()),
 		Domain:    p.Domain,
-		ClientIP:  p.ClientIP,
+		DeviceMAC: targetMAC,
+		ClientIP:  targetIP,
 		Note:      "Sperrseite Freigabe-Link",
-		ExpiresAt: now.Add(time.Duration(p.Minutes) * time.Minute).Format(time.RFC3339),
+		ExpiresAt: expStr,
 	}
 	_ = s.store.Update(func(c *config.Config) error {
-		c.TempAllows = append(c.TempAllows, rule)
+		out := make([]config.TempAllowRule, 0, len(c.TempAllows)+1)
+		for _, existing := range c.TempAllows {
+			if !existing.IsActiveAt(now) {
+				continue
+			}
+			if existing.Domain == rule.Domain &&
+				strings.EqualFold(existing.DeviceMAC, rule.DeviceMAC) &&
+				existing.ClientIP == rule.ClientIP &&
+				existing.GroupID == "" {
+				continue
+			}
+			out = append(out, existing)
+		}
+		if config.ValidateTempAllowRule(&rule) == nil {
+			out = append(out, rule)
+		}
+		c.TempAllows = out
 		return nil
 	})
 	if s.dns != nil {
@@ -862,8 +1336,8 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Freigegeben</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Freigabe erteilt</h1><p><strong>%s</strong> wurde für <strong>%d Minuten</strong> für <code>%s</code> freigegeben.</p></div></body></html>`,
-		html.EscapeString(p.Domain), p.Minutes, html.EscapeString(p.ClientIP))
+	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Freigegeben</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Freigabe erteilt</h1><p><strong>%s</strong> wurde für <strong>%s</strong> für <code>%s</code> freigegeben.</p></div></body></html>`,
+		html.EscapeString(p.Domain), html.EscapeString(formatDurationDE(minutes)), html.EscapeString(targetLabel))
 }
 
 func (s *Server) handleGetTLSRateLimit(w http.ResponseWriter, r *http.Request) {

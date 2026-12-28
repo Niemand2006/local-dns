@@ -229,7 +229,8 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/reports/weekly/preview", s.handleWeeklyReportPreview)
 	mux.HandleFunc("GET /blocked", s.handleBlockPage)
 	mux.HandleFunc("POST /api/unlock/request", s.handleRequestUnlock)
-	mux.HandleFunc("GET /unlock/approve", s.handleApproveUnlock)
+	mux.HandleFunc("GET /unlock/approve", s.handleApproveUnlockPage)
+	mux.HandleFunc("POST /unlock/approve", s.handleApproveUnlock)
 	mux.HandleFunc("GET /api/tls/rate-limit", s.handleGetTLSRateLimit)
 	mux.HandleFunc("GET /api/cache/entries", s.handleGetCacheEntries)
 	mux.HandleFunc("DELETE /api/cache/entries", s.handleDeleteCacheDomain)
@@ -948,8 +949,9 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		SafeSearch        bool                     `json:"safe_search"`
 		YouTubeRestricted string                   `json:"youtube_restricted"`
 		Upstreams         []string                 `json:"upstreams,omitempty"`
-		Schedule          *config.GroupSchedule    `json:"schedule,omitempty"`
-		TimeBudgets       []config.GroupTimeBudget `json:"time_budgets,omitempty"`
+		Schedule            *config.GroupSchedule    `json:"schedule,omitempty"`
+		TimeBudgets         []config.GroupTimeBudget `json:"time_budgets,omitempty"`
+		AllowPortalRequests bool                     `json:"allow_portal_requests"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -986,17 +988,18 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	err := s.store.Update(func(c *config.Config) error {
 		id := makeUniqueGroupID(name, c.Groups)
 		created = config.Group{
-			ID:                id,
-			Name:              name,
-			Description:       strings.TrimSpace(body.Description),
-			BlockedServices:   validServices,
-			CustomBlocked:     body.CustomBlocked,
-			CustomAllowed:     body.CustomAllowed,
-			BypassBlocklists:  body.BypassBlocklists,
-			SafeSearch:        body.SafeSearch,
-			YouTubeRestricted: config.NormalizeYouTubeRestrict(body.YouTubeRestricted),
-			Schedule:          body.Schedule,
-			TimeBudgets:       budgets,
+			ID:                  id,
+			Name:                name,
+			Description:         strings.TrimSpace(body.Description),
+			BlockedServices:     validServices,
+			CustomBlocked:       body.CustomBlocked,
+			CustomAllowed:       body.CustomAllowed,
+			BypassBlocklists:    body.BypassBlocklists,
+			SafeSearch:          body.SafeSearch,
+			YouTubeRestricted:   config.NormalizeYouTubeRestrict(body.YouTubeRestricted),
+			Schedule:            body.Schedule,
+			TimeBudgets:         budgets,
+			AllowPortalRequests: body.AllowPortalRequests,
 		}
 		c.Groups = append(c.Groups, created)
 		return nil
@@ -1026,8 +1029,9 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 		SafeSearch        bool                     `json:"safe_search"`
 		YouTubeRestricted string                   `json:"youtube_restricted"`
 		Upstreams         []string                 `json:"upstreams,omitempty"`
-		Schedule          *config.GroupSchedule    `json:"schedule,omitempty"`
-		TimeBudgets       []config.GroupTimeBudget `json:"time_budgets,omitempty"`
+		Schedule            *config.GroupSchedule    `json:"schedule,omitempty"`
+		TimeBudgets         []config.GroupTimeBudget `json:"time_budgets,omitempty"`
+		AllowPortalRequests *bool                    `json:"allow_portal_requests,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1081,6 +1085,9 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 				c.Groups[i].Schedule = body.Schedule
 				if body.TimeBudgets != nil {
 					c.Groups[i].TimeBudgets = budgets
+				}
+				if body.AllowPortalRequests != nil {
+					c.Groups[i].AllowPortalRequests = *body.AllowPortalRequests
 				}
 				return nil
 			}
