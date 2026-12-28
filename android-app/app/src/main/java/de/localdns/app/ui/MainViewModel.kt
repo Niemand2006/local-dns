@@ -7,6 +7,7 @@ import de.localdns.app.data.ClusterSummary
 import de.localdns.app.data.ClusterUpdateResult
 import de.localdns.app.data.ConfigStore
 import de.localdns.app.data.DeviceItem
+import de.localdns.app.data.GroupBudgetStatus
 import de.localdns.app.data.GroupItem
 import de.localdns.app.data.LocalDnsApi
 import de.localdns.app.data.QueryEntry

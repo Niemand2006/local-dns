@@ -75,6 +75,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.localdns.app.data.DeviceItem
+import de.localdns.app.data.GroupBudgetStatus
 import de.localdns.app.data.GroupItem
 import de.localdns.app.data.QueryEntry
 import de.localdns.app.data.ServerConfig
