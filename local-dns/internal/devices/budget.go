@@ -505,3 +505,48 @@ func (m *Manager) CheckForIPAt(clientIP, domain string, now time.Time) (PolicyDe
 	}
 	return decision, nil
 }
+
+// BudgetStatusesForIP returns the resolved client identity and all enabled time budgets
+// for the group(s) assigned to clientIP. Strictly read-only (never consumes budget time).
+func (m *Manager) BudgetStatusesForIP(clientIP string, now time.Time) (ClientIdentity, []BudgetStatus) {
+	ident := ClientIdentity{IP: clientIP}
+
+	m.mu.RLock()
+	mac := m.ipToMAC[clientIP]
+	hostname := m.ipHostnames[clientIP]
+	var pol macPolicy
+	var hasPol bool
+	if mac != "" {
+		pol, hasPol = m.policies[mac]
+	}
+	m.mu.RUnlock()
+
+	ident.MAC = mac
+	if hasPol {
+		ident.Name = pol.deviceName
+		ident.GroupIDs = append([]string(nil), pol.groupIDs...)
+		ident.GroupNames = append([]string(nil), pol.groupNames...)
+	}
+	if ident.Name == "" && hostname != "" {
+		ident.Name = hostname
+	}
+	if !hasPol || len(pol.groupIDs) == 0 {
+		return ident, nil
+	}
+
+	groupSet := make(map[string]struct{}, len(pol.groupIDs))
+	for _, gid := range pol.groupIDs {
+		groupSet[gid] = struct{}{}
+	}
+	all := m.BudgetStatuses(now)
+	var out []BudgetStatus
+	for _, b := range all {
+		if !b.Enabled {
+			continue
+		}
+		if _, ok := groupSet[b.GroupID]; ok {
+			out = append(out, b)
+		}
+	}
+	return ident, out
+}
