@@ -421,3 +421,87 @@ func (m *Manager) ResetBudgetUsage(groupID, budgetID, resetAt string) {
 	m.budgetMu.Unlock()
 	_ = m.FlushBudgetUsage()
 }
+
+// CheckForIPAt performs a read-only policy and time-budget evaluation for clientIP and domain at now.
+// It never consumes budget time. If an active, non-bypassed group time budget matching domain is exhausted,
+// the corresponding BudgetStatus is returned.
+func (m *Manager) CheckForIPAt(clientIP, domain string, now time.Time) (PolicyDecision, *BudgetStatus) {
+	normDomain := config.NormalizeDomain(domain)
+	decision := PolicyDecision{
+		Client: ClientIdentity{IP: clientIP},
+	}
+
+	m.mu.RLock()
+	mac := m.ipToMAC[clientIP]
+	var pol macPolicy
+	var hasPol bool
+	if mac != "" {
+		pol, hasPol = m.policies[mac]
+	}
+	m.mu.RUnlock()
+
+	if !hasPol {
+		decision.Client.MAC = mac
+		return decision, nil
+	}
+
+	decision.Client.MAC = mac
+	decision.Client.Name = pol.deviceName
+	decision.Client.GroupIDs = append([]string(nil), pol.groupIDs...)
+	decision.Client.GroupNames = append([]string(nil), pol.groupNames...)
+	m.applyPolicyAt(&decision, pol, normDomain, now, false)
+
+	if decision.GroupAllowed || normDomain == "" {
+		return decision, nil
+	}
+
+	today := now.Format("2006-01-02")
+	m.budgetMu.Lock()
+	defer m.budgetMu.Unlock()
+	for _, grp := range pol.groups {
+		if !grp.schedule.IsActiveAt(now) {
+			continue
+		}
+		grpBypassed := grp.bypassBlocklists || (!grp.bypassUntil.IsZero() && grp.bypassUntil.After(now))
+		if grpBypassed {
+			continue
+		}
+		for _, b := range grp.timeBudgets {
+			if !b.enabled || len(b.domains) == 0 {
+				continue
+			}
+			if _, _, found := matchParentMap(b.domains, normDomain); !found {
+				continue
+			}
+			key := budgetKey(grp.groupID, b.id)
+			entry, todayBonus, limitSec := m.syncBudgetEntryLocked(key, b, now, today)
+			if limitSec <= 0 || entry.UsedSeconds < limitSec {
+				continue
+			}
+			usedSec := entry.UsedSeconds
+			usedMin := (usedSec + 59) / 60
+			limitMin := b.dailyMinutes + todayBonus
+			st := &BudgetStatus{
+				GroupID:           grp.groupID,
+				GroupName:         grp.groupName,
+				BudgetID:          b.id,
+				Name:              b.name,
+				Services:          append([]string(nil), b.services...),
+				CustomDomains:     append([]string(nil), b.customDomains...),
+				DailyMinutes:      b.dailyMinutes,
+				BonusMinutes:      todayBonus,
+				LimitMinutes:      limitMin,
+				UsedSeconds:       usedSec,
+				UsedMinutes:       usedMin,
+				RemainingSeconds:  0,
+				RemainingMinutes:  0,
+				PercentUsed:       100,
+				Exhausted:         true,
+				Enabled:           b.enabled,
+				NotifyOnExhausted: b.notifyOnExhausted,
+			}
+			return decision, st
+		}
+	}
+	return decision, nil
+}

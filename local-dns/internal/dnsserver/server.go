@@ -1370,21 +1370,29 @@ func buildBlockedResponse(r *dns.Msg, q dns.Question, blockMode string) (*dns.Ms
 		resp.RecursionAvailable = true
 		return resp, "NXDOMAIN"
 	}
-	if blockMode == config.BlockModePage && q.Qtype == dns.TypeA {
+	if blockMode == config.BlockModePage {
 		if raw, _ := currentBlockPageIP.Load().(string); raw != "" {
 			if ip := net.ParseIP(strings.TrimSpace(raw)); ip != nil && ip.To4() != nil {
-				resp.SetReply(r)
-				resp.RecursionAvailable = true
-				resp.Answer = append(resp.Answer, &dns.A{
-					Hdr: dns.RR_Header{
-						Name:   q.Name,
-						Rrtype: dns.TypeA,
-						Class:  dns.ClassINET,
-						Ttl:    blockTTL,
-					},
-					A: ip.To4(),
-				})
-				return resp, ip.To4().String()
+				if q.Qtype == dns.TypeA {
+					resp.SetReply(r)
+					resp.RecursionAvailable = true
+					resp.Answer = append(resp.Answer, &dns.A{
+						Hdr: dns.RR_Header{
+							Name:   q.Name,
+							Rrtype: dns.TypeA,
+							Class:  dns.ClassINET,
+							Ttl:    blockTTL,
+						},
+						A: ip.To4(),
+					})
+					return resp, ip.To4().String()
+				}
+				if q.Qtype == dns.TypeAAAA {
+					// Return empty NOERROR (NODATA) instead of :: so dual-stack browsers connect to the IPv4 block page.
+					resp.SetReply(r)
+					resp.RecursionAvailable = true
+					return resp, "NODATA"
+				}
 			}
 		}
 	}

@@ -340,6 +340,11 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// When block_mode == "page", redirect (or directly serve) the block page for foreign HTTP Host headers.
+		if s.maybeRedirectBlockedHost(w, r) {
+			return
+		}
+
 		isAPI := strings.HasPrefix(r.URL.Path, "/api/")
 		if isAPI {
 			h.Set("Cache-Control", "no-store")

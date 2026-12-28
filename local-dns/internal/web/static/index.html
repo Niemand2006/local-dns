@@ -2668,6 +2668,7 @@
                   <input type="text" id="settings-blockpage-ip" placeholder="z. B. 192.168.12.3">
                   <label for="settings-blockpage-url" style="margin-top:8px">Basis-URL für Freigabe-Links (optional, z. B. für Discord/Telegram/ntfy)</label>
                   <input type="text" id="settings-blockpage-url" placeholder="z. B. http://192.168.12.3:8080">
+                  <span class="muted" style="display:block;margin-top:6px;font-size:12px">Blockierte <strong>HTTP</strong>-Domains werden automatisch auf <code>/blocked</code> umgeleitet (Port 80 oder Reverse-Proxy auf LocalDNS erforderlich). Bei <strong>HTTPS</strong> zeigen Browser aus Sicherheitsgründen eine Zertifikatswarnung.</span>
                   <div style="margin-top:8px">
                     <a href="/blocked?domain=beispiel.de&amp;reason=Test" target="_blank" class="btn btn-sm btn-ghost">Sperrseite testen</a>
                   </div>
