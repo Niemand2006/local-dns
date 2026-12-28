@@ -1,0 +1,125 @@
+name: Cleanup Old Releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_count:
+        description: "Anzahl der neuesten Releases, die behalten werden (mindestens 1)"
+        required: true
+        type: string
+        default: "1"
+      delete_tags:
+        description: "Alte zugehörige Git-Tags (v*.*.*) ebenfalls löschen"
+        required: false
+        type: boolean
+        default: true
+      dry_run:
+        description: "Nur anzeigen (nichts wirklich löschen)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KEEP_INPUT: ${{ inputs.keep_count }}
+      DELETE_TAGS: ${{ inputs.delete_tags }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Alte Releases & Tags aufräumen
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! [[ "${KEEP_INPUT}" =~ ^[0-9]+$ ]] || [ "${KEEP_INPUT}" -lt 1 ]; then
+            echo "Fehler: keep_count muss eine ganze Zahl >= 1 sein (erhalten: '${KEEP_INPUT}')." >&2
+            exit 1
+          fi
+          KEEP="${KEEP_INPUT}"
+
+          echo "## Release-Cleanup Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Behalte neueste:** ${KEEP}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tags löschen:** ${DELETE_TAGS}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Dry-Run:** ${DRY_RUN}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          TMP_REL=$(mktemp)
+          TMP_TAGS=$(mktemp)
+          TMP_KEPT_TAGS=$(mktemp)
+          trap 'rm -f "$TMP_REL" "$TMP_TAGS" "$TMP_KEPT_TAGS"' EXIT
+
+          # Alle Releases abrufen und nach Versions-Tag absteigend sortieren
+          gh api --paginate "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | "\(.tag_name)\t\(.id)\t\(.draft)\t\(.created_at)"' \
+            | sort -t$'\t' -k1,1Vr > "$TMP_REL" || true
+
+          echo "### Releases" >> "$GITHUB_STEP_SUMMARY"
+          REL_IDX=0
+          REL_DELETED=0
+          while IFS=$'\t' read -r TAG ID DRAFT CREATED; do
+            [ -z "${ID:-}" ] && continue
+            REL_IDX=$((REL_IDX + 1))
+            if [ "$REL_IDX" -le "$KEEP" ]; then
+              echo "BEHALTEN: Release ${TAG} (ID ${ID})"
+              echo "- Behalten: \`${TAG}\` (ID \`${ID}\`)" >> "$GITHUB_STEP_SUMMARY"
+              if [ -n "${TAG:-}" ]; then
+                echo "$TAG" >> "$TMP_KEPT_TAGS"
+              fi
+              continue
+            fi
+
+            if [ "${DRY_RUN}" = "true" ]; then
+              echo "[DRY-RUN] Würde Release ${TAG} (ID ${ID}) löschen"
+              echo "- [DRY-RUN] Würde löschen: \`${TAG}\` (ID \`${ID}\`)" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "LÖSCHE Release ${TAG} (ID ${ID})..."
+              gh api -X DELETE "/repos/${GITHUB_REPOSITORY}/releases/${ID}"
+              echo "- Gelöscht: \`${TAG}\` (ID \`${ID}\`)" >> "$GITHUB_STEP_SUMMARY"
+              REL_DELETED=$((REL_DELETED + 1))
+              if [ "${DELETE_TAGS}" = "true" ] && [ -n "${TAG:-}" ]; then
+                echo "LÖSCHE Tag ${TAG}..."
+                gh api -X DELETE "/repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" >/dev/null 2>&1 || true
+              fi
+            fi
+          done < "$TMP_REL"
+
+          if [ "${DELETE_TAGS}" = "true" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Verwaiste Git-Tags (v*.*.*)" >> "$GITHUB_STEP_SUMMARY"
+            gh api --paginate "/repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" \
+              --jq '.[].ref | sub("^refs/tags/"; "")' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -Vr > "$TMP_TAGS" || true
+
+            TAG_IDX=0
+            TAG_DELETED=0
+            while IFS= read -r TAG; do
+              [ -z "${TAG:-}" ] && continue
+              TAG_IDX=$((TAG_IDX + 1))
+              if [ "$TAG_IDX" -le "$KEEP" ] || grep -Fxq "$TAG" "$TMP_KEPT_TAGS"; then
+                echo "BEHALTEN Tag: ${TAG}"
+                echo "- Behalten: \`${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+                continue
+              fi
+              if [ "${DRY_RUN}" = "true" ]; then
+                echo "[DRY-RUN] Würde Tag ${TAG} löschen"
+                echo "- [DRY-RUN] Würde löschen: \`${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "LÖSCHE Tag ${TAG}..."
+                if gh api -X DELETE "/repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" >/dev/null 2>&1; then
+                  echo "- Gelöscht: \`${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+                  TAG_DELETED=$((TAG_DELETED + 1))
+                else
+                  echo "- Hinweis: \`${TAG}\` war bereits entfernt oder geschützt" >> "$GITHUB_STEP_SUMMARY"
+                fi
+              fi
+            done < "$TMP_TAGS"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "**Ergebnis:** ${REL_DELETED} Release(s) und ${TAG_DELETED} weitere(s) Tag(s) gelöscht." >> "$GITHUB_STEP_SUMMARY"
+          fi
