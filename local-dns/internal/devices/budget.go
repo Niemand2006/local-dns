@@ -565,6 +565,16 @@ type PortalTarget struct {
 // it is allowed to request unlocks for: itself, devices sharing at least one group with self,
 // and devices in any group with AllowPortalRequests enabled.
 func (m *Manager) PortalTargetsForIP(clientIP string) (PortalTarget, []PortalTarget) {
+	return m.portalTargetsForIP(clientIP, false)
+}
+
+// AllPortalTargetsForAdmin resolves the requesting client (self) and ALL registered devices
+// regardless of group membership or AllowPortalRequests (for authenticated admin direct-unlock mode).
+func (m *Manager) AllPortalTargetsForAdmin(clientIP string) (PortalTarget, []PortalTarget) {
+	return m.portalTargetsForIP(clientIP, true)
+}
+
+func (m *Manager) portalTargetsForIP(clientIP string, includeAll bool) (PortalTarget, []PortalTarget) {
 	cfg := m.store.Snapshot()
 
 	m.mu.RLock()
@@ -625,7 +635,7 @@ func (m *Manager) PortalTargetsForIP(clientIP string) (PortalTarget, []PortalTar
 		if _, dup := seen[normMAC]; dup {
 			continue
 		}
-		allowed := false
+		allowed := includeAll
 		gIDs := make([]string, 0, len(dev.GroupIDs))
 		gNames := make([]string, 0, len(dev.GroupIDs))
 		for _, gid := range dev.GroupIDs {

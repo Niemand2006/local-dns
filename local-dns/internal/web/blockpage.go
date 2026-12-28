@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"local-dns/internal/cluster"
 	"local-dns/internal/config"
 	"local-dns/internal/devices"
 	"local-dns/internal/notify"
@@ -136,6 +138,15 @@ func allowUnlockRequestRate(ip string, now time.Time) bool {
 	recent = append(recent, now)
 	unlockReqLog[ip] = recent
 	return true
+}
+
+func (s *Server) isAuthenticatedAdmin(r *http.Request) bool {
+	cfg := s.store.Snapshot()
+	if !cfg.Auth.Enabled || cfg.Auth.PasswordHash == "" {
+		return false
+	}
+	_, ok := s.auth.ValidateSession(readSessionCookie(r))
+	return ok
 }
 
 func stripHostPort(rawHost string) string {
@@ -364,6 +375,143 @@ func formatDurationDE(minutes int) string {
 	return fmt.Sprintf("%d Min.", minutes)
 }
 
+func (s *Server) applyBudgetBonus(ctx context.Context, groupID, budgetID string, minutes int) (string, *cluster.InstantPushSummary, error) {
+	today := time.Now().Format("2006-01-02")
+	var budgetLabel string
+	err := s.store.Update(func(c *config.Config) error {
+		for i := range c.Groups {
+			if c.Groups[i].ID != groupID {
+				continue
+			}
+			for j := range c.Groups[i].TimeBudgets {
+				b := &c.Groups[i].TimeBudgets[j]
+				if b.ID != budgetID {
+					continue
+				}
+				if b.BonusDate != today {
+					b.BonusDate = today
+					b.BonusMinutes = 0
+				}
+				b.BonusMinutes += minutes
+				if b.BonusMinutes > 1440 {
+					b.BonusMinutes = 1440
+				}
+				budgetLabel = b.Name
+				return nil
+			}
+		}
+		return fmt.Errorf("Zeitbudget nicht gefunden")
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if s.devices != nil {
+		s.devices.Rebuild()
+	}
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	cs := s.syncPauseToCluster(ctx)
+	return budgetLabel, cs, nil
+}
+
+func (s *Server) applyServiceAllow(ctx context.Context, serviceID, targetMAC, clientIP, note string, minutes int) (devices.Service, *cluster.InstantPushSummary, error) {
+	svc, ok := devices.ServiceByID(serviceID)
+	if !ok {
+		return devices.Service{}, nil, fmt.Errorf("Dienst nicht gefunden")
+	}
+	now := time.Now().UTC()
+	expStr := now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	targetIP := ""
+	if targetMAC == "" {
+		targetIP = clientIP
+	}
+	_ = s.store.Update(func(c *config.Config) error {
+		newDoms := make(map[string]struct{}, len(svc.Domains))
+		for _, d := range svc.Domains {
+			if nd := config.NormalizeDomain(d); nd != "" {
+				newDoms[nd] = struct{}{}
+			}
+		}
+		out := make([]config.TempAllowRule, 0, len(c.TempAllows)+len(newDoms))
+		for _, existing := range c.TempAllows {
+			if !existing.IsActiveAt(now) {
+				continue
+			}
+			if _, dup := newDoms[existing.Domain]; dup &&
+				strings.EqualFold(existing.DeviceMAC, targetMAC) &&
+				existing.ClientIP == targetIP &&
+				existing.GroupID == "" {
+				continue
+			}
+			out = append(out, existing)
+		}
+		idx := 0
+		for dom := range newDoms {
+			idx++
+			rule := config.TempAllowRule{
+				ID:        fmt.Sprintf("unlock-%s-%d-%d", svc.ID, now.UnixNano(), idx),
+				Domain:    dom,
+				DeviceMAC: targetMAC,
+				ClientIP:  targetIP,
+				Note:      note + ": " + svc.Name,
+				ExpiresAt: expStr,
+			}
+			if config.ValidateTempAllowRule(&rule) == nil {
+				out = append(out, rule)
+			}
+		}
+		c.TempAllows = out
+		return nil
+	})
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	cs := s.syncPauseToCluster(ctx)
+	return svc, cs, nil
+}
+
+func (s *Server) applyDomainAllow(ctx context.Context, domain, targetMAC, clientIP, note string, minutes int) *cluster.InstantPushSummary {
+	now := time.Now().UTC()
+	expStr := now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	targetIP := ""
+	if targetMAC == "" {
+		targetIP = clientIP
+	}
+	rule := config.TempAllowRule{
+		ID:        fmt.Sprintf("unlock-%d", now.UnixNano()),
+		Domain:    domain,
+		DeviceMAC: targetMAC,
+		ClientIP:  targetIP,
+		Note:      note,
+		ExpiresAt: expStr,
+	}
+	_ = s.store.Update(func(c *config.Config) error {
+		out := make([]config.TempAllowRule, 0, len(c.TempAllows)+1)
+		for _, existing := range c.TempAllows {
+			if !existing.IsActiveAt(now) {
+				continue
+			}
+			if existing.Domain == rule.Domain &&
+				strings.EqualFold(existing.DeviceMAC, rule.DeviceMAC) &&
+				existing.ClientIP == rule.ClientIP &&
+				existing.GroupID == "" {
+				continue
+			}
+			out = append(out, existing)
+		}
+		if config.ValidateTempAllowRule(&rule) == nil {
+			out = append(out, rule)
+		}
+		c.TempAllows = out
+		return nil
+	})
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	return s.syncPauseToCluster(ctx)
+}
+
 func (s *Server) handleBlockPage(w http.ResponseWriter, r *http.Request) {
 	domain := strings.TrimSpace(r.URL.Query().Get("domain"))
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
@@ -373,6 +521,9 @@ func (s *Server) handleBlockPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDomain, explicitReason string) {
 	clientIP := effectiveClientIP(r)
 	isPrivate := isEffectiveClientPrivate(r)
+	isAdmin := s.isAuthenticatedAdmin(r)
+	canShowPortal := isPrivate || isAdmin
+
 	domainNorm := config.NormalizeDomain(rawDomain)
 	isPortalMode := domainNorm == "" && strings.TrimSpace(rawDomain) == ""
 	displayDomain := domainNorm
@@ -381,10 +532,11 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 	}
 
 	cfg := s.store.Snapshot()
+	authActive := cfg.Auth.Enabled && cfg.Auth.PasswordHash != ""
 	now := time.Now()
 
 	// Privacy rule: only resolve LAN device identity, selectable targets, time budgets,
-	// blocked services, and recent blocked queries for private LAN/loopback clients.
+	// blocked services, and recent blocked queries for private LAN/loopback clients or an authenticated admin.
 	var (
 		selfTarget            devices.PortalTarget
 		activeTarget          devices.PortalTarget
@@ -393,9 +545,13 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		targetBlockedServices []devices.Service
 		recentBlocked         []recentBlockedItem
 	)
-	if isPrivate {
+	if canShowPortal {
 		if s.devices != nil {
-			selfTarget, portalTargets = s.devices.PortalTargetsForIP(clientIP)
+			if isAdmin {
+				selfTarget, portalTargets = s.devices.AllPortalTargetsForAdmin(clientIP)
+			} else {
+				selfTarget, portalTargets = s.devices.PortalTargetsForIP(clientIP)
+			}
 			activeTarget = selfTarget
 			if reqDev := strings.TrimSpace(r.URL.Query().Get("device")); reqDev != "" {
 				if normMAC, err := config.NormalizeMAC(reqDev); err == nil {
@@ -418,6 +574,17 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 	targetMACPayload := ""
 	if !activeTarget.IsSelf {
 		targetMACPayload = activeTarget.MAC
+	}
+
+	btnAllowLabel := "15 Min. anfragen"
+	btnAllowLongLabel := "15 Min. Freigabe anfragen"
+	btnBudgetLabel := "+15 Min. anfragen"
+	btnBudgetLongLabel := "+15 Min. Zeitbudget-Bonus anfragen"
+	if isAdmin {
+		btnAllowLabel = "✓ 15 Min. freischalten"
+		btnAllowLongLabel = "✓ 15 Min. direkt freischalten"
+		btnBudgetLabel = "✓ +15 Min. gutschreiben"
+		btnBudgetLongLabel = "✓ +15 Min. direkt gutschreiben"
 	}
 
 	var topCardHTML strings.Builder
@@ -485,7 +652,11 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			payloadMap["group_id"] = exhaustedBudget.GroupID
 			payloadMap["budget_id"] = exhaustedBudget.BudgetID
 			payloadJSON, _ := json.Marshal(payloadMap)
-			actionHTML = fmt.Sprintf(`<button type="button" class="btn-primary unlock-btn" data-label-kind="budget-long" data-payload="%s">+15 Min. Zeitbudget-Bonus anfragen</button>`, html.EscapeString(string(payloadJSON)))
+			btnCls := "btn-primary unlock-btn"
+			if isAdmin {
+				btnCls = "btn-ok unlock-btn"
+			}
+			actionHTML = fmt.Sprintf(`<button type="button" class="%s" data-label-kind="budget-long" data-payload="%s">%s</button>`, btnCls, html.EscapeString(string(payloadJSON)), btnBudgetLongLabel)
 		} else if alreadyAllowed && explicitReason == "" {
 			title = "Domain ist freigegeben"
 			accentClass = "accent-green"
@@ -493,7 +664,11 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		} else {
 			payloadMap["kind"] = "domain_allow"
 			payloadJSON, _ := json.Marshal(payloadMap)
-			actionHTML = fmt.Sprintf(`<button type="button" class="btn-primary unlock-btn" data-label-kind="allow-long" data-payload="%s">15 Min. Freigabe anfragen</button>`, html.EscapeString(string(payloadJSON)))
+			btnCls := "btn-primary unlock-btn"
+			if isAdmin {
+				btnCls = "btn-ok unlock-btn"
+			}
+			actionHTML = fmt.Sprintf(`<button type="button" class="%s" data-label-kind="allow-long" data-payload="%s">%s</button>`, btnCls, html.EscapeString(string(payloadJSON)), btnAllowLongLabel)
 		}
 		pageTitle = title
 
@@ -520,8 +695,21 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			targetLabel = fmt.Sprintf("%s (%s)", activeTarget.Name, activeTarget.IP)
 		}
 		var groupBadges strings.Builder
+		if isAdmin {
+			groupBadges.WriteString(`<span class="badge badge-ok">Admin-Modus (Direkt-Freigabe)</span>`)
+		}
 		for _, gn := range activeTarget.GroupNames {
 			fmt.Fprintf(&groupBadges, `<span class="badge badge-group">%s</span>`, html.EscapeString(gn))
+		}
+		headActions := `<button type="button" class="btn-ghost" id="portalRefreshBtn">Aktualisieren</button>`
+		if isAdmin {
+			headActions = `<a class="btn-ghost-link" href="/">Admin-UI</a>` + headActions
+		} else if authActive {
+			headActions = `<a class="btn-ghost-link" href="/">Admin-Login</a>` + headActions
+		}
+		hintText := "Hier kannst du direkt gesperrte Dienste (z. B. YouTube auf dem Fernseher), Zeitbudget-Bonusminuten oder temporäre Freigaben (auch für HTTPS-Seiten &amp; Apps) anfragen."
+		if isAdmin {
+			hintText = "Admin-Modus aktiv: Alle Geräte sind sichtbar und Freigaben oder Bonusminuten werden sofort ohne Discord-Umweg aktiviert."
 		}
 		fmt.Fprintf(&topCardHTML, `<section class="card portal-head">
 <div class="head-row">
@@ -529,10 +717,10 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
     <h1 class="accent-cyan">LocalDNS — Geräte-Portal</h1>
     <p class="sub">Ausgewähltes Gerät: <strong>%s</strong>%s</p>
   </div>
-  <button type="button" class="btn-ghost" id="portalRefreshBtn">Aktualisieren</button>
+  <div class="head-actions">%s</div>
 </div>
 %s
-<p class="hint">Hier kannst du direkt gesperrte Dienste (z. B. YouTube auf dem Fernseher), Zeitbudget-Bonusminuten oder temporäre Freigaben (auch für HTTPS-Seiten &amp; Apps) anfragen.</p>
+<p class="hint">%s</p>
 </section>`,
 			html.EscapeString(targetLabel),
 			func() string {
@@ -541,17 +729,19 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 				}
 				return ` <span class="badge badge-warn">Anderes Gerät</span>`
 			}(),
+			headActions,
 			func() string {
 				if groupBadges.Len() == 0 {
 					return ""
 				}
 				return `<div class="badges">` + groupBadges.String() + `</div>`
 			}(),
+			hintText,
 		)
 	}
 
 	var portalSections strings.Builder
-	if isPrivate {
+	if canShowPortal {
 		// Controls card: Device selector (when > 1 allowed target) + Duration selector
 		if len(portalTargets) > 1 {
 			portalSections.WriteString(`<section class="card"><h2>Für welches Gerät?</h2><div class="pill-row">`)
@@ -581,7 +771,11 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			portalSections.WriteString(`</div></section>`)
 		}
 
-		portalSections.WriteString(`<section class="card"><h2>Gewünschte Dauer für Anfragen</h2><div class="pill-row" id="durationPills">`)
+		durTitle := "Gewünschte Dauer für Anfragen"
+		if isAdmin {
+			durTitle = "Dauer für Direkt-Freigaben"
+		}
+		fmt.Fprintf(&portalSections, `<section class="card"><h2>%s</h2><div class="pill-row" id="durationPills">`, durTitle)
 		for _, mins := range []int{15, 30, 60, 120} {
 			activeCls := ""
 			if mins == 15 {
@@ -590,6 +784,13 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			fmt.Fprintf(&portalSections, `<button type="button" class="pill-btn%s" data-duration-mins="%d">%s</button>`, activeCls, mins, formatDurationDE(mins))
 		}
 		portalSections.WriteString(`</div></section>`)
+
+		smBtnCls := "btn-sm unlock-btn"
+		primaryBtnCls := "btn-primary"
+		if isAdmin {
+			smBtnCls = "btn-sm btn-sm-ok unlock-btn"
+			primaryBtnCls = "btn-ok"
+		}
 
 		// Section 1: Blocked Services for the selected target (e.g. YouTube on TV!)
 		if len(targetBlockedServices) > 0 {
@@ -615,7 +816,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
   </div>
   <div class="item-bottom">
     <span class="muted">%d Domains komplett freischalten</span>
-    <button type="button" class="btn-sm unlock-btn" data-label-kind="allow" data-payload="%s">15 Min. anfragen</button>
+    <button type="button" class="%s" data-label-kind="allow" data-payload="%s">%s</button>
   </div>
   <div class="row-msg"></div>
 </div>`,
@@ -623,7 +824,9 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 					statusHTML,
 					html.EscapeString(svc.Category),
 					len(svc.Domains),
+					smBtnCls,
 					html.EscapeString(string(pl)),
+					btnAllowLabel,
 				)
 			}
 			portalSections.WriteString(`</div></section>`)
@@ -676,7 +879,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
   <div class="bar"><div class="bar-fill %s" style="width:%.1f%%"></div></div>
   <div class="item-bottom">
     <span class="muted">Gruppe „%s“</span>
-    <button type="button" class="btn-sm unlock-btn" data-label-kind="budget" data-payload="%s">+15 Min. anfragen</button>
+    <button type="button" class="%s" data-label-kind="budget" data-payload="%s">%s</button>
   </div>
   <div class="row-msg"></div>
 </div>`,
@@ -688,7 +891,9 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 						fillClass,
 						pct,
 						html.EscapeString(b.GroupName),
+						smBtnCls,
 						html.EscapeString(string(pl)),
+						btnBudgetLabel,
 					)
 				}
 				portalSections.WriteString(`</div>`)
@@ -719,14 +924,16 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
   </div>
   <div class="item-bottom">
     <span class="muted">%s</span>
-    <button type="button" class="btn-sm unlock-btn" data-label-kind="allow" data-payload="%s">15 Min. anfragen</button>
+    <button type="button" class="%s" data-label-kind="allow" data-payload="%s">%s</button>
   </div>
   <div class="row-msg"></div>
 </div>`,
 						html.EscapeString(item.Domain),
 						html.EscapeString(item.Ago),
 						html.EscapeString(item.Reason),
+						smBtnCls,
 						html.EscapeString(string(pl)),
+						btnAllowLabel,
 					)
 				}
 				portalSections.WriteString(`</div>`)
@@ -736,18 +943,22 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 
 		// Section 4: Manual domain unlock request (shown on portal mode)
 		if isPortalMode {
+			manualTitle := "Andere Domain anfragen"
+			if isAdmin {
+				manualTitle = "Andere Domain direkt freischalten"
+			}
 			portalSections.WriteString(fmt.Sprintf(`<section class="card">
-<h2>Andere Domain anfragen</h2>
+<h2>%s</h2>
 <form id="manualReqForm" class="manual-form" data-target-mac="%s">
   <input type="text" id="manualDomainInput" placeholder="z. B. youtube.com oder beispiel.de" autocomplete="off" autocapitalize="none" required>
-  <button type="submit" class="btn-primary" data-label-kind="allow">15 Min. anfragen</button>
+  <button type="submit" class="%s" data-label-kind="allow">%s</button>
 </form>
 <div class="row-msg" id="manualReqMsg"></div>
-</section>`, html.EscapeString(targetMACPayload)))
+</section>`, manualTitle, html.EscapeString(targetMACPayload), primaryBtnCls, btnAllowLabel))
 		}
 	} else if isPortalMode {
 		portalSections.WriteString(`<section class="card">
-<p class="empty">Aus Datenschutzgründen werden Gerätedetails, Zeitbudgets und zuletzt blockierte Domains nur im lokalen Heimnetzwerk angezeigt.</p>
+<p class="empty">Aus Datenschutzgründen werden Gerätedetails, Zeitbudgets und zuletzt blockierte Domains nur im lokalen Heimnetzwerk oder nach Admin-Login angezeigt.</p>
 </section>`)
 	}
 
@@ -766,6 +977,7 @@ h1{margin:0 0 6px;font-size:21px}
 h2{margin:0 0 11px;font-size:14.5px;color:#cbd5e1;letter-spacing:.01em}
 .accent-red{color:#f43f5e}.accent-amber{color:#fbbf24}.accent-green{color:#10b981}.accent-cyan{color:#38bdf8}
 .head-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.head-actions{display:flex;gap:8px;flex-wrap:wrap}
 .sub,.meta,.hint,.empty{color:#9aaac4;line-height:1.45;margin:6px 0;font-size:14px}
 .hint{font-size:12.5px;margin-top:10px}
 .empty{font-size:13px;font-style:italic}
@@ -795,11 +1007,12 @@ button{border:0;border-radius:10px;font-weight:700;cursor:pointer;font-family:in
 .btn-primary{width:100%%;margin-top:12px;padding:12px 16px;background:#38bdf8;color:#06121e;font-size:15px}
 .btn-ok{width:100%%;margin-top:12px;padding:12px 16px;background:#10b981;color:#052e1e;font-size:15px}
 .btn-sm{padding:8px 12px;background:#38bdf8;color:#06121e;font-size:12.5px;white-space:nowrap}
-.btn-ghost{padding:8px 12px;background:transparent;color:#cbd5e1;border:1px solid #334155;font-size:12.5px;font-weight:600}
+.btn-sm-ok{background:#10b981;color:#052e1e}
+.btn-ghost,.btn-ghost-link{padding:8px 12px;background:transparent;color:#cbd5e1;border:1px solid #334155;font-size:12.5px;font-weight:600;border-radius:10px;text-decoration:none;display:inline-flex;align-items:center}
 button:disabled{opacity:.6;cursor:default}
 .manual-form{display:flex;flex-direction:column;gap:8px}
 .manual-form input{width:100%%;padding:11px 12px;border-radius:10px;border:1px solid #2b3b5a;background:#0d1422;color:#f1f5f9;font-size:14px}
-.manual-form .btn-primary{margin-top:2px}
+.manual-form .btn-primary,.manual-form .btn-ok{margin-top:2px}
 .row-msg{font-size:12.5px;color:#34d399;min-height:0}
 .row-msg:empty{display:none}
 .row-msg.err{color:#fb7185}
@@ -808,6 +1021,7 @@ button:disabled{opacity:.6;cursor:default}
 %s
 </main>
 <script>
+const isAdminMode=%v;
 let selectedMinutes=15;
 function fmtDur(m){return m===120?"2 Std.":(m+" Min.");}
 function refreshButtonLabels(){
@@ -815,10 +1029,17 @@ function refreshButtonLabels(){
   document.querySelectorAll("[data-label-kind]").forEach((btn)=>{
     if(btn.disabled)return;
     const k=btn.dataset.labelKind;
-    if(k==="budget")btn.textContent="+"+d+" anfragen";
-    else if(k==="budget-long")btn.textContent="+"+d+" Zeitbudget-Bonus anfragen";
-    else if(k==="allow-long")btn.textContent=d+" Freigabe anfragen";
-    else btn.textContent=d+" anfragen";
+    if(isAdminMode){
+      if(k==="budget")btn.textContent="✓ +"+d+" gutschreiben";
+      else if(k==="budget-long")btn.textContent="✓ +"+d+" direkt gutschreiben";
+      else if(k==="allow-long")btn.textContent="✓ "+d+" direkt freischalten";
+      else btn.textContent="✓ "+d+" freischalten";
+    }else{
+      if(k==="budget")btn.textContent="+"+d+" anfragen";
+      else if(k==="budget-long")btn.textContent="+"+d+" Zeitbudget-Bonus anfragen";
+      else if(k==="allow-long")btn.textContent=d+" Freigabe anfragen";
+      else btn.textContent=d+" anfragen";
+    }
   });
 }
 document.querySelectorAll("[data-duration-mins]").forEach((btn)=>{
@@ -835,15 +1056,18 @@ if(reloadBtn){reloadBtn.addEventListener("click",()=>{const d=reloadBtn.dataset.
 async function sendUnlock(payload,btn,msgEl){
   btn.disabled=true;
   const origText=btn.textContent;
-  btn.textContent="Sende…";
+  btn.textContent=isAdminMode?"Schalte frei…":"Sende…";
   if(msgEl){msgEl.className="row-msg";msgEl.textContent="";}
   const reqBody=Object.assign({},payload,{minutes:selectedMinutes});
+  const url=isAdminMode?"/api/unlock/direct":"/api/unlock/request";
+  const headers={"Content-Type":"application/json"};
+  if(isAdminMode)headers["X-Requested-With"]="LocalDNS";
   try{
-    const r=await fetch("/api/unlock/request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(reqBody)});
+    const r=await fetch(url,{method:"POST",headers:headers,body:JSON.stringify(reqBody)});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||"Fehler");
-    btn.textContent="Gesendet ✓";
-    if(msgEl){msgEl.textContent=d.message||"Anfrage wurde gesendet.";}
+    btn.textContent=isAdminMode?"Freigeschaltet ✓":"Gesendet ✓";
+    if(msgEl){msgEl.textContent=d.message||(isAdminMode?"Sofort freigeschaltet.":"Anfrage wurde gesendet.");}
   }catch(e){
     btn.disabled=false;
     btn.textContent=origText;
@@ -877,7 +1101,123 @@ if(manualForm){
 		html.EscapeString(pageTitle),
 		topCardHTML.String(),
 		portalSections.String(),
+		isAdmin,
 	)
+}
+
+func (s *Server) handleDirectUnlock(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthenticatedAdmin(r) {
+		writeError(w, http.StatusForbidden, "Direkt-Freigabe erfordert einen aktiven Admin-Login")
+		return
+	}
+
+	var body struct {
+		Kind      string `json:"kind"`
+		Domain    string `json:"domain"`
+		ServiceID string `json:"service_id"`
+		GroupID   string `json:"group_id"`
+		BudgetID  string `json:"budget_id"`
+		TargetMAC string `json:"target_mac"`
+		Minutes   int    `json:"minutes"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	kind := strings.TrimSpace(body.Kind)
+	if kind == "" {
+		kind = "domain_allow"
+	}
+	minutes := body.Minutes
+	if minutes <= 0 {
+		minutes = 15
+	}
+	if minutes > 240 {
+		minutes = 240
+	}
+	durLbl := formatDurationDE(minutes)
+	clientIP := effectiveClientIP(r)
+	targetMAC := strings.TrimSpace(body.TargetMAC)
+	if targetMAC != "" {
+		norm, err := config.NormalizeMAC(targetMAC)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Ungültige Ziel-MAC-Adresse")
+			return
+		}
+		targetMAC = norm
+	}
+
+	formatCS := func(cs *cluster.InstantPushSummary) string {
+		if cs == nil || cs.Role != config.ClusterRolePrimary {
+			return ""
+		}
+		if cs.PushedFailed > 0 {
+			return fmt.Sprintf(" · Cluster: %d OK, %d fehlgeschlagen", cs.PushedOK, cs.PushedFailed)
+		}
+		if cs.PushedOK > 0 {
+			return fmt.Sprintf(" · Cluster: %d Secondary sofort synchronisiert", cs.PushedOK)
+		}
+		if cs.PullOnlyOnline > 0 {
+			return fmt.Sprintf(" · %d Pull-Secondary folgt beim nächsten Sync", cs.PullOnlyOnline)
+		}
+		return ""
+	}
+
+	switch kind {
+	case "budget_bonus":
+		groupID := strings.TrimSpace(body.GroupID)
+		budgetID := strings.TrimSpace(body.BudgetID)
+		if groupID == "" || budgetID == "" {
+			writeError(w, http.StatusBadRequest, "Gruppe oder Zeitbudget fehlt")
+			return
+		}
+		lbl, cs, err := s.applyBudgetBonus(r.Context(), groupID, budgetID, minutes)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"kind":         kind,
+			"minutes":      minutes,
+			"cluster_sync": cs,
+			"message":      fmt.Sprintf("+%s Bonus für %q gutgeschrieben%s", durLbl, lbl, formatCS(cs)),
+		})
+	case "service_allow":
+		serviceID := strings.ToLower(strings.TrimSpace(body.ServiceID))
+		if serviceID == "" {
+			writeError(w, http.StatusBadRequest, "Dienst fehlt")
+			return
+		}
+		svc, cs, err := s.applyServiceAllow(r.Context(), serviceID, targetMAC, clientIP, "Admin-Direktfreigabe", minutes)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"kind":         kind,
+			"minutes":      minutes,
+			"cluster_sync": cs,
+			"message":      fmt.Sprintf("%s (%d Domains) für %s freigeschaltet%s", svc.Name, len(svc.Domains), durLbl, formatCS(cs)),
+		})
+	case "domain_allow":
+		domain := config.NormalizeDomain(body.Domain)
+		if domain == "" {
+			writeError(w, http.StatusBadRequest, "Domain fehlt")
+			return
+		}
+		cs := s.applyDomainAllow(r.Context(), domain, targetMAC, clientIP, "Admin-Direktfreigabe", minutes)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"kind":         kind,
+			"minutes":      minutes,
+			"cluster_sync": cs,
+			"message":      fmt.Sprintf("%s für %s freigeschaltet%s", domain, durLbl, formatCS(cs)),
+		})
+	default:
+		writeError(w, http.StatusBadRequest, "Ungültiger Anfrage-Typ")
+	}
 }
 
 func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
@@ -1180,120 +1520,46 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if p.Kind == "budget_bonus" {
-		today := time.Now().Format("2006-01-02")
-		if err := s.store.Update(func(c *config.Config) error {
-			for i := range c.Groups {
-				if c.Groups[i].ID != p.GroupID {
-					continue
-				}
-				for j := range c.Groups[i].TimeBudgets {
-					b := &c.Groups[i].TimeBudgets[j]
-					if b.ID != p.BudgetID {
-						continue
-					}
-					if b.BonusDate != today {
-						b.BonusDate = today
-						b.BonusMinutes = 0
-					}
-					b.BonusMinutes += minutes
-					if b.BonusMinutes > 1440 {
-						b.BonusMinutes = 1440
-					}
-					return nil
-				}
-			}
-			return fmt.Errorf("Zeitbudget nicht gefunden")
-		}); err != nil {
+		lbl, _, err := s.applyBudgetBonus(r.Context(), p.GroupID, p.BudgetID, minutes)
+		if err != nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Fehler</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:440px}h1{color:#f43f5e;margin-top:0}</style></head><body><div class="card"><h1>Fehler</h1><p>%s</p></div></body></html>`, html.EscapeString(err.Error()))
 			return
 		}
-		if s.devices != nil {
-			s.devices.Rebuild()
+		if lbl == "" {
+			lbl = p.BudgetName
 		}
-		if s.dns != nil {
-			s.dns.ClearCache()
-		}
-		s.syncPauseToCluster(r.Context())
-
-		label := p.BudgetName
-		if label == "" {
-			label = p.BudgetID
+		if lbl == "" {
+			lbl = p.BudgetID
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bonus gewährt</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Bonusminuten gewährt</h1><p>Für <strong>%s</strong> wurden <strong>+%s</strong> für heute freigeschaltet.</p></div></body></html>`,
-			html.EscapeString(label), html.EscapeString(formatDurationDE(minutes)))
+			html.EscapeString(lbl), html.EscapeString(formatDurationDE(minutes)))
 		return
 	}
 
-	now := time.Now().UTC()
-	expStr := now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
 	targetMAC := strings.TrimSpace(p.TargetMAC)
-	targetIP := ""
 	targetLabel := p.ClientIP
-	if targetMAC == "" {
-		targetIP = p.ClientIP
-	} else if p.TargetName != "" {
-		targetLabel = fmt.Sprintf("%s (%s)", p.TargetName, targetMAC)
-	} else {
-		targetLabel = targetMAC
+	if targetMAC != "" {
+		if p.TargetName != "" {
+			targetLabel = fmt.Sprintf("%s (%s)", p.TargetName, targetMAC)
+		} else {
+			targetLabel = targetMAC
+		}
 	}
 
 	if p.Kind == "service_allow" {
-		svc, ok := devices.ServiceByID(p.ServiceID)
-		if !ok {
+		svc, _, err := s.applyServiceAllow(r.Context(), p.ServiceID, targetMAC, p.ClientIP, "Portal Dienst-Freigabe", minutes)
+		if err != nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Fehler</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:440px}h1{color:#f43f5e;margin-top:0}</style></head><body><div class="card"><h1>Fehler</h1><p>Dienst nicht gefunden.</p></div></body></html>`)
 			return
 		}
-		_ = s.store.Update(func(c *config.Config) error {
-			newDoms := make(map[string]struct{}, len(svc.Domains))
-			for _, d := range svc.Domains {
-				if nd := config.NormalizeDomain(d); nd != "" {
-					newDoms[nd] = struct{}{}
-				}
-			}
-			out := make([]config.TempAllowRule, 0, len(c.TempAllows)+len(newDoms))
-			for _, existing := range c.TempAllows {
-				if !existing.IsActiveAt(now) {
-					continue
-				}
-				if _, dup := newDoms[existing.Domain]; dup &&
-					strings.EqualFold(existing.DeviceMAC, targetMAC) &&
-					existing.ClientIP == targetIP &&
-					existing.GroupID == "" {
-					continue
-				}
-				out = append(out, existing)
-			}
-			idx := 0
-			for dom := range newDoms {
-				idx++
-				rule := config.TempAllowRule{
-					ID:        fmt.Sprintf("unlock-%s-%d-%d", svc.ID, now.UnixNano(), idx),
-					Domain:    dom,
-					DeviceMAC: targetMAC,
-					ClientIP:  targetIP,
-					Note:      "Portal Dienst-Freigabe: " + svc.Name,
-					ExpiresAt: expStr,
-				}
-				if config.ValidateTempAllowRule(&rule) == nil {
-					out = append(out, rule)
-				}
-			}
-			c.TempAllows = out
-			return nil
-		})
-		if s.dns != nil {
-			s.dns.ClearCache()
-		}
-		s.syncPauseToCluster(r.Context())
-
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dienst freigegeben</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Dienst freigegeben</h1><p><strong>%s</strong> (%d Domains) wurde für <strong>%s</strong> auf <code>%s</code> freigegeben.</p></div></body></html>`,
@@ -1301,39 +1567,7 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rule := config.TempAllowRule{
-		ID:        fmt.Sprintf("unlock-%d", now.UnixNano()),
-		Domain:    p.Domain,
-		DeviceMAC: targetMAC,
-		ClientIP:  targetIP,
-		Note:      "Sperrseite Freigabe-Link",
-		ExpiresAt: expStr,
-	}
-	_ = s.store.Update(func(c *config.Config) error {
-		out := make([]config.TempAllowRule, 0, len(c.TempAllows)+1)
-		for _, existing := range c.TempAllows {
-			if !existing.IsActiveAt(now) {
-				continue
-			}
-			if existing.Domain == rule.Domain &&
-				strings.EqualFold(existing.DeviceMAC, rule.DeviceMAC) &&
-				existing.ClientIP == rule.ClientIP &&
-				existing.GroupID == "" {
-				continue
-			}
-			out = append(out, existing)
-		}
-		if config.ValidateTempAllowRule(&rule) == nil {
-			out = append(out, rule)
-		}
-		c.TempAllows = out
-		return nil
-	})
-	if s.dns != nil {
-		s.dns.ClearCache()
-	}
-	s.syncPauseToCluster(r.Context())
-
+	s.applyDomainAllow(r.Context(), p.Domain, targetMAC, p.ClientIP, "Sperrseite Freigabe-Link", minutes)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Freigegeben</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Freigabe erteilt</h1><p><strong>%s</strong> wurde für <strong>%s</strong> für <code>%s</code> freigegeben.</p></div></body></html>`,

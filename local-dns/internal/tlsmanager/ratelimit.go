@@ -63,18 +63,59 @@ func loadRateLimitState(certDir string) rateLimitState {
 	if certDir == "" {
 		return st
 	}
-	raw, err := os.ReadFile(filepath.Join(certDir, rateLimitLogFile))
-	if err != nil {
-		return st
+	if raw, err := os.ReadFile(filepath.Join(certDir, rateLimitLogFile)); err == nil {
+		_ = json.Unmarshal(raw, &st)
 	}
-	_ = json.Unmarshal(raw, &st)
 	if st.Issuances == nil {
 		st.Issuances = make(map[string][]time.Time)
 	}
 	if st.RetryAfter == nil {
 		st.RetryAfter = make(map[string]time.Time)
 	}
+	mergeManagedRateLimitLogs(certDir, &st)
 	return st
+}
+
+// mergeManagedRateLimitLogs folds legacy per-certificate logs stored under <baseCertDir>/managed/*/cert-issuance-log.json
+// into the central rate-limit state so existing 429 Retry-After locks remain enforced across updates and ID changes.
+func mergeManagedRateLimitLogs(baseCertDir string, st *rateLimitState) {
+	pattern := filepath.Join(baseCertDir, "managed", "*", rateLimitLogFile)
+	matches, err := filepath.Glob(pattern)
+	if err != nil || len(matches) == 0 {
+		return
+	}
+	for _, path := range matches {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var sub rateLimitState
+		if err := json.Unmarshal(raw, &sub); err != nil {
+			continue
+		}
+		for k, times := range sub.Issuances {
+			if len(times) == 0 {
+				continue
+			}
+			seen := make(map[int64]struct{}, len(st.Issuances[k]))
+			for _, t := range st.Issuances[k] {
+				seen[t.UTC().UnixNano()] = struct{}{}
+			}
+			for _, t := range times {
+				ns := t.UTC().UnixNano()
+				if _, dup := seen[ns]; dup {
+					continue
+				}
+				seen[ns] = struct{}{}
+				st.Issuances[k] = append(st.Issuances[k], t.UTC())
+			}
+		}
+		for k, ra := range sub.RetryAfter {
+			if prev, ok := st.RetryAfter[k]; !ok || ra.After(prev) {
+				st.RetryAfter[k] = ra.UTC()
+			}
+		}
+	}
 }
 
 func saveRateLimitState(certDir string, st rateLimitState) {
@@ -150,17 +191,22 @@ func RecordIssuance(certDir string, domains []string, staging bool) {
 	saveRateLimitState(certDir, st)
 }
 
-// RecordRateLimitError parses "retry after YYYY-MM-DD HH:MM:SS UTC" from a Let's Encrypt 429 error.
+// RecordRateLimitError parses "retry after YYYY-MM-DD HH:MM:SS UTC" from a Let's Encrypt 429 error,
+// falling back to a 6-hour cooldown if the error indicates 429/rateLimited without an explicit timestamp.
 func RecordRateLimitError(certDir string, domains []string, errMsg string) {
 	if errMsg == "" || len(domains) == 0 {
 		return
 	}
-	m := retryAfterRe.FindStringSubmatch(errMsg)
-	if len(m) < 2 {
-		return
-	}
-	ra, err := time.Parse("2006-01-02 15:04:05 UTC", m[1])
-	if err != nil {
+	var ra time.Time
+	if m := retryAfterRe.FindStringSubmatch(errMsg); len(m) >= 2 {
+		parsed, err := time.Parse("2006-01-02 15:04:05 UTC", m[1])
+		if err != nil {
+			return
+		}
+		ra = parsed.UTC()
+	} else if strings.Contains(errMsg, "429") || strings.Contains(strings.ToLower(errMsg), "ratelimited") {
+		ra = time.Now().UTC().Add(6 * time.Hour)
+	} else {
 		return
 	}
 	key := exactDomainSetKey(domains)
@@ -171,7 +217,9 @@ func RecordRateLimitError(certDir string, domains []string, errMsg string) {
 	defer rlMu.Unlock()
 
 	st := loadRateLimitState(certDir)
-	st.RetryAfter[key] = ra.UTC()
+	if prev, ok := st.RetryAfter[key]; !ok || ra.After(prev) {
+		st.RetryAfter[key] = ra
+	}
 	saveRateLimitState(certDir, st)
 }
 

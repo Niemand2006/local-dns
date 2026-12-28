@@ -397,3 +397,113 @@ func TestBlockPageDeviceSelectorServiceAllowAndDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockPageAdminDirectUnlockAndAuthGuard(t *testing.T) {
+	srv, store, _ := newTestFeatureServer(t)
+	tvMAC := "aa:bb:cc:dd:ee:02"
+	parentMAC := "aa:bb:cc:dd:ee:04"
+
+	if err := store.Update(func(c *config.Config) error {
+		c.Groups = []config.Group{
+			{
+				ID:              "kids",
+				Name:            "Kinder",
+				BlockedServices: []string{"youtube"},
+				TimeBudgets: []config.GroupTimeBudget{{
+					ID:           "tb-yt",
+					Name:         "YouTube",
+					Services:     []string{"youtube"},
+					DailyMinutes: 30,
+					Enabled:      true,
+				}},
+			},
+			{ID: "parents", Name: "Eltern", BlockedServices: []string{"tiktok"}, AllowPortalRequests: false},
+		}
+		c.Devices = []config.Device{
+			{MAC: tvMAC, Name: "Fernseher", GroupIDs: []string{"kids"}, LastIP: "192.168.12.20"},
+			{MAC: parentMAC, Name: "Eltern-PC", GroupIDs: []string{"parents"}, LastIP: "192.168.12.40"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+	srv.devices.Rebuild()
+
+	// 1. Without auth enabled, POST /api/unlock/direct must be forbidden (403).
+	reqNoAuth := httptest.NewRequest(http.MethodPost, "/api/unlock/direct", bytes.NewBufferString(`{"kind":"service_allow","service_id":"youtube","target_mac":"`+tvMAC+`","minutes":60}`))
+	reqNoAuth.RemoteAddr = "192.168.12.99:12345"
+	reqNoAuth.Header.Set("X-Requested-With", "LocalDNS")
+	recNoAuth := httptest.NewRecorder()
+	srv.handler.ServeHTTP(recNoAuth, reqNoAuth)
+	if recNoAuth.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when auth disabled, got %d body=%s", recNoAuth.Code, recNoAuth.Body.String())
+	}
+
+	// Enable password auth.
+	_ = store.Update(func(c *config.Config) error {
+		c.Auth.Enabled = true
+		c.Auth.Username = "admin"
+		c.Auth.PasswordHash = "$2a$10$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		return nil
+	})
+
+	// 2. Unauthenticated LAN client with auth enabled gets 401.
+	reqUnauth := httptest.NewRequest(http.MethodPost, "/api/unlock/direct", bytes.NewBufferString(`{"kind":"service_allow","service_id":"youtube","target_mac":"`+tvMAC+`","minutes":60}`))
+	reqUnauth.RemoteAddr = "192.168.12.99:12345"
+	reqUnauth.Header.Set("X-Requested-With", "LocalDNS")
+	recUnauth := httptest.NewRecorder()
+	srv.handler.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when unauthenticated, got %d body=%s", recUnauth.Code, recUnauth.Body.String())
+	}
+
+	// 3. Authenticated admin (even from public IP) sees ALL devices including Eltern-PC and Admin-Modus badge.
+	sessToken, _, err := srv.auth.CreateSession("admin")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	adminCookie := &http.Cookie{Name: sessionCookieName, Value: sessToken}
+
+	portalReq := httptest.NewRequest(http.MethodGet, "https://dns.example.de/blocked?device="+url.QueryEscape(tvMAC), nil)
+	portalReq.RemoteAddr = "203.0.113.55:44444"
+	portalReq.AddCookie(adminCookie)
+	portalRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(portalRec, portalReq)
+	if portalRec.Code != http.StatusOK {
+		t.Fatalf("admin portal status=%d body=%s", portalRec.Code, portalRec.Body.String())
+	}
+	body := portalRec.Body.String()
+	for _, want := range []string{"Admin-Modus", "Fernseher", "Eltern-PC", "direkt", "YouTube"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected admin portal to contain %q", want)
+		}
+	}
+
+	// 4. Admin direct-unlock for service_allow (YouTube 60m on Fernseher).
+	svcReq := httptest.NewRequest(http.MethodPost, "/api/unlock/direct", bytes.NewBufferString(`{"kind":"service_allow","service_id":"youtube","target_mac":"`+tvMAC+`","minutes":60}`))
+	svcReq.RemoteAddr = "203.0.113.55:44444"
+	svcReq.Header.Set("X-Requested-With", "LocalDNS")
+	svcReq.AddCookie(adminCookie)
+	svcRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(svcRec, svcReq)
+	if svcRec.Code != http.StatusOK {
+		t.Fatalf("admin direct service_allow failed: %d body=%s", svcRec.Code, svcRec.Body.String())
+	}
+	if len(store.Snapshot().TempAllows) == 0 {
+		t.Fatalf("expected YouTube TempAllow rules created by admin direct unlock")
+	}
+
+	// 5. Admin direct-unlock for budget_bonus (+30m).
+	bReq := httptest.NewRequest(http.MethodPost, "/api/unlock/direct", bytes.NewBufferString(`{"kind":"budget_bonus","group_id":"kids","budget_id":"tb-yt","minutes":30}`))
+	bReq.RemoteAddr = "203.0.113.55:44444"
+	bReq.Header.Set("X-Requested-With", "LocalDNS")
+	bReq.AddCookie(adminCookie)
+	bRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(bRec, bReq)
+	if bRec.Code != http.StatusOK {
+		t.Fatalf("admin direct budget_bonus failed: %d body=%s", bRec.Code, bRec.Body.String())
+	}
+	if store.Snapshot().Groups[0].TimeBudgets[0].BonusMinutes != 30 {
+		t.Fatalf("expected BonusMinutes=30, got %d", store.Snapshot().Groups[0].TimeBudgets[0].BonusMinutes)
+	}
+}

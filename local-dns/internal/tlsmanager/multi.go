@@ -156,11 +156,84 @@ func managedCertFilePaths(globalTLS config.TLSConfig, mc config.ManagedCertifica
 					return lcp, lkp
 				}
 			}
+			// Fallback: scan sibling managed/* directories for a valid, non-expired cert covering all configured domains
+			// (prevents redundant ACME orders after certificate ID changes or migrations).
+			if foundCP, foundKP := findCoveringCertInManagedDirs(filepath.Join(globalTLS.CertDir, "managed"), mc.Domains); foundCP != "" {
+				return foundCP, foundKP
+			}
 		}
 		return cp, kp
 	default:
 		return "", ""
 	}
+}
+
+func findCoveringCertInManagedDirs(managedRoot string, wantDomains []string) (string, string) {
+	if len(wantDomains) == 0 {
+		return "", ""
+	}
+	entries, err := os.ReadDir(managedRoot)
+	if err != nil {
+		return "", ""
+	}
+	now := time.Now()
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		cp, kp := findExistingCertPairInDir(filepath.Join(managedRoot, ent.Name()))
+		if cp == "" || kp == "" {
+			continue
+		}
+		cert, _, _, err := loadCertWithModTime(cp, kp)
+		if err != nil {
+			continue
+		}
+		leaf := parseLeaf(cert)
+		if leaf == nil || !leaf.NotAfter.After(now) {
+			continue
+		}
+		if certCoversAllDomains(leaf, wantDomains) {
+			return cp, kp
+		}
+	}
+	return "", ""
+}
+
+func certCoversAllDomains(leaf *x509.Certificate, wantDomains []string) bool {
+	if leaf == nil || len(wantDomains) == 0 {
+		return false
+	}
+	names := make([]string, 0, len(leaf.DNSNames)+1)
+	for _, dn := range leaf.DNSNames {
+		if n := config.NormalizeDomain(dn); n != "" {
+			names = append(names, n)
+		}
+	}
+	if cn := config.NormalizeDomain(leaf.Subject.CommonName); cn != "" {
+		names = append(names, cn)
+	}
+	for _, rawWant := range wantDomains {
+		w := config.NormalizeDomain(rawWant)
+		if w == "" {
+			continue
+		}
+		covered := false
+		for _, n := range names {
+			if n == w {
+				covered = true
+				break
+			}
+			if !strings.HasPrefix(w, "*.") && strings.HasPrefix(n, "*.") && wildcardCovers(n, w) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) reloadManagedLocked(cfg config.TLSConfig) {
@@ -573,18 +646,19 @@ func (m *Manager) ObtainManaged(ctx context.Context, id string) (ManagedCertStat
 			effCfg.DNSToken = mc.DNSToken
 		}
 		domains := deduplicateWithWildcards(mc.Domains)
+		rootCertDir := snap.TLS.CertDir
 		if snap := m.store.Snapshot(); snap.Cluster.Role == config.ClusterRoleSecondary && snap.Cluster.Scopes.SyncTLSCert && !effCfg.Staging {
 			err := errors.New("Cluster-Secondary: Zertifikate werden vom Primary synchronisiert (eigene ACME-Anforderung gesperrt, um Let's Encrypt Rate-Limits zu vermeiden)")
 			m.setManagedError(id, err.Error())
 			return m.findManagedStatus(id), err
 		}
-		if rlErr := CheckRateLimit(effCfg.CertDir, domains, effCfg.Staging); rlErr != nil {
+		if rlErr := CheckRateLimit(rootCertDir, domains, effCfg.Staging); rlErr != nil {
 			m.setManagedError(id, rlErr.Error())
 			return m.findManagedStatus(id), rlErr
 		}
 		certPath, keyPath, err := obtainDNS01Certificate(ctx, effCfg, domains)
 		if err != nil {
-			RecordRateLimitError(effCfg.CertDir, domains, err.Error())
+			RecordRateLimitError(rootCertDir, domains, err.Error())
 			log.Printf("[tls] Zertifikat %q (%s) fehlgeschlagen: %v", mc.Name, strings.Join(domains, ", "), err)
 			m.setManagedError(id, err.Error())
 			m.notifyTLSEvent(notify.EventTLSError, notify.LevelError,
@@ -592,7 +666,7 @@ func (m *Manager) ObtainManaged(ctx context.Context, id string) (ManagedCertStat
 				fmt.Sprintf("DNS-01 für %s fehlgeschlagen: %s", strings.Join(domains, ", "), err.Error()))
 			return m.findManagedStatus(id), err
 		}
-		RecordIssuance(effCfg.CertDir, domains, effCfg.Staging)
+		RecordIssuance(rootCertDir, domains, effCfg.Staging)
 		cert, ct, kt, loadErr := loadCertWithModTime(certPath, keyPath)
 		m.mu.Lock()
 		if m.managed == nil {
@@ -787,6 +861,7 @@ func (m *Manager) ExportBundleForCert(certID string) (*CertBundle, error) {
 
 // checkAutoRenewManaged renews any additional ManagedCertificate with AutoRenew enabled and <= renewBeforeDays left.
 func (m *Manager) checkAutoRenewManaged(ctx context.Context) {
+	rootCertDir := m.store.Snapshot().TLS.CertDir
 	statuses := m.ListManagedStatus()
 	for _, st := range statuses {
 		if !st.AutoRenew {
@@ -797,6 +872,13 @@ func (m *Manager) checkAutoRenewManaged(ctx context.Context) {
 		}
 		if st.HasCert && st.DaysLeft > renewBeforeDays {
 			continue
+		}
+		if st.Mode == config.TLSModeDNS01 {
+			if rlErr := CheckRateLimit(rootCertDir, deduplicateWithWildcards(st.Domains), st.Staging); rlErr != nil {
+				log.Printf("[tls] Auto-Renewal für %q übersprungen (Rate-Limit aktiv): %v", st.Name, rlErr)
+				m.setManagedError(st.ID, rlErr.Error())
+				continue
+			}
 		}
 		log.Printf("[tls] Auto-Renewal fällig für Zusatz-Zertifikat %q (%s, HasCert=%v, DaysLeft=%d)...",
 			st.Name, strings.Join(st.Domains, ","), st.HasCert, st.DaysLeft)

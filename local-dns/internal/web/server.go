@@ -229,6 +229,7 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/reports/weekly/preview", s.handleWeeklyReportPreview)
 	mux.HandleFunc("GET /blocked", s.handleBlockPage)
 	mux.HandleFunc("POST /api/unlock/request", s.handleRequestUnlock)
+	mux.HandleFunc("POST /api/unlock/direct", s.handleDirectUnlock)
 	mux.HandleFunc("GET /unlock/approve", s.handleApproveUnlockPage)
 	mux.HandleFunc("POST /unlock/approve", s.handleApproveUnlock)
 	mux.HandleFunc("GET /api/tls/rate-limit", s.handleGetTLSRateLimit)
