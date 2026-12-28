@@ -1,14 +1,16 @@
 package web
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
 
 func TestUnlockTokenSignVerifyAndSingleUse(t *testing.T) {
 	now := time.Now()
+	nonce := fmt.Sprintf("test-nonce-%d", now.UnixNano())
 	tok := signUnlockToken(unlockTokenPayload{
-		Nonce:    "test-nonce-1",
+		Nonce:    nonce,
 		Domain:   "example.com",
 		ClientIP: "192.168.12.50",
 		Minutes:  15,

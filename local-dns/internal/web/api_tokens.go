@@ -110,22 +110,20 @@ func (s *Server) validateBearerToken(r *http.Request) (present bool, ok bool, er
 	if reqScope == "" || !hasScope(matched.Scopes, reqScope) {
 		return true, false, fmt.Sprintf("API-Token hat keine Berechtigung für %s %s", r.Method, r.URL.Path)
 	}
-	// Update last_used_at asynchronously (best effort, throttled to avoid disk churn).
+	// Update last_used_at synchronously (throttled to once per minute to avoid disk churn).
 	now := time.Now().UTC()
 	if prev, perr := time.Parse(time.RFC3339, matched.LastUsedAt); perr != nil || now.Sub(prev) > time.Minute {
 		tokenID := matched.ID
 		ts := now.Format(time.RFC3339)
-		go func() {
-			_ = s.store.Update(func(c *config.Config) error {
-				for i := range c.Auth.APITokens {
-					if c.Auth.APITokens[i].ID == tokenID {
-						c.Auth.APITokens[i].LastUsedAt = ts
-						break
-					}
+		_ = s.store.Update(func(c *config.Config) error {
+			for i := range c.Auth.APITokens {
+				if c.Auth.APITokens[i].ID == tokenID {
+					c.Auth.APITokens[i].LastUsedAt = ts
+					break
 				}
-				return nil
-			})
-		}()
+			}
+			return nil
+		})
 	}
 	return true, true, ""
 }
