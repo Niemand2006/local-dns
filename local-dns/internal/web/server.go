@@ -229,6 +229,10 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/uptime/wol", s.handleSendWoL)
 	mux.HandleFunc("POST /api/reports/weekly/preview", s.handleWeeklyReportPreview)
 	mux.HandleFunc("GET /blocked", s.handleBlockPage)
+	mux.HandleFunc("GET /blockpage-ca.crt", s.handleDownloadBlockpageCA)
+	mux.HandleFunc("GET /api/blockpage/ca", s.handleGetBlockpageCA)
+	mux.HandleFunc("PUT /api/blockpage/ca", s.handleSetBlockpageCA)
+	mux.HandleFunc("POST /api/blockpage/ca/regenerate", s.handleRegenerateBlockpageCA)
 	mux.HandleFunc("POST /api/unlock/request", s.handleRequestUnlock)
 	mux.HandleFunc("POST /api/unlock/direct", s.handleDirectUnlock)
 	mux.HandleFunc("GET /unlock/approve", s.handleApproveUnlockPage)
@@ -457,13 +461,18 @@ func (s *Server) ApplyTLS(ctx context.Context) error {
 	var httpsLn net.Listener
 	var tlsCfg *tls.Config
 
-	if cfg.Enabled && s.tlsMgr != nil {
+	needBlockPageHTTPS := fullCfg.BlockMode == config.BlockModePage && fullCfg.BlockPageHTTPSCA && s.tlsMgr != nil
+	if (cfg.Enabled || needBlockPageHTTPS) && s.tlsMgr != nil {
+		httpsAddr := strings.TrimSpace(cfg.HTTPSAddr)
+		if httpsAddr == "" {
+			httpsAddr = ":443"
+		}
 		var err error
-		httpsLn, err = net.Listen("tcp", cfg.HTTPSAddr)
+		httpsLn, err = net.Listen("tcp", httpsAddr)
 		if err != nil {
 			s.httpsRunning = false
 			s.proxyHTTPRunning = false
-			s.httpsError = fmt.Sprintf("HTTPS-Port %s konnte nicht gebunden werden: %v", cfg.HTTPSAddr, err)
+			s.httpsError = fmt.Sprintf("HTTPS-Port %s konnte nicht gebunden werden: %v", httpsAddr, err)
 			return errors.New(s.httpsError)
 		}
 
@@ -496,6 +505,15 @@ func (s *Server) ApplyTLS(ctx context.Context) error {
 			if s.proxy != nil && s.proxy.CheckAndBlock(w, r) {
 				return
 			}
+			if isEffectiveClientPrivate(r) {
+				if s.maybeRedirectBlockedHost(w, r) {
+					return
+				}
+				if r.URL.Path == "/blocked" || r.URL.Path == "/unlock/approve" || r.URL.Path == "/api/unlock/request" || r.URL.Path == "/blockpage-ca.crt" {
+					s.handler.ServeHTTP(w, r)
+					return
+				}
+			}
 			if !s.canServeAdminOnPublicPort(r, cfg.Domain) {
 				http.NotFound(w, r)
 				return
@@ -503,7 +521,7 @@ func (s *Server) ApplyTLS(ctx context.Context) error {
 			s.handler.ServeHTTP(w, r)
 		})
 		httpsSrv = &http.Server{
-			Addr:              cfg.HTTPSAddr,
+			Addr:              httpsAddr,
 			Handler:           httpsHandler,
 			TLSConfig:         tlsCfg,
 			ReadHeaderTimeout: 10 * time.Second,
@@ -551,6 +569,9 @@ func (s *Server) ApplyTLS(ctx context.Context) error {
 
 		baseHTTPHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if s.proxy != nil && s.proxy.CheckAndBlock(w, r) {
+				return
+			}
+			if isEffectiveClientPrivate(r) && s.maybeRedirectBlockedHost(w, r) {
 				return
 			}
 			// Public port :80 must NEVER serve the Admin UI/API in cleartext HTTP.
@@ -2054,6 +2075,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"block_mode":                    cfg.BlockMode,
 		"block_page_ip":                 cfg.BlockPageIP,
 		"block_page_url":                cfg.BlockPageURL,
+		"block_page_https_ca":           cfg.BlockPageHTTPSCA,
 		"threat_detection_enabled":      cfg.ThreatDetectionEnabled,
 		"threat_auto_block":             cfg.ThreatAutoBlock,
 		"blocking_enabled":              cfg.BlockingEnabled,
@@ -2086,6 +2108,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		BlockMode                string   `json:"block_mode"`
 		BlockPageIP              *string  `json:"block_page_ip,omitempty"`
 		BlockPageURL             *string  `json:"block_page_url,omitempty"`
+		BlockPageHTTPSCA         *bool    `json:"block_page_https_ca,omitempty"`
 		ThreatDetectionEnabled   *bool    `json:"threat_detection_enabled,omitempty"`
 		ThreatAutoBlock          *bool    `json:"threat_auto_block,omitempty"`
 		BlockingEnabled          *bool    `json:"blocking_enabled,omitempty"`
@@ -2157,6 +2180,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	prevSnap := s.store.Snapshot()
 	prevRouter := prevSnap.RouterAddr
+	prevBlockMode := prevSnap.BlockMode
+	prevBlockPageHTTPSCA := prevSnap.BlockPageHTTPSCA
 	if body.ThreatAutoBlock != nil && *body.ThreatAutoBlock && !prevSnap.ThreatAutoBlock {
 		if !s.requireFeature(w, "threat_autoblock", "Threat Auto-Block") {
 			return
@@ -2174,6 +2199,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.BlockPageURL != nil {
 			c.BlockPageURL = strings.TrimSpace(*body.BlockPageURL)
+		}
+		if body.BlockPageHTTPSCA != nil {
+			c.BlockPageHTTPSCA = *body.BlockPageHTTPSCA
 		}
 		if body.ThreatDetectionEnabled != nil {
 			c.ThreatDetectionEnabled = *body.ThreatDetectionEnabled
@@ -2248,6 +2276,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if body.BlockPageIP != nil {
 		dnsserver.SetBlockPageIP(cfg.BlockPageIP)
 	}
+	if cfg.BlockMode != prevBlockMode || cfg.BlockPageHTTPSCA != prevBlockPageHTTPSCA {
+		_ = s.ApplyTLS(r.Context())
+	}
 	if s.querylog != nil {
 		s.querylog.SetRetentionDays(cfg.QueryLogRetentionDays)
 	}
@@ -2274,6 +2305,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		"block_mode":                    cfg.BlockMode,
 		"block_page_ip":                 cfg.BlockPageIP,
 		"block_page_url":                cfg.BlockPageURL,
+		"block_page_https_ca":           cfg.BlockPageHTTPSCA,
 		"threat_detection_enabled":      cfg.ThreatDetectionEnabled,
 		"threat_auto_block":             cfg.ThreatAutoBlock,
 		"blocking_enabled":              cfg.BlockingEnabled,

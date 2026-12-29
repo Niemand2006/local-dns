@@ -233,6 +233,7 @@ func (s *Server) maybeRedirectBlockedHost(w http.ResponseWriter, r *http.Request
 	p := r.URL.Path
 	if strings.HasPrefix(p, "/api/") ||
 		p == "/blocked" ||
+		p == "/blockpage-ca.crt" ||
 		p == "/unlock/approve" ||
 		strings.HasPrefix(p, "/setup/") ||
 		p == "/setup.js" ||

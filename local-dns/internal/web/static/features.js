@@ -1545,11 +1545,103 @@
     injectGroupEnhancements();
     enhanceScrollableTables();
     mountExtraCards();
+    mountBlockpageCACard();
     loadAPITokens();
     loadAuditLog();
     loadUpdateNodeVersions();
     refreshUpdaterExtras();
     mountMQTTCard();
+  }
+
+  function mountBlockpageCACard() {
+    const bpFields = document.getElementById("settings-blockpage-fields");
+    if (!bpFields || document.getElementById("blockpage-ca-box")) return;
+    const box = document.createElement("div");
+    box.id = "blockpage-ca-box";
+    box.style.marginTop = "12px";
+    box.style.padding = "12px";
+    box.style.borderRadius = "8px";
+    box.style.border = "1px solid var(--border, #2a354d)";
+    box.style.background = "rgba(15, 23, 42, 0.35)";
+    box.innerHTML = [
+      '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">',
+      '  <input type="checkbox" id="settings-blockpage-https-ca">',
+      '  <span>HTTPS-Sperrseite aktivieren (Lokale Blockpage-CA)</span>',
+      '</label>',
+      '<p class="muted" style="margin:6px 0 8px;font-size:12px">',
+      '  Signiert für gesperrte HTTPS-Domains dynamisch Zertifikate mit deiner lokalen Root-CA, damit die Sperrseite auch bei <code>https://</code> ohne Browser-Warnung erscheint (sobald die <code>.crt</code>-Datei einmalig auf dem Gerät installiert ist). Eigene LocalDNS-Domains bleiben unberührt.',
+      '</p>',
+      '<div id="blockpage-ca-status" class="muted" style="font-size:12px;margin-bottom:8px">Lade CA-Status…</div>',
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">',
+      '  <a class="btn btn-secondary btn-sm" id="btn-bp-ca-download" href="/blockpage-ca.crt" download="localdns-blockpage-ca.crt">CA-Zertifikat herunterladen (.crt)</a>',
+      '  <button type="button" class="btn btn-secondary btn-sm" id="btn-bp-ca-regen">CA neu erzeugen</button>',
+      '</div>',
+      '<details style="margin-top:8px;font-size:12px" class="muted">',
+      '  <summary style="cursor:pointer">Kurzanleitung: Zertifikat auf Geräten installieren</summary>',
+      '  <ul style="margin:6px 0 0 18px;padding:0;line-height:1.5">',
+      '    <li><strong>Windows:</strong> <code>.crt</code> öffnen → <em>Lokaler Computer</em> → <em>Vertrauenswürdige Stammzertifizierungsstellen</em>.</li>',
+      '    <li><strong>iPhone / iPad:</strong> Datei laden → Profil installieren → <em>Einstellungen → Allgemein → Info → Zertifikatsvertrauenseinstellungen</em> aktivieren.</li>',
+      '    <li><strong>Android:</strong> <em>Einstellungen → Sicherheit → Zertifikat installieren (CA-Zertifikat)</em>.</li>',
+      '  </ul>',
+      '</details>',
+    ].join("\n");
+    bpFields.appendChild(box);
+
+    const chk = box.querySelector("#settings-blockpage-https-ca");
+    const statusEl = box.querySelector("#blockpage-ca-status");
+    const regenBtn = box.querySelector("#btn-bp-ca-regen");
+
+    const loadStatus = async () => {
+      try {
+        const d = await apiFetch("/api/blockpage/ca");
+        chk.checked = Boolean(d.enabled);
+        const ca = d.ca || {};
+        const lines = [];
+        if (d.block_mode !== "page") {
+          lines.push('<span style="color:#f59e0b">Hinweis: Oben noch <strong>Blockierungs-Modus: Sperrseite (page)</strong> auswählen, damit die Umleitung aktiv wird.</span>');
+        }
+        if (ca.exists) {
+          lines.push(`CA aktiv: <strong>${esc(ca.subject || "LocalDNS Blockpage Root CA")}</strong> (gültig bis ${esc(ca.not_after || "-")})`);
+          if (ca.fingerprint_sha256) {
+            lines.push(`SHA-256: <code style="font-size:11px;word-break:break-all">${esc(ca.fingerprint_sha256)}</code>`);
+          }
+        } else {
+          lines.push("Noch keine CA erzeugt — wird beim Aktivieren oder Download automatisch erstellt.");
+        }
+        if (d.https_error) {
+          lines.push(`<span style="color:#f43f5e">${esc(d.https_error)}</span>`);
+        } else if (d.https_running) {
+          lines.push('<span style="color:#22c55e">HTTPS-Listener läuft</span>');
+        }
+        statusEl.innerHTML = lines.join("<br>");
+      } catch (err) {
+        statusEl.textContent = "CA-Status konnte nicht geladen werden: " + err.message;
+      }
+    };
+
+    chk.addEventListener("change", async () => {
+      try {
+        await apiFetch("/api/blockpage/ca", { method: "PUT", body: { enabled: chk.checked } });
+        notify(chk.checked ? "HTTPS-Sperrseite (Blockpage-CA) aktiviert" : "HTTPS-Sperrseite (Blockpage-CA) deaktiviert", "success");
+        loadStatus();
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+        loadStatus();
+      }
+    });
+
+    regenBtn.addEventListener("click", async () => {
+      if (!confirm("Blockpage-CA wirklich neu erzeugen? Bereits auf Geräten installierte alte CA-Zertifikate werden dadurch ungültig.")) return;
+      try {
+        await apiFetch("/api/blockpage/ca/regenerate", { method: "POST" });
+        notify("Neue Blockpage-CA erzeugt — bitte .crt auf den Geräten aktualisieren", "success");
+        loadStatus();
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+
+    loadStatus();
   }
 
   if (document.readyState === "loading") {

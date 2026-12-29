@@ -409,6 +409,14 @@ func (m *Manager) selectManagedOrPrimaryCert(hello *tls.ClientHelloInfo, snap co
 				}
 			}
 		}
+
+		// 3b. Optional Local Blockpage-CA: serve a dynamically signed leaf certificate for foreign/blocked SNIs
+		// without affecting any configured LocalDNS certificate domain above.
+		if snap.BlockMode == config.BlockModePage && snap.BlockPageHTTPSCA {
+			if leaf, err := m.GetBlockpageLeafCert(sni); err == nil {
+				return leaf, nil
+			}
+		}
 	}
 
 	// 4. Fallback to designated default cert, primary loaded cert, HTTP-01 autocert, or any loaded managed cert.

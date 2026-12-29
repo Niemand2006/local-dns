@@ -2,6 +2,7 @@ package tlsmanager
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -63,6 +64,12 @@ type Manager struct {
 	lastError     string
 	managed       map[string]*managedCertEntry
 	onCertUpdated func()
+
+	caMu      sync.Mutex
+	caCert    *x509.Certificate
+	caKey     crypto.Signer
+	caCertPEM []byte
+	leafCache map[string]*tls.Certificate
 }
 
 // SetOnCertUpdated registers a hook invoked after a certificate is obtained or renewed (used by Cluster Primary).
@@ -194,8 +201,12 @@ func (m *Manager) Reload() {
 // and all additional ManagedCertificates (explicit route binding -> exact SNI -> longest wildcard -> fallback).
 func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	snap := m.store.Snapshot()
-	if !snap.TLS.Enabled {
+	blockPageCA := snap.BlockMode == config.BlockModePage && snap.BlockPageHTTPSCA
+	if !snap.TLS.Enabled && !blockPageCA {
 		return nil, errors.New("HTTPS ist deaktiviert")
+	}
+	if !snap.TLS.Enabled && blockPageCA {
+		return m.GetBlockpageLeafCert(hello.ServerName)
 	}
 	return m.selectManagedOrPrimaryCert(hello, snap)
 }

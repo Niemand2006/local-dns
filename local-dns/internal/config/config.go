@@ -730,8 +730,9 @@ type Config struct {
 	BlockApplePrivateRelay   bool                 `json:"block_apple_private_relay"`
 	BlockDDR                 bool                 `json:"block_ddr"`
 	BlockPageEnabled         bool                 `json:"block_page_enabled,omitempty"`
-	BlockPageURL             string               `json:"block_page_url,omitempty"` // Public/LAN base URL used in approval links
-	BlockPageIP              string               `json:"block_page_ip,omitempty"`  // Optional IPv4 returned when block_mode == "page"
+	BlockPageURL             string               `json:"block_page_url,omitempty"`      // Public/LAN base URL used in approval links
+	BlockPageIP              string               `json:"block_page_ip,omitempty"`       // Optional IPv4 returned when block_mode == "page"
+	BlockPageHTTPSCA         bool                 `json:"block_page_https_ca,omitempty"` // Optional local Root-CA for HTTPS blockpage SNI certs
 	ThreatDetectionEnabled   bool                 `json:"threat_detection_enabled"`
 	ThreatAutoBlock          bool                 `json:"threat_auto_block"`
 	DNSACLEnabled            bool                 `json:"dns_acl_enabled"`
