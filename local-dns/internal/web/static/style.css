@@ -2615,6 +2615,14 @@ html, body {
 .table-wrap .data-table td.col-right {
   white-space: nowrap;
 }
+.table-wrap .query-table td.col-domain,
+.table-wrap .query-table td.col-answer,
+.table-wrap .query-table td.col-reason {
+  white-space: normal;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .table-scroll-bar {
   display: flex;
   align-items: center;
