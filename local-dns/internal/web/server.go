@@ -440,6 +440,41 @@ func (s *Server) ListenAndServe() error {
 	return err
 }
 
+// tlsErrorFilterWriter suppresses benign TLS handshake rejections caused by clients
+// without the local Blockpage-CA or browsers aborting blocked HTTPS requests.
+type tlsErrorFilterWriter struct {
+	out *log.Logger
+}
+
+func (w tlsErrorFilterWriter) Write(p []byte) (int, error) {
+	msg := string(p)
+	if strings.Contains(msg, "http: TLS handshake error") {
+		for _, benign := range []string{
+			"unknown certificate",
+			"bad certificate",
+			"certificate unknown",
+			"EOF",
+			"connection reset by peer",
+			"broken pipe",
+			"use of closed network connection",
+		} {
+			if strings.Contains(msg, benign) {
+				return len(p), nil
+			}
+		}
+	}
+	target := w.out
+	if target == nil {
+		target = log.Default()
+	}
+	_ = target.Output(2, strings.TrimSpace(msg))
+	return len(p), nil
+}
+
+func newFilteredHTTPSErrorLogger(out *log.Logger) *log.Logger {
+	return log.New(tlsErrorFilterWriter{out: out}, "", 0)
+}
+
 // ApplyTLS starts, reloads, or stops the HTTPS listener and shared HTTP (:80) listener
 // for Reverse Proxy, ACME HTTP-01 challenges, and HTTP->HTTPS redirects.
 func (s *Server) ApplyTLS(ctx context.Context) error {
@@ -524,6 +559,7 @@ func (s *Server) ApplyTLS(ctx context.Context) error {
 			Addr:              httpsAddr,
 			Handler:           httpsHandler,
 			TLSConfig:         tlsCfg,
+			ErrorLog:          newFilteredHTTPSErrorLogger(nil),
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    1 << 20,

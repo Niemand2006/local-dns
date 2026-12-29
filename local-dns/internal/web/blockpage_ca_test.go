@@ -1,8 +1,10 @@
 package web
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,5 +100,22 @@ func TestBlockpageCAAPIAndDownloadGuard(t *testing.T) {
 	srv.httpServer.Handler.ServeHTTP(recBlocked, reqBlocked)
 	if !strings.Contains(recBlocked.Body.String(), "blocked.example.com") {
 		t.Fatalf("expected blockpage for blocked.example.com, got status=%d body=%q", recBlocked.Code, recBlocked.Body.String())
+	}
+}
+
+func TestFilteredHTTPSErrorLogger(t *testing.T) {
+	var buf bytes.Buffer
+	dst := log.New(&buf, "", 0)
+	filtered := newFilteredHTTPSErrorLogger(dst)
+
+	filtered.Print("http: TLS handshake error from 192.168.12.104:56460: remote error: tls: unknown certificate")
+	filtered.Print("http: TLS handshake error from 192.168.12.104:56461: EOF")
+	if buf.Len() != 0 {
+		t.Fatalf("expected benign TLS handshake errors to be suppressed, got %q", buf.String())
+	}
+
+	filtered.Print("http: Accept error: too many open files")
+	if !strings.Contains(buf.String(), "too many open files") {
+		t.Fatalf("expected genuine server error to be forwarded, got %q", buf.String())
 	}
 }
