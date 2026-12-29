@@ -1562,7 +1562,7 @@
     card.id = "family-dashboard-card";
     card.style.marginTop = "16px";
     card.innerHTML = [
-      '<div class="card-header"><h3>Familien-Steuerung (/blocked)</h3><span class="badge badge-muted" id="fam-pending-badge">0 offen</span></div>',
+      '<div class="card-header"><h3>Familien-Steuerung (/blocked)</h3><div style="display:flex;gap:8px;align-items:center"><a href="/parent" class="btn btn-sm btn-secondary">📱 Eltern-Ansicht</a><span class="badge badge-muted" id="fam-pending-badge">0 offen</span></div></div>',
       '<div id="fam-pending-list" class="muted" style="font-size:13px;margin-bottom:14px">Lade offene Anfragen…</div>',
       '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px;margin-bottom:14px">',
       '  <div style="font-weight:600;font-size:13px;margin-bottom:8px">Familien-Auszeit (sperrt Gruppe sofort)</div>',

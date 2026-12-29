@@ -79,8 +79,9 @@ type compiledGroupPolicy struct {
 	bypassUntil         time.Time
 	focusUntil          time.Time
 	holidayUntil        time.Time
-	timeoutUntil        time.Time
-	timeoutReason       string
+	timeoutUntil          time.Time
+	timeoutReason         string
+	scheduleOverrideUntil time.Time
 	safeSearch          bool
 	youtubeRestricted   string
 	upstreams           []string
@@ -217,6 +218,11 @@ func (m *Manager) Rebuild() {
 			if tt, err := time.Parse(time.RFC3339, grp.TimeoutUntil); err == nil {
 				cg.timeoutUntil = tt
 				cg.timeoutReason = strings.TrimSpace(grp.TimeoutReason)
+			}
+		}
+		if grp.ScheduleOverrideUntil != "" {
+			if ot, err := time.Parse(time.RFC3339, grp.ScheduleOverrideUntil); err == nil {
+				cg.scheduleOverrideUntil = ot
 			}
 		}
 		for _, sid := range defaultFocusServiceIDs {
@@ -578,7 +584,8 @@ func (m *Manager) applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDom
 			decision.MatchedRule = "*"
 			continue
 		}
-		if !grp.schedule.IsActiveAt(now) {
+		scheduleOverridden := !grp.scheduleOverrideUntil.IsZero() && grp.scheduleOverrideUntil.After(now)
+		if !scheduleOverridden && !grp.schedule.IsActiveAt(now) {
 			continue
 		}
 		grpBypassed := grp.bypassBlocklists || (!grp.bypassUntil.IsZero() && grp.bypassUntil.After(now))

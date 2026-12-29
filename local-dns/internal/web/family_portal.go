@@ -86,19 +86,21 @@ func (s *Server) handleDecidePendingUnlock(w http.ResponseWriter, r *http.Reques
 	}
 	if st.Status != "pending" {
 		unlockMu.Unlock()
-		writeError(w, http.StatusConflict, "Anfrage wurde bereits bearbeitet")
+		writeError(w, http.StatusConflict, formatAlreadyDecidedMessage(st))
 		return
 	}
 	unlockUsed[id] = st.ExpiresAt
 	unlockMu.Unlock()
 
+	actor := s.currentActorLabel(r)
 	if action == "deny" {
-		s.denyUnlockNonce(id, reply)
+		s.denyUnlockNonce(id, reply, actor)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"status":  "denied",
-			"reply":   reply,
-			"message": "Anfrage wurde abgelehnt",
+			"ok":         true,
+			"status":     "denied",
+			"reply":      reply,
+			"decided_by": actor,
+			"message":    "Anfrage wurde abgelehnt",
 		})
 		return
 	}
@@ -117,7 +119,7 @@ func (s *Server) handleDecidePendingUnlock(w http.ResponseWriter, r *http.Reques
 		BudgetName:  st.BudgetName,
 		Minutes:     st.Minutes,
 	}
-	msg, err := s.approveUnlockPayload(r.Context(), p)
+	msg, err := s.approveUnlockPayload(r.Context(), p, actor)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return

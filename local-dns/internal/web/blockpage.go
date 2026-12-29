@@ -60,6 +60,8 @@ type unlockPendingState struct {
 	Reason       string    `json:"reason,omitempty"`
 	Minutes      int       `json:"minutes,omitempty"`
 	Reply        string    `json:"reply,omitempty"`
+	DecidedBy    string    `json:"decided_by,omitempty"`
+	DecidedAt    int64     `json:"decided_at,omitempty"`
 	CreatedAt    int64     `json:"created_at,omitempty"`
 	AllowedUntil int64     `json:"allowed_until,omitempty"`
 	ExpiresAt    time.Time `json:"-"`
@@ -851,6 +853,9 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		if !isAdmin && cfg.BlockPageParentPINHash != "" && canShowPortal {
 			headActions = `<button type="button" class="btn-ghost" id="pinToggleBtn" title="Mit Eltern-PIN direkt freischalten">🔑 PIN</button>` + headActions
 		}
+		if isAdmin {
+			headActions = `<a class="btn-ghost-link" href="/parent">📱 Eltern</a>` + headActions
+		}
 		fmt.Fprintf(&topCardHTML, `<section class="card portal-head">
 <div class="head-row">
   <div>
@@ -925,7 +930,17 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			// Schedule / bedtime transparency card.
 			var schedLines []string
 			for _, g := range cfg.Groups {
-				if !containsStringFold(activeTarget.GroupIDs, g.ID) || g.Schedule == nil || !g.Schedule.Enabled {
+				if !containsStringFold(activeTarget.GroupIDs, g.ID) {
+					continue
+				}
+				if g.ScheduleOverrideUntil != "" {
+					if ot, oerr := time.Parse(time.RFC3339, g.ScheduleOverrideUntil); oerr == nil && ot.After(now) {
+						schedLines = append(schedLines, fmt.Sprintf(`<div class="sched-row"><span>🌙 <strong>%s</strong></span><span class="badge badge-ok live-cd" data-exp-unix="%d">Ausnahme bis %s</span></div>`,
+							html.EscapeString(g.Name), ot.Unix(), html.EscapeString(ot.Local().Format("15:04"))))
+						continue
+					}
+				}
+				if g.Schedule == nil || !g.Schedule.Enabled {
 					continue
 				}
 				if g.Schedule.IsActiveAt(now) {
@@ -1894,10 +1909,57 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 
 // handleApproveUnlockPage serves GET /unlock/approve?token=... without consuming the token,
 // preventing Discord/Telegram/iOS link-preview bots from accidentally approving or burning the link.
+func formatAlreadyDecidedMessage(st unlockPendingState) string {
+	verb := "Genehmigt"
+	if st.Status == "denied" {
+		verb = "Abgelehnt"
+	}
+	who := st.DecidedBy
+	if who == "" {
+		who = "einem Elternteil"
+	}
+	when := ""
+	if st.DecidedAt > 0 {
+		when = " um " + time.Unix(st.DecidedAt, 0).Local().Format("15:04") + " Uhr"
+	}
+	msg := fmt.Sprintf("Bereits erledigt: %s von %s%s.", verb, who, when)
+	if st.Reply != "" {
+		msg += fmt.Sprintf(" Antwort: „%s“", st.Reply)
+	}
+	return msg
+}
+
+func (s *Server) currentActorLabel(r *http.Request) string {
+	if u, _, ok := s.auth.ValidateSessionWithRole(readSessionCookie(r)); ok && u != "" {
+		return u
+	}
+	return "Eltern-Link"
+}
+
 func (s *Server) handleApproveUnlockPage(w http.ResponseWriter, r *http.Request) {
 	tok := strings.TrimSpace(r.URL.Query().Get("token"))
 	p, err := peekUnlockToken(tok, time.Now())
 	if err != nil {
+		// Friendly status if another parent already decided this request.
+		if strings.Contains(err.Error(), "bereits verwendet") {
+			parts := strings.Split(tok, ".")
+			if len(parts) == 2 {
+				if raw, derr := base64.RawURLEncoding.DecodeString(parts[0]); derr == nil {
+					var peek unlockTokenPayload
+					if json.Unmarshal(raw, &peek) == nil && peek.Nonce != "" {
+						unlockMu.Lock()
+						st, ok := unlockPending[peek.Nonce]
+						unlockMu.Unlock()
+						if ok && (st.Status == "approved" || st.Status == "denied") {
+							w.Header().Set("Content-Type", "text/html; charset=utf-8")
+							w.Header().Set("Cache-Control", "no-store")
+							_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bereits erledigt</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:440px;width:100%%}h1{color:#38bdf8;margin-top:0}</style></head><body><div class="card"><h1>Bereits erledigt</h1><p>%s</p></div></body></html>`, html.EscapeString(formatAlreadyDecidedMessage(st)))
+							return
+						}
+					}
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusBadRequest)
@@ -1983,19 +2045,21 @@ button{width:100%%;padding:13px 16px;border:0;border-radius:10px;background:#10b
 	)
 }
 
-func (s *Server) denyUnlockNonce(nonce, reply string) {
+func (s *Server) denyUnlockNonce(nonce, reply, decidedBy string) {
 	now := time.Now()
 	unlockMu.Lock()
 	st := unlockPending[nonce]
 	st.ID = nonce
 	st.Status = "denied"
 	st.Reply = strings.TrimSpace(reply)
+	st.DecidedBy = decidedBy
+	st.DecidedAt = now.Unix()
 	st.ExpiresAt = now.Add(30 * time.Minute)
 	unlockPending[nonce] = st
 	unlockMu.Unlock()
 }
 
-func (s *Server) approveUnlockPayload(ctx context.Context, p unlockTokenPayload) (string, error) {
+func (s *Server) approveUnlockPayload(ctx context.Context, p unlockTokenPayload, decidedBy string) (string, error) {
 	minutes := p.Minutes
 	if minutes <= 0 {
 		minutes = 15
@@ -2013,6 +2077,8 @@ func (s *Server) approveUnlockPayload(ctx context.Context, p unlockTokenPayload)
 		st.Domain = dom
 		st.ServiceName = svcName
 		st.BudgetName = budName
+		st.DecidedBy = decidedBy
+		st.DecidedAt = now.Unix()
 		st.AllowedUntil = now.Add(time.Duration(minutes) * time.Minute).Unix()
 		st.ExpiresAt = now.Add(30 * time.Minute)
 		unlockPending[p.Nonce] = st
@@ -2074,8 +2140,9 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	actor := s.currentActorLabel(r)
 	if action == "deny" {
-		s.denyUnlockNonce(p.Nonce, reply)
+		s.denyUnlockNonce(p.Nonce, reply, actor)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		msg := "Die Anfrage wurde abgelehnt."
@@ -2086,7 +2153,7 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	msg, err := s.approveUnlockPayload(r.Context(), p)
+	msg, err := s.approveUnlockPayload(r.Context(), p, actor)
 	if err != nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")

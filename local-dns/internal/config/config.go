@@ -604,8 +604,9 @@ type Group struct {
 	BypassBlocklists  bool              `json:"bypass_blocklists"`
 	BypassUntil       string            `json:"bypass_until,omitempty"` // RFC3339 temporary pause timestamp for dashboard quick-toggle
 	FocusUntil          string            `json:"focus_until,omitempty"`    // RFC3339 temporary focus/study mode timestamp (blocks distractions)
-	TimeoutUntil        string            `json:"timeout_until,omitempty"`  // RFC3339 temporary full internet timeout timestamp (e.g. mealtime)
-	TimeoutReason       string            `json:"timeout_reason,omitempty"` // Optional label shown on /blocked during timeout
+	TimeoutUntil          string            `json:"timeout_until,omitempty"`           // RFC3339 temporary full internet timeout timestamp (e.g. mealtime)
+	TimeoutReason         string            `json:"timeout_reason,omitempty"`          // Optional label shown on /blocked during timeout
+	ScheduleOverrideUntil string            `json:"schedule_override_until,omitempty"` // RFC3339 one-time bedtime/schedule extension timestamp
 	SafeSearch        bool              `json:"safe_search"`
 	YouTubeRestricted string            `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
 	Upstreams           []string          `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
@@ -3379,8 +3380,9 @@ func cloneConfig(src Config) Config {
 			BypassBlocklists:  g.BypassBlocklists,
 			BypassUntil:       g.BypassUntil,
 			FocusUntil:        g.FocusUntil,
-			TimeoutUntil:      g.TimeoutUntil,
-			TimeoutReason:     g.TimeoutReason,
+			TimeoutUntil:          g.TimeoutUntil,
+			TimeoutReason:         g.TimeoutReason,
+			ScheduleOverrideUntil: g.ScheduleOverrideUntil,
 			SafeSearch:        g.SafeSearch,
 			YouTubeRestricted: g.YouTubeRestricted,
 			Upstreams:           append([]string(nil), g.Upstreams...),
