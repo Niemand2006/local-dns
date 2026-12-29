@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"local-dns/internal/config"
+	"local-dns/internal/license"
 	"local-dns/internal/uptime"
 )
 
@@ -43,6 +44,21 @@ func (s *Server) handleUpsertUptime(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Port <= 0 || body.Port > 65535 {
 		body.Port = 80
+	}
+	prevTargets := s.store.Snapshot().UptimeTargets
+	isExisting := false
+	if body.ID != "" {
+		for _, t := range prevTargets {
+			if t.ID == body.ID {
+				isExisting = true
+				break
+			}
+		}
+	}
+	if !isExisting {
+		if !s.requireLimit(w, len(prevTargets), license.FreeMaxUptimeTargets, "Uptime-Monitor-Hosts") {
+			return
+		}
 	}
 	if body.ID == "" {
 		body.ID = fmt.Sprintf("up-%d", time.Now().UnixNano())

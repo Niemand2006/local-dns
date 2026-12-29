@@ -21,6 +21,7 @@ import (
 	"local-dns/internal/blocklist"
 	"local-dns/internal/cluster"
 	"local-dns/internal/config"
+	"local-dns/internal/license"
 	"local-dns/internal/devices"
 	"local-dns/internal/dnsserver"
 	"local-dns/internal/dyndns"
@@ -984,6 +985,9 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	validServices := filterValidServiceIDs(body.BlockedServices)
+	if !s.requireLimit(w, len(s.store.Snapshot().Groups), license.FreeMaxGroups, "Gerätegruppen") {
+		return
+	}
 	var created config.Group
 
 	err := s.store.Update(func(c *config.Config) error {
@@ -1064,6 +1068,34 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	validServices := filterValidServiceIDs(body.BlockedServices)
+	var normUp []string
+	for _, raw := range body.Upstreams {
+		if u := strings.TrimSpace(raw); u != "" {
+			normUp = append(normUp, u)
+		}
+	}
+	if len(normUp) > 0 {
+		sameUpstreams := false
+		for _, g := range s.store.Snapshot().Groups {
+			if g.ID == id {
+				if len(g.Upstreams) == len(normUp) {
+					sameUpstreams = true
+					for i := range normUp {
+						if g.Upstreams[i] != normUp[i] {
+							sameUpstreams = false
+							break
+						}
+					}
+				}
+				break
+			}
+		}
+		if !sameUpstreams {
+			if !s.requireFeature(w, "group_upstreams", "Eigene Gruppen-Upstreams") {
+				return
+			}
+		}
+	}
 
 	err := s.store.Update(func(c *config.Config) error {
 		for i := range c.Groups {
@@ -1076,12 +1108,6 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 				c.Groups[i].BypassBlocklists = body.BypassBlocklists
 				c.Groups[i].SafeSearch = body.SafeSearch
 				c.Groups[i].YouTubeRestricted = config.NormalizeYouTubeRestrict(body.YouTubeRestricted)
-				var normUp []string
-				for _, raw := range body.Upstreams {
-					if u := strings.TrimSpace(raw); u != "" {
-						normUp = append(normUp, u)
-					}
-				}
 				c.Groups[i].Upstreams = normUp
 				c.Groups[i].Schedule = body.Schedule
 				if body.TimeBudgets != nil {
@@ -1118,6 +1144,9 @@ func (s *Server) handleSetGroupFocus(w http.ResponseWriter, r *http.Request) {
 	}
 	focusUntil := ""
 	if body.Minutes > 0 {
+		if !s.requireFeature(w, "focus_mode", "Fokus-/Lernmodus") {
+			return
+		}
 		if body.Minutes > 24*60 {
 			body.Minutes = 24 * 60
 		}
@@ -2126,7 +2155,13 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	prevRouter := s.store.Snapshot().RouterAddr
+	prevSnap := s.store.Snapshot()
+	prevRouter := prevSnap.RouterAddr
+	if body.ThreatAutoBlock != nil && *body.ThreatAutoBlock && !prevSnap.ThreatAutoBlock {
+		if !s.requireFeature(w, "threat_autoblock", "Threat Auto-Block") {
+			return
+		}
+	}
 
 	if err := s.store.Update(func(c *config.Config) error {
 		c.Upstreams = normalized
@@ -3158,10 +3193,12 @@ func (s *Server) handleUpsertTLSDeployTarget(w http.ResponseWriter, r *http.Requ
 	body.CertID = strings.TrimSpace(body.CertID)
 
 	prevTargets := s.store.Snapshot().TLS.DeployTargets
+	isExisting := false
 	// Preserve existing password and history when editing an existing target without typing a new password.
 	if body.ID != "" {
 		for _, existing := range prevTargets {
 			if existing.ID == body.ID {
+				isExisting = true
 				if body.Password == "" {
 					body.Password = existing.Password
 				}
@@ -3187,6 +3224,12 @@ func (s *Server) handleUpsertTLSDeployTarget(w http.ResponseWriter, r *http.Requ
 	if err := config.ValidateDeployTarget(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	if !isExisting {
+		if !s.requireLimit(w, len(prevTargets), license.FreeMaxDeployTargets, "Auto-Deploy-Ziele") {
+			return
+		}
 	}
 
 	if err := s.store.Update(func(c *config.Config) error {

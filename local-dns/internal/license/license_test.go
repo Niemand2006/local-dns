@@ -107,14 +107,45 @@ func TestRejectTamperedWrongKeyAndMalformed(t *testing.T) {
 	}
 }
 
-func TestEvaluateSoftStartHasFeature(t *testing.T) {
+func TestEvaluateEnforcedDefault(t *testing.T) {
 	t.Setenv("LOCALDNS_LICENSE_PUBKEY", "")
 	st := Evaluate("", time.Now())
-	if st.Enforced {
-		t.Fatal("expected Sanfter Start (Enforced=false)")
+	if !st.Enforced {
+		t.Fatal("expected Enforced=true by default")
 	}
-	if !st.HasFeature("cluster_sync") || !st.HasFeature("anything") {
-		t.Fatal("expected HasFeature to return true when Enforced=false")
+	if !st.PublicKeyConfigured {
+		t.Fatal("expected embedded defaultPublicKeyHex to be configured")
+	}
+	if st.HasFeature("cluster_sync") || st.HasFeature("anything") {
+		t.Fatal("expected HasFeature to return false in Free mode when Enforced=true")
+	}
+	if !st.WithinLimit(0, FreeMaxCerts) {
+		t.Fatal("expected WithinLimit(0, 1) to be true in Free mode")
+	}
+	if st.WithinLimit(1, FreeMaxCerts) {
+		t.Fatal("expected WithinLimit(1, 1) to be false in Free mode")
+	}
+
+	pub, priv := mustKeypair(t)
+	features, limits := DefaultTierFeatures(TierPro)
+	key, err := Sign(Claims{
+		ID:       "LIC-PRO-CHECK",
+		Tier:     TierPro,
+		Features: features,
+		Limits:   limits,
+	}, priv)
+	if err != nil {
+		t.Fatalf("Sign pro failed: %v", err)
+	}
+	proSt, err := VerifyWithPublicKey(key, pub, time.Now())
+	if err != nil {
+		t.Fatalf("VerifyWithPublicKey pro failed: %v", err)
+	}
+	if !proSt.WithinLimit(10, 1) {
+		t.Fatal("expected active Pro status to bypass Free limits")
+	}
+	if !proSt.HasFeature("threat_autoblock") {
+		t.Fatal("expected Pro tier default features to include threat_autoblock")
 	}
 }
 

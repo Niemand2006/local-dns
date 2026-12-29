@@ -1026,18 +1026,26 @@
         refreshTOTP();
       }
 
-      // 4b. Settings: Offline-Lizenzkey (Ed25519 — Sanfter Start)
+      // 4b. Settings: Offline-Lizenzkey (Ed25519)
       if (settingsView && !document.getElementById("license-settings-card")) {
         const lCard = document.createElement("article");
         lCard.className = "card";
         lCard.id = "license-settings-card";
         lCard.style.marginTop = "16px";
-        lCard.innerHTML = '<div class="card-header"><h3>Lizenz (Offline-Key)</h3><span class="badge badge-muted" id="lic-tier-badge">Free</span></div><p class="muted card-desc">Offline Ed25519-Lizenzprüfung — kein Lizenzserver, kein Phone-Home. <strong>Sanfter Start aktiv:</strong> Alle Funktionen sind aktuell frei nutzbar.</p><div id="lic-status-box" class="muted" style="margin-bottom:10px;font-size:13px">Lade Lizenzstatus…</div><div class="field"><label for="license-key-input">Offline-Lizenzkey (<code>LDNS1.…</code>)</label><textarea id="license-key-input" rows="2" placeholder="LDNS1.eyJ…"></textarea></div><div class="field-actions" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary" id="btn-lic-save">Lizenzkey aktivieren</button><button type="button" class="btn btn-danger hidden" id="btn-lic-delete">Lizenz entfernen</button><a id="btn-lic-buy" class="btn btn-secondary hidden" target="_blank" rel="noopener noreferrer">Pro-Key holen</a></div>';
+        lCard.innerHTML = '<div class="card-header"><h3>Lizenz (Offline-Key)</h3><span class="badge badge-muted" id="lic-tier-badge">Free</span></div><p class="muted card-desc" id="lic-desc">Offline Ed25519-Lizenzprüfung — kein Lizenzserver, kein Phone-Home.</p><div id="lic-status-box" class="muted" style="margin-bottom:10px;font-size:13px">Lade Lizenzstatus…</div><div class="field"><label for="license-key-input">Offline-Lizenzkey (<code>LDNS1.…</code>)</label><textarea id="license-key-input" rows="2" placeholder="LDNS1.eyJ…"></textarea></div><div class="field-actions" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary" id="btn-lic-save">Lizenzkey aktivieren</button><button type="button" class="btn btn-danger hidden" id="btn-lic-delete">Lizenz entfernen</button><a id="btn-lic-buy" class="btn btn-secondary hidden" target="_blank" rel="noopener noreferrer">Pro-Key holen</a></div>';
         settingsView.appendChild(lCard);
         const loadLicense = async () => {
           try {
             const d = await apiFetch("/api/license");
             const st = d.status || {};
+            const descEl = document.getElementById("lic-desc");
+            if (descEl) {
+              if (st.enforced && !st.active) {
+                descEl.innerHTML = 'Offline Ed25519-Lizenzprüfung — kein Lizenzserver, kein Phone-Home. <strong>Free-Modus aktiv:</strong> max. 1 TLS-Zertifikat, 1 Auto-Deploy-Ziel, 2 Gruppen, 3 Uptime-Hosts. Pro schaltet Cluster, MQTT, Fokus-Modus, Gruppen-Upstreams, Threat Auto-Block und unbegrenzte Einträge frei.';
+              } else {
+                descEl.textContent = 'Offline Ed25519-Lizenzprüfung — kein Lizenzserver, kein Phone-Home.';
+              }
+            }
             const badge = document.getElementById("lic-tier-badge");
             const isOwner = Boolean(st.active && (st.is_owner || st.tier === "owner"));
             const tierLabel = isOwner ? "Owner" : (st.tier === "business" ? "Business" : (st.tier === "pro" ? "Pro" : "Free"));
@@ -1060,7 +1068,7 @@
             } else if (!st.public_key_configured) {
               lines.push('Public Key noch nicht hinterlegt — lokal per <code>go run ./cmd/keygen init</code> erzeugen und per <code>LOCALDNS_LICENSE_PUBKEY</code> oder Build-Flag einbinden.');
             } else {
-              lines.push("Kein Lizenzkey hinterlegt (Free-Modus, Sanfter Start aktiv).");
+              lines.push(st.enforced ? "Kein Lizenzkey hinterlegt (Free-Modus mit aktiver Lizenzprüfung)." : "Kein Lizenzkey hinterlegt (Free-Modus).");
             }
             document.getElementById("lic-status-box").innerHTML = lines.join("<br>");
             document.getElementById("btn-lic-delete").classList.toggle("hidden", !d.has_key);

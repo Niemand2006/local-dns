@@ -141,6 +141,11 @@ func (s *Server) handleUpdateCluster(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if cand.Role != config.ClusterRoleStandalone {
+		if !s.requireFeature(w, "cluster_sync", "Multi-Site-Cluster") {
+			return
+		}
+	}
 
 	if err := s.store.Update(func(c *config.Config) error {
 		c.Cluster = cand

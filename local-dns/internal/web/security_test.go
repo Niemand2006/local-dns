@@ -3,6 +3,9 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -20,6 +23,7 @@ import (
 	"local-dns/internal/devices"
 	"local-dns/internal/dnsserver"
 	"local-dns/internal/hetznerdns"
+	"local-dns/internal/license"
 	"local-dns/internal/mikrotik"
 	"local-dns/internal/notify"
 	"local-dns/internal/proxy"
@@ -32,6 +36,28 @@ func newTestServer(t *testing.T) (*Server, *config.Store) {
 	store, err := config.Load(filepath.Join(t.TempDir(), "config.json"))
 	if err != nil {
 		t.Fatalf("load config: %v", err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate test license keypair: %v", err)
+	}
+	t.Setenv("LOCALDNS_LICENSE_PUBKEY", hex.EncodeToString(pub))
+	features, limits := license.DefaultTierFeatures(license.TierOwner)
+	ownerKey, err := license.Sign(license.Claims{
+		ID:       "TEST-OWNER",
+		Tier:     license.TierOwner,
+		Email:    "test-owner@local",
+		Features: features,
+		Limits:   limits,
+	}, priv)
+	if err != nil {
+		t.Fatalf("sign test owner license: %v", err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.LicenseKey = ownerKey
+		return nil
+	}); err != nil {
+		t.Fatalf("store test owner license: %v", err)
 	}
 	bl := blocklist.NewManager(store)
 	devMgr := devices.NewManager(store)

@@ -30,6 +30,8 @@ func main() {
 		err = runUI(os.Args[2:])
 	case "init":
 		err = runInit(os.Args[2:])
+	case "pubkey":
+		err = runPubKey(os.Args[2:])
 	case "sign":
 		err = runSign(os.Args[2:])
 	case "batch":
@@ -50,6 +52,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, `Verwendung:
   keygen ui     [-addr 127.0.0.1:8787] [-key license-private.key] [-no-open]
   keygen init   [-out license-private.key] [-force]
+  keygen pubkey -key license-private.key
   keygen sign   -key license-private.key [-tier owner|pro|business] [-email ...] [-id ...] [-expires YYYY-MM-DD] [-features a,b]
   keygen batch  -key license-private.key [-tier owner|pro|business] [-count 500] [-prefix LDNS] [-expires YYYY-MM-DD] [-out license-keys-pro.txt]
   keygen verify -pub <64-hex-chars> -license <LDNS1...>`)
@@ -82,6 +85,21 @@ func runInit(args []string) error {
 	fmt.Printf("  go build -ldflags \"-X local-dns/internal/license.defaultPublicKeyHex=%s\" .\n", pubHex)
 	fmt.Println("Oder zur Laufzeit per Umgebungsvariable:")
 	fmt.Printf("  LOCALDNS_LICENSE_PUBKEY=%s\n", pubHex)
+	return nil
+}
+
+func runPubKey(args []string) error {
+	fs := flag.NewFlagSet("pubkey", flag.ContinueOnError)
+	keyPath := fs.String("key", "license-private.key", "Pfad zum Ed25519 Private Key")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	priv, err := loadPrivateKey(*keyPath)
+	if err != nil {
+		return err
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	fmt.Println(hex.EncodeToString(pub))
 	return nil
 }
 

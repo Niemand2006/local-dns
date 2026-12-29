@@ -23,13 +23,19 @@ const (
 	TierBusiness = "business"
 	TierOwner    = "owner"
 
+	// Free-tier numeric limits when license enforcement is active.
+	FreeMaxCerts         = 1
+	FreeMaxDeployTargets = 1
+	FreeMaxGroups        = 2
+	FreeMaxUptimeTargets = 3
+
 	// GracePeriod allows timed licenses to keep working for 14 days after expiry so DNS never drops abruptly.
 	GracePeriod = 14 * 24 * time.Hour
 )
 
 // defaultPublicKeyHex can be embedded at build time via:
 // -ldflags "-X local-dns/internal/license.defaultPublicKeyHex=<64-hex-chars>"
-var defaultPublicKeyHex = ""
+var defaultPublicKeyHex = "155bc2d5152921a602b0dc0356d1ccbdef7987dc3cb54af20eac56a127c1e3fa"
 
 // Limits holds optional numeric quotas carried inside a license key (-1 = unlimited).
 type Limits struct {
@@ -127,6 +133,7 @@ func DefaultTierFeatures(tier string) ([]string, Limits) {
 				"mqtt",
 				"group_upstreams",
 				"focus_mode",
+				"threat_autoblock",
 				"offsite_backup",
 				"android_pro",
 			}, Limits{
@@ -186,7 +193,7 @@ func parseExpiry(raw string) (time.Time, bool, error) {
 func VerifyWithPublicKey(rawKey string, pub ed25519.PublicKey, now time.Time) (Status, error) {
 	st := Status{
 		Tier:                TierFree,
-		Enforced:            false,
+		Enforced:            true,
 		PublicKeyConfigured: len(pub) == ed25519.PublicKeySize,
 		KeyPresent:          strings.TrimSpace(rawKey) != "",
 	}
@@ -282,14 +289,14 @@ func VerifyWithPublicKey(rawKey string, pub ed25519.PublicKey, now time.Time) (S
 }
 
 // Evaluate checks rawKey using the currently configured Ed25519 public key.
-// Enforced is intentionally false in "Sanfter Start" mode so no feature is ever locked yet.
+// Enforcement is active: Pro/Business/Owner features and limits require a valid license key.
 func Evaluate(rawKey string, now time.Time) Status {
 	pub, hasPub := ActivePublicKey()
 	trimmed := strings.TrimSpace(rawKey)
 	if trimmed == "" {
 		return Status{
 			Tier:                TierFree,
-			Enforced:            false,
+			Enforced:            true,
 			PublicKeyConfigured: hasPub,
 			KeyPresent:          false,
 		}
@@ -297,19 +304,19 @@ func Evaluate(rawKey string, now time.Time) Status {
 	if !hasPub {
 		return Status{
 			Tier:                TierFree,
-			Enforced:            false,
+			Enforced:            true,
 			PublicKeyConfigured: false,
 			KeyPresent:          true,
 			Error:               "Kein Public Key konfiguriert (LOCALDNS_LICENSE_PUBKEY oder keygen init)",
 		}
 	}
 	st, _ := VerifyWithPublicKey(trimmed, pub, now)
-	st.Enforced = false
+	st.Enforced = true
 	return st
 }
 
 // HasFeature reports whether the named feature is unlocked under this license status.
-// When Enforced is false (Sanfter Start), all features return true.
+// When Enforced is false, all features return true.
 func (s Status) HasFeature(feature string) bool {
 	if !s.Enforced {
 		return true
@@ -331,9 +338,12 @@ func (s Status) HasFeature(feature string) bool {
 }
 
 // WithinLimit reports whether currentCount is allowed under freeLimit or the active license.
-// Owners and unenforced (Sanfter Start) installations are never restricted.
+// Active Pro, Business, and Owner licenses bypass Free-tier limits.
 func (s Status) WithinLimit(currentCount, freeLimit int) bool {
-	if !s.Enforced || (s.Active && (s.IsOwner || s.Tier == TierOwner)) || freeLimit <= 0 {
+	if !s.Enforced || freeLimit <= 0 {
+		return true
+	}
+	if s.Active && (s.IsOwner || s.Tier == TierOwner || s.Tier == TierBusiness || s.Tier == TierPro) {
 		return true
 	}
 	return currentCount < freeLimit

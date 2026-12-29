@@ -118,6 +118,11 @@ func (s *Server) handleUpdateMQTT(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if cand.Enabled {
+		if !s.requireFeature(w, "mqtt", "Home Assistant MQTT") {
+			return
+		}
+	}
 	if err := s.store.Update(func(c *config.Config) error {
 		c.MQTT = cand
 		return nil

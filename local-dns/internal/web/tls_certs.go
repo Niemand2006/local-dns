@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"local-dns/internal/config"
+	"local-dns/internal/license"
 	"local-dns/internal/tlsmanager"
 )
 
@@ -136,9 +137,11 @@ func (s *Server) handleUpsertTLSCertificate(w http.ResponseWriter, r *http.Reque
 	snap := s.store.Snapshot().TLS
 	mc := body.ManagedCertificate
 	mc.ID = strings.TrimSpace(mc.ID)
+	isExisting := false
 	if mc.ID != "" {
 		for _, existing := range snap.Certificates {
 			if existing.ID == mc.ID {
+				isExisting = true
 				if mc.DNSToken == "" && !body.ClearToken {
 					mc.DNSToken = existing.DNSToken
 				}
@@ -150,6 +153,12 @@ func (s *Server) handleUpsertTLSCertificate(w http.ResponseWriter, r *http.Reque
 	if err := config.ValidateManagedCertificate(&mc, snap); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	if !isExisting {
+		if !s.requireLimit(w, len(snap.Certificates), license.FreeMaxCerts, "Multi-Zertifikate") {
+			return
+		}
 	}
 
 	if err := s.store.Update(func(c *config.Config) error {

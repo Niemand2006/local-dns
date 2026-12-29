@@ -37,7 +37,7 @@ go run ./packaging/mkdeb -version X.Y.Z # Linux .deb + .tar.gz Releases bauen
 | `internal/proxy/` | IP-Schutz-Schicht für DoH (`:443`) & DoT (`:853`): Einstiegspunkt (`proxy.go`), Rate-Limit/Auto-Ban (`fail2ban.go`), GeoIP (`geoip.go`), IP-Firewall/IPv64-Blocklisten (`ipblocklist.go`) |
 | `internal/tlsmanager/` | TLS/ACME-Manager & Auto-Renew (`manager.go`), Multi-Zertifikat-Manager mit SNI/Auto-Renew/Cluster-Sync (`multi.go`), 7-Tage-LE-Rate-Limit-Schutz (`ratelimit.go`), DNS-01-Challenge (`dns01.go`), DNS-Provider Cloudflare/DuckDNS/Hetzner/Webhook (`providers.go`), PKCS#12-Exporter (`pkcs12.go`), 1-Klick-/Auto-Deploy mit Retry-Queue, Wartungsfenster, Historie, Dry-Run & HMAC-Webhook-Templates (`deploy.go`), UniFi SSH (`deploy_unifi.go`) & SSH/Linux, Unraid, QNAP, pfSense, NPM, Portainer (`deploy_targets.go`) |
 | `internal/uptime/` | TCP-Erreichbarkeits-/Uptime-Monitor & Zero-Dependency Wake-on-LAN Magic-Packet-Sender (`monitor.go`) |
-| `internal/license/` | Offline-Ed25519-Lizenzkey-Prüfung (`LDNS1.*`, Lifetime & Kulanzzeit, Feature-Flags, `Sanfter Start`-Modus `license.go`) |
+| `internal/license/` | Offline-Ed25519-Lizenzkey-Prüfung (`LDNS1.*`, eingebetteter Public Key, aktive Enforcement-Prüfung für Pro-Features & Free-Limits, Lifetime & Kulanzzeit `license.go`) |
 | `internal/mqtt/` | Zero-Dependency MQTT 3.1.1 Client für Home Assistant Auto-Discovery, Live-Sensoren & Ad-Blocking-Schalter (`client.go`) |
 | `internal/dyndns/` | Eingebauter DynDNS-Updater inkl. Smart-Failover-Trigger (`updater.go`) |
 | `internal/hetznerdns/` | Hetzner DNS-API-Client (Cloud Console `api.hetzner.cloud/v1` & Legacy `dns.hetzner.com`) für Zonen- & Record-CRUD (`client.go`) |
