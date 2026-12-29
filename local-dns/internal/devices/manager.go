@@ -222,7 +222,16 @@ func (m *Manager) Rebuild() {
 			}
 		}
 
+		hasYTMain, hasYTFull, hasYTKids := false, false, false
 		for _, svcID := range grp.BlockedServices {
+			switch strings.ToLower(strings.TrimSpace(svcID)) {
+			case "youtube_main":
+				hasYTMain = true
+			case "youtube":
+				hasYTFull = true
+			case "youtube_kids":
+				hasYTKids = true
+			}
 			svc, ok := ServiceByID(svcID)
 			if !ok {
 				continue
@@ -236,6 +245,11 @@ func (m *Manager) Rebuild() {
 					}
 				}
 			}
+		}
+		if hasYTMain && !hasYTFull && !hasYTKids {
+			allowReason := fmt.Sprintf("Gruppe \"%s\" · YouTube Kids bleibt frei", grp.Name)
+			cg.allowedDomains["kids.youtube.com"] = allowReason
+			cg.allowedDomains["youtubekids.com"] = allowReason
 		}
 
 		for _, d := range grp.CustomBlocked {

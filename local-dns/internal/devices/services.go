@@ -11,11 +11,28 @@ type Service struct {
 var serviceCatalog = []Service{
 	{
 		ID:       "youtube",
-		Name:     "YouTube",
+		Name:     "YouTube (komplett)",
 		Category: "Streaming",
 		Domains: []string{
-			"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com",
-			"yt3.ggpht.com", "youtube-nocookie.com", "youtubei.googleapis.com",
+			"youtube.com", "youtube.de", "youtu.be", "googlevideo.com", "ytimg.com",
+			"yt3.ggpht.com", "youtube-nocookie.com", "youtubei.googleapis.com", "youtubekids.com",
+		},
+	},
+	{
+		ID:       "youtube_main",
+		Name:     "YouTube (nur normal — Kids bleibt frei)",
+		Category: "Streaming",
+		Domains: []string{
+			"youtube.com", "youtube.de", "youtu.be", "youtube-nocookie.com",
+			"music.youtube.com", "tv.youtube.com", "gaming.youtube.com",
+		},
+	},
+	{
+		ID:       "youtube_kids",
+		Name:     "YouTube Kids",
+		Category: "Streaming",
+		Domains: []string{
+			"youtubekids.com", "kids.youtube.com",
 		},
 	},
 	{

@@ -900,11 +900,13 @@ func DefaultConfig() Config {
 		ConditionalForwards: []ConditionalForward{},
 		Groups: []Group{
 			{
-				ID:              "kinder",
-				Name:            "Kinder",
-				Description:     "Beispielgruppe: Social-Media-Dienste für Kinder-Geräte deaktivieren.",
-				BlockedServices: []string{"tiktok", "snapchat", "reddit"},
-				CustomBlocked:   []string{},
+				ID:                "kinder",
+				Name:              "Kinder",
+				Description:       "Beispielgruppe für Kinder: Social Media & normales YouTube gesperrt, YouTube Kids bleibt frei.",
+				BlockedServices:   []string{"tiktok", "snapchat", "reddit", "youtube_main"},
+				CustomBlocked:     []string{},
+				SafeSearch:        true,
+				YouTubeRestricted: YouTubeRestrictStrict,
 			},
 			{
 				ID:              "fokus",

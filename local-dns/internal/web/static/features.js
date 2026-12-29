@@ -1577,7 +1577,7 @@
       '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px">',
       '  <div style="font-weight:600;font-size:13px;margin-bottom:8px">Zeit-Gutscheine (Codes für /blocked)</div>',
       '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">',
-      '    <select id="fam-voucher-svc"><option value="youtube">YouTube</option><option value="tiktok">TikTok</option><option value="instagram">Instagram</option><option value="roblox">Roblox</option><option value="minecraft">Minecraft</option><option value="netflix">Netflix</option><option value="twitch">Twitch</option></select>',
+      '    <select id="fam-voucher-svc"><option value="youtube">YouTube (komplett)</option><option value="youtube_main">YouTube (normal)</option><option value="youtube_kids">YouTube Kids</option><option value="tiktok">TikTok</option><option value="instagram">Instagram</option><option value="roblox">Roblox</option><option value="minecraft">Minecraft</option><option value="netflix">Netflix</option><option value="twitch">Twitch</option></select>',
       '    <select id="fam-voucher-min"><option value="15">+15 Min.</option><option value="30" selected>+30 Min.</option><option value="60">+60 Min.</option><option value="120">+2 Std.</option></select>',
       '    <button type="button" class="btn btn-sm btn-primary" id="btn-fam-voucher-create">Gutschein erstellen</button>',
       '  </div>',

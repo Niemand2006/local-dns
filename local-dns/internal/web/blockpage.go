@@ -548,8 +548,10 @@ func (s *Server) applyDomainAllow(ctx context.Context, domain, targetMAC, client
 
 func serviceTileIcon(id string) string {
 	switch strings.ToLower(strings.TrimSpace(id)) {
-	case "youtube", "youtube_music":
+	case "youtube", "youtube_main", "youtube_music":
 		return "📺"
+	case "youtube_kids":
+		return "🧸"
 	case "tiktok":
 		return "🎵"
 	case "instagram", "facebook", "snapchat", "threads", "twitter", "x", "pinterest":

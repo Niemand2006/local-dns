@@ -213,3 +213,60 @@ func TestSafeSearchAndYouTubeRestrictedPerGroup(t *testing.T) {
 		t.Fatalf("expected no rewrite for adult device, got %+v", decAdult)
 	}
 }
+
+func TestYouTubeMainVsKidsAndFull(t *testing.T) {
+	store, err := config.Load(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.Groups = []config.Group{
+			{ID: "yt-main-only", Name: "Nur Kids", BlockedServices: []string{"youtube_main"}},
+			{ID: "yt-kids-only", Name: "Ohne Kids", BlockedServices: []string{"youtube_kids"}},
+			{ID: "yt-full", Name: "YT Komplett Aus", BlockedServices: []string{"youtube"}},
+		}
+		c.Devices = []config.Device{
+			{MAC: "aa:bb:cc:dd:ee:11", Name: "MainBlocked", GroupIDs: []string{"yt-main-only"}},
+			{MAC: "aa:bb:cc:dd:ee:22", Name: "KidsBlocked", GroupIDs: []string{"yt-kids-only"}},
+			{MAC: "aa:bb:cc:dd:ee:33", Name: "FullBlocked", GroupIDs: []string{"yt-full"}},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(store)
+	mgr.Rebuild()
+	mgr.SetARPEntryForTest("192.168.1.11", "aa:bb:cc:dd:ee:11")
+	mgr.SetARPEntryForTest("192.168.1.22", "aa:bb:cc:dd:ee:22")
+	mgr.SetARPEntryForTest("192.168.1.33", "aa:bb:cc:dd:ee:33")
+
+	// youtube_main blocks regular YouTube but keeps YouTube Kids and shared video CDNs allowed.
+	for _, dom := range []string{"www.youtube.com", "m.youtube.com", "youtube.de", "youtu.be"} {
+		if !mgr.Evaluate("192.168.1.11", dom).Blocked {
+			t.Fatalf("expected youtube_main to block %s", dom)
+		}
+	}
+	for _, dom := range []string{"youtubekids.com", "www.youtubekids.com", "kids.youtube.com", "googlevideo.com", "ytimg.com"} {
+		if mgr.Evaluate("192.168.1.11", dom).Blocked {
+			t.Fatalf("expected youtube_main to allow %s", dom)
+		}
+	}
+
+	// youtube_kids blocks YouTube Kids only.
+	for _, dom := range []string{"youtubekids.com", "kids.youtube.com"} {
+		if !mgr.Evaluate("192.168.1.22", dom).Blocked {
+			t.Fatalf("expected youtube_kids to block %s", dom)
+		}
+	}
+	if mgr.Evaluate("192.168.1.22", "www.youtube.com").Blocked {
+		t.Fatal("expected youtube_kids to allow www.youtube.com")
+	}
+
+	// youtube (komplett) blocks everything including YouTube Kids and googlevideo.
+	for _, dom := range []string{"www.youtube.com", "youtubekids.com", "googlevideo.com"} {
+		if !mgr.Evaluate("192.168.1.33", dom).Blocked {
+			t.Fatalf("expected youtube (komplett) to block %s", dom)
+		}
+	}
+}
