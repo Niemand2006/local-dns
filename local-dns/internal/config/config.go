@@ -1100,6 +1100,17 @@ func DefaultBlocklists() []BlocklistEntry {
 			Builtin:     true,
 		},
 
+		// --- Sicherheit ---
+		{
+			ID:          "doh-bypass",
+			Name:        "HaGeZi Encrypted DNS / DoH Bypass",
+			Description: "Blockiert öffentliche DNS-over-HTTPS/DoT-Server (z. B. dns.google, cloudflare-dns.com), damit Browser nicht an LocalDNS vorbeiauflösen.",
+			Category:    "Sicherheit",
+			URL:         "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/doh.txt",
+			Enabled:     true,
+			Builtin:     true,
+		},
+
 		// --- Telemetrie ---
 		{
 			ID:          "windows-spyblocker",
@@ -2791,7 +2802,9 @@ func normalizeConfig(cfg *Config) {
 			if _, ok := seenURL[urlKey]; ok {
 				continue
 			}
-			builtin.Enabled = false
+			if idKey != "doh-bypass" {
+				builtin.Enabled = false
+			}
 			cfg.Blocklists = append(cfg.Blocklists, builtin)
 			seenID[idKey] = struct{}{}
 			seenURL[urlKey] = struct{}{}

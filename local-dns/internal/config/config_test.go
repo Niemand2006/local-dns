@@ -136,8 +136,8 @@ func TestDefaultBlocklistsAndUpgradeMerge(t *testing.T) {
 		if bl.ID == "" || bl.Name == "" || bl.Category == "" || !strings.HasPrefix(bl.URL, "https://") {
 			t.Fatalf("invalid default blocklist entry: %+v", bl)
 		}
-		if strings.Contains(strings.ToLower(bl.URL), "hagezi") {
-			t.Fatalf("unexpected hagezi list still present: %+v", bl)
+		if strings.Contains(strings.ToLower(bl.URL), "hagezi/dns-blocklists") {
+			t.Fatalf("unexpected broken hagezi GitHub list still present: %+v", bl)
 		}
 		if seenID[bl.ID] || seenURL[bl.URL] {
 			t.Fatalf("duplicate default blocklist id or url: %+v", bl)
@@ -168,8 +168,73 @@ func TestDefaultBlocklistsAndUpgradeMerge(t *testing.T) {
 		if bl.ID == "stevenblack" && !bl.Enabled {
 			t.Fatal("existing enabled blocklist must remain enabled")
 		}
-		if bl.ID != "stevenblack" && bl.Enabled {
+		if bl.ID == "doh-bypass" && !bl.Enabled {
+			t.Fatal("expected doh-bypass blocklist to be enabled on upgrade")
+		}
+		if bl.ID != "stevenblack" && bl.ID != "doh-bypass" && bl.Enabled {
 			t.Fatalf("newly merged builtin blocklist %q must default to disabled", bl.ID)
+		}
+	}
+}
+
+func TestDefaultAndUpgradedDoHBypassBlocklist(t *testing.T) {
+	const wantURL = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/doh.txt"
+
+	def := DefaultConfig()
+	foundDef := false
+	for _, bl := range def.Blocklists {
+		if bl.ID == "doh-bypass" {
+			foundDef = true
+			if !bl.Enabled || !bl.Builtin || bl.URL != wantURL {
+				t.Fatalf("unexpected default doh-bypass entry: %+v", bl)
+			}
+		}
+	}
+	if !foundDef {
+		t.Fatal("doh-bypass missing from DefaultConfig")
+	}
+
+	// Simulate an existing config without doh-bypass -> added & enabled on Load().
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"blocklists":[{"id":"stevenblack","name":"StevenBlack Unified Hosts","category":"Werbung & Tracker","url":"https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts","enabled":true,"builtin":true}]}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, bl := range store.Snapshot().Blocklists {
+		if bl.ID == "doh-bypass" {
+			found = true
+			if !bl.Enabled {
+				t.Fatal("expected doh-bypass to be auto-enabled on upgrade")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected doh-bypass to be merged on upgrade")
+	}
+
+	// Disabling doh-bypass persists across reloads.
+	if err := store.Update(func(c *Config) error {
+		for i := range c.Blocklists {
+			if c.Blocklists[i].ID == "doh-bypass" {
+				c.Blocklists[i].Enabled = false
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bl := range reloaded.Snapshot().Blocklists {
+		if bl.ID == "doh-bypass" && bl.Enabled {
+			t.Fatal("expected user-disabled doh-bypass to stay disabled after reload")
 		}
 	}
 }
