@@ -1584,17 +1584,30 @@
       '    <li><strong>Android:</strong> <em>Einstellungen → Sicherheit → Zertifikat installieren (CA-Zertifikat)</em>.</li>',
       '  </ul>',
       '</details>',
+      '<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border, #2a354d)">',
+      '  <div style="font-weight:600;font-size:13px;margin-bottom:8px">Portal-Design (/blocked)</div>',
+      '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">',
+      '    <label style="flex:1 1 200px;font-size:12px" class="muted">Portal-Titel<input type="text" id="settings-blockpage-title" placeholder="LocalDNS — Geräte-Portal" maxlength="80" style="width:100%;margin-top:4px"></label>',
+      '    <label style="flex:0 0 140px;font-size:12px" class="muted">Standard-Design<select id="settings-blockpage-theme" style="width:100%;margin-top:4px"><option value="dark">Dunkel</option><option value="light">Hell</option></select></label>',
+      '    <button type="button" class="btn btn-secondary btn-sm" id="btn-bp-branding-save">Portal-Design speichern</button>',
+      '  </div>',
+      '</div>',
     ].join("\n");
     bpFields.appendChild(box);
 
     const chk = box.querySelector("#settings-blockpage-https-ca");
     const statusEl = box.querySelector("#blockpage-ca-status");
     const regenBtn = box.querySelector("#btn-bp-ca-regen");
+    const titleInp = box.querySelector("#settings-blockpage-title");
+    const themeSel = box.querySelector("#settings-blockpage-theme");
+    const brandingBtn = box.querySelector("#btn-bp-branding-save");
 
     const loadStatus = async () => {
       try {
         const d = await apiFetch("/api/blockpage/ca");
         chk.checked = Boolean(d.enabled);
+        if (titleInp && document.activeElement !== titleInp) titleInp.value = d.title || "";
+        if (themeSel && document.activeElement !== themeSel) themeSel.value = d.theme === "light" ? "light" : "dark";
         const ca = d.ca || {};
         const lines = [];
         if (d.block_mode !== "page") {
@@ -1640,6 +1653,24 @@
         notify("Fehler: " + err.message, "error");
       }
     });
+
+    if (brandingBtn) {
+      brandingBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch("/api/blockpage/branding", {
+            method: "PUT",
+            body: {
+              title: (titleInp?.value || "").trim(),
+              theme: themeSel?.value === "light" ? "light" : "dark",
+            },
+          });
+          notify("Portal-Design gespeichert", "success");
+          loadStatus();
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+    }
 
     loadStatus();
   }

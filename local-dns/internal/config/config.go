@@ -733,6 +733,8 @@ type Config struct {
 	BlockPageURL             string               `json:"block_page_url,omitempty"`      // Public/LAN base URL used in approval links
 	BlockPageIP              string               `json:"block_page_ip,omitempty"`       // Optional IPv4 returned when block_mode == "page"
 	BlockPageHTTPSCA         bool                 `json:"block_page_https_ca,omitempty"` // Optional local Root-CA for HTTPS blockpage SNI certs
+	BlockPageTitle           string               `json:"block_page_title,omitempty"`    // Optional custom heading for /blocked portal
+	BlockPageTheme           string               `json:"block_page_theme,omitempty"`    // Optional default theme: "dark" (default) or "light"
 	ThreatDetectionEnabled   bool                 `json:"threat_detection_enabled"`
 	ThreatAutoBlock          bool                 `json:"threat_auto_block"`
 	DNSACLEnabled            bool                 `json:"dns_acl_enabled"`

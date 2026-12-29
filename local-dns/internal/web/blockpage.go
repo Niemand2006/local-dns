@@ -38,21 +38,34 @@ type unlockTokenPayload struct {
 	GroupID     string `json:"g,omitempty"`
 	BudgetID    string `json:"b,omitempty"`
 	BudgetName  string `json:"bn,omitempty"`
+	Reason      string `json:"r,omitempty"`
 	Minutes     int    `json:"m"`
 	Exp         int64  `json:"e"`
+}
+
+type unlockPendingState struct {
+	Status       string    `json:"status"` // "pending" | "approved" | "expired"
+	Kind         string    `json:"kind,omitempty"`
+	Domain       string    `json:"domain,omitempty"`
+	ServiceName  string    `json:"service_name,omitempty"`
+	BudgetName   string    `json:"budget_name,omitempty"`
+	AllowedUntil int64     `json:"allowed_until,omitempty"`
+	ExpiresAt    time.Time `json:"-"`
 }
 
 type recentBlockedItem struct {
 	Domain string
 	Reason string
 	Ago    string
+	AgeSec int
 }
 
 var (
-	unlockMu     sync.Mutex
-	unlockSecret []byte
-	unlockUsed   = make(map[string]time.Time)
-	unlockReqLog = make(map[string][]time.Time)
+	unlockMu      sync.Mutex
+	unlockSecret  []byte
+	unlockUsed    = make(map[string]time.Time)
+	unlockPending = make(map[string]unlockPendingState)
+	unlockReqLog  = make(map[string][]time.Time)
 )
 
 func getUnlockSecret() []byte {
@@ -233,6 +246,9 @@ func (s *Server) maybeRedirectBlockedHost(w http.ResponseWriter, r *http.Request
 	p := r.URL.Path
 	if strings.HasPrefix(p, "/api/") ||
 		p == "/blocked" ||
+		p == "/blocked.webmanifest" ||
+		p == "/icon-192.png" ||
+		p == "/icon-512.png" ||
 		p == "/blockpage-ca.crt" ||
 		p == "/unlock/approve" ||
 		strings.HasPrefix(p, "/setup/") ||
@@ -301,10 +317,15 @@ func (s *Server) recentBlockedForClient(clientIP, clientMAC string, now time.Tim
 		if reason == "" {
 			reason = "Blockiert"
 		}
+		ageSec := int(now.Sub(e.Timestamp).Seconds())
+		if ageSec < 0 {
+			ageSec = 0
+		}
 		out = append(out, recentBlockedItem{
 			Domain: dom,
 			Reason: reason,
 			Ago:    formatRelativeAgo(now, e.Timestamp),
+			AgeSec: ageSec,
 		})
 		if len(out) >= maxItems {
 			break
@@ -513,6 +534,102 @@ func (s *Server) applyDomainAllow(ctx context.Context, domain, targetMAC, client
 	return s.syncPauseToCluster(ctx)
 }
 
+func serviceTileIcon(id string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "youtube", "youtube_music":
+		return "📺"
+	case "tiktok":
+		return "🎵"
+	case "instagram", "facebook", "snapchat", "threads", "twitter", "x", "pinterest":
+		return "💬"
+	case "whatsapp", "telegram", "discord", "signal":
+		return "💭"
+	case "netflix", "disneyplus", "primevideo", "twitch", "spotify", "crunchyroll":
+		return "🎬"
+	case "roblox", "minecraft", "steam", "epicgames", "playstation", "xbox", "nintendo", "fortnite":
+		return "🎮"
+	case "reddit":
+		return "🧡"
+	default:
+		return "🛡️"
+	}
+}
+
+func activeTempAllowsForTarget(rules []config.TempAllowRule, target devices.PortalTarget, now time.Time) []config.TempAllowRule {
+	if len(rules) == 0 {
+		return nil
+	}
+	var out []config.TempAllowRule
+	for _, r := range rules {
+		exp, ok := r.ExpiryTime()
+		if !ok || !now.Before(exp) {
+			continue
+		}
+		if r.GroupID != "" && !containsStringFold(target.GroupIDs, r.GroupID) {
+			continue
+		}
+		if r.DeviceMAC != "" && !strings.EqualFold(target.MAC, r.DeviceMAC) {
+			continue
+		}
+		if r.ClientIP != "" && target.IP != r.ClientIP {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func (s *Server) handleBlockedManifest(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Snapshot()
+	name := strings.TrimSpace(cfg.BlockPageTitle)
+	if name == "" {
+		name = "Freigabe-Portal"
+	}
+	bgColor := "#0b101b"
+	themeColor := "#0f172a"
+	if cfg.BlockPageTheme == "light" {
+		bgColor = "#f1f5f9"
+		themeColor = "#0ea5e9"
+	}
+	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"name":             name,
+		"short_name":       "Freigabe",
+		"start_url":        "/blocked",
+		"scope":            "/blocked",
+		"display":          "standalone",
+		"background_color": bgColor,
+		"theme_color":      themeColor,
+		"icons": []map[string]string{
+			{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+			{"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+		},
+	})
+}
+
+func (s *Server) handleUnlockStatus(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "expired", "error": "Anfrage-ID fehlt"})
+		return
+	}
+	now := time.Now()
+	unlockMu.Lock()
+	for k, st := range unlockPending {
+		if now.After(st.ExpiresAt) {
+			delete(unlockPending, k)
+		}
+	}
+	st, ok := unlockPending[id]
+	unlockMu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "expired"})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
 func (s *Server) handleBlockPage(w http.ResponseWriter, r *http.Request) {
 	domain := strings.TrimSpace(r.URL.Query().Get("domain"))
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
@@ -712,10 +829,15 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		if isAdmin {
 			hintText = "Admin-Modus aktiv: Alle Geräte sind sichtbar und Freigaben oder Bonusminuten werden sofort ohne Discord-Umweg aktiviert."
 		}
+		portalHeading := strings.TrimSpace(cfg.BlockPageTitle)
+		if portalHeading == "" {
+			portalHeading = "LocalDNS — Geräte-Portal"
+		}
+		headActions = `<button type="button" class="btn-ghost" id="themeToggleBtn" title="Design wechseln">🌓</button>` + headActions
 		fmt.Fprintf(&topCardHTML, `<section class="card portal-head">
 <div class="head-row">
   <div>
-    <h1 class="accent-cyan">LocalDNS — Geräte-Portal</h1>
+    <h1 class="accent-cyan">%s</h1>
     <p class="sub">Ausgewähltes Gerät: <strong>%s</strong>%s</p>
   </div>
   <div class="head-actions">%s</div>
@@ -723,6 +845,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 %s
 <p class="hint">%s</p>
 </section>`,
+			html.EscapeString(portalHeading),
 			html.EscapeString(targetLabel),
 			func() string {
 				if activeTarget.IsSelf {
@@ -743,6 +866,62 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 
 	var portalSections strings.Builder
 	if canShowPortal {
+		// Highlight banner: "Gerade eben blockiert" when something was blocked within the last 120 seconds.
+		if isPortalMode && len(recentBlocked) > 0 && recentBlocked[0].AgeSec <= 120 {
+			jb := recentBlocked[0]
+			plMap := map[string]any{
+				"kind":   "domain_allow",
+				"domain": jb.Domain,
+			}
+			if targetMACPayload != "" {
+				plMap["target_mac"] = targetMACPayload
+			}
+			pl, _ := json.Marshal(plMap)
+			jbBtnCls := "btn-primary unlock-btn"
+			if isAdmin {
+				jbBtnCls = "btn-ok unlock-btn"
+			}
+			fmt.Fprintf(&portalSections, `<section class="card just-blocked">
+<div class="jb-badge">Gerade blockiert · %s</div>
+<div class="dom" style="margin:8px 0 6px">%s</div>
+<p class="muted" style="margin:0 0 8px">%s</p>
+<button type="button" class="%s" data-label-kind="allow-long" data-payload="%s">%s</button>
+<div class="row-msg"></div>
+</section>`,
+				html.EscapeString(jb.Ago),
+				html.EscapeString(jb.Domain),
+				html.EscapeString(jb.Reason),
+				jbBtnCls,
+				html.EscapeString(string(pl)),
+				btnAllowLongLabel,
+			)
+		}
+
+		// Active temporary allows pinned at top with live countdown.
+		if isPortalMode {
+			activeAllows := activeTempAllowsForTarget(cfg.TempAllows, activeTarget, now)
+			if len(activeAllows) > 0 {
+				portalSections.WriteString(`<section class="card active-allows"><h2>Aktive Freigaben</h2><div class="list">`)
+				for _, al := range activeAllows {
+					exp, ok := al.ExpiryTime()
+					if !ok {
+						continue
+					}
+					domLabel := al.Domain
+					if domLabel == "*" {
+						domLabel = "Komplett-Freigabe (*)"
+					}
+					fmt.Fprintf(&portalSections, `<div class="item item-active">
+  <div class="item-top">
+    <span class="item-dom">%s</span>
+    <span class="badge badge-ok live-cd" data-exp-unix="%d">bis %s</span>
+  </div>
+</div>`, html.EscapeString(domLabel), exp.Unix(), html.EscapeString(exp.Local().Format("15:04")))
+				}
+				portalSections.WriteString(`</div></section>`)
+			}
+		}
+
 		// Controls card: Device selector (when > 1 allowed target) + Duration selector
 		if len(portalTargets) > 1 {
 			portalSections.WriteString(`<section class="card"><h2>Für welches Gerät?</h2><div class="pill-row">`)
@@ -786,6 +965,11 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		}
 		portalSections.WriteString(`</div></section>`)
 
+		// 1-Click Reason chips + optional free text (non-admin mode)
+		if !isAdmin {
+			portalSections.WriteString(`<section class="card"><h2>Kurze Begründung (optional)</h2><div class="pill-row" id="reasonChips"><button type="button" class="pill-btn reason-chip" data-reason="Hausaufgaben">📚 Hausaufgaben</button><button type="button" class="pill-btn reason-chip" data-reason="Schule">🏫 Schule</button><button type="button" class="pill-btn reason-chip" data-reason="Kurz ein Video">🎬 Kurz ein Video</button><button type="button" class="pill-btn reason-chip" data-reason="Spielen">🎮 Spielen</button></div><input type="text" id="reasonInput" class="reason-input" maxlength="100" placeholder="Oder eigener Grund (steht dann in der Anfrage)…"></section>`)
+		}
+
 		smBtnCls := "btn-sm unlock-btn"
 		primaryBtnCls := "btn-primary"
 		if isAdmin {
@@ -793,14 +977,14 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			primaryBtnCls = "btn-ok"
 		}
 
-		// Section 1: Blocked Services for the selected target (e.g. YouTube on TV!)
+		// Section 1: Blocked Services as responsive visual tiles
 		if len(targetBlockedServices) > 0 {
-			portalSections.WriteString(`<section class="card"><h2>Gesperrte Dienste</h2><div class="list">`)
+			portalSections.WriteString(`<section class="card"><h2>Gesperrte Dienste</h2><div class="svc-grid">`)
 			for _, svc := range targetBlockedServices {
 				expTime, isAllowed := serviceAllowedUntilForTarget(cfg.TempAllows, svc, activeTarget, now)
-				statusHTML := ""
+				statusHTML := `<span class="badge badge-danger">Gesperrt</span>`
 				if isAllowed {
-					statusHTML = fmt.Sprintf(` <span class="badge badge-ok">Frei bis %s</span>`, html.EscapeString(expTime.Local().Format("15:04")))
+					statusHTML = fmt.Sprintf(`<span class="badge badge-ok live-cd" data-exp-unix="%d">Frei bis %s</span>`, expTime.Unix(), html.EscapeString(expTime.Local().Format("15:04")))
 				}
 				plMap := map[string]any{
 					"kind":       "service_allow",
@@ -810,21 +994,19 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 					plMap["target_mac"] = targetMACPayload
 				}
 				pl, _ := json.Marshal(plMap)
-				fmt.Fprintf(&portalSections, `<div class="item">
-  <div class="item-top">
-    <strong>%s</strong>%s
-    <span class="muted item-ago">%s</span>
+				fmt.Fprintf(&portalSections, `<div class="item svc-tile">
+  <div class="svc-head">
+    <span class="svc-icon">%s</span>
+    <div class="svc-meta"><strong>%s</strong><span class="muted">%s</span></div>
   </div>
-  <div class="item-bottom">
-    <span class="muted">%d Domains komplett freischalten</span>
-    <button type="button" class="%s" data-label-kind="allow" data-payload="%s">%s</button>
-  </div>
+  <div class="svc-status">%s</div>
+  <button type="button" class="%s svc-btn" data-label-kind="allow" data-payload="%s">%s</button>
   <div class="row-msg"></div>
 </div>`,
+					serviceTileIcon(svc.ID),
 					html.EscapeString(svc.Name),
-					statusHTML,
 					html.EscapeString(svc.Category),
-					len(svc.Domains),
+					statusHTML,
 					smBtnCls,
 					html.EscapeString(string(pl)),
 					btnAllowLabel,
@@ -967,56 +1149,90 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", blockPageCSP)
 
-	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+	defaultTheme := "dark"
+	if cfg.BlockPageTheme == "light" {
+		defaultTheme = "light"
+	}
+
+	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de" data-theme="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="/blocked.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>%s — LocalDNS</title>
 <style>
+:root{--bg:#0b101b;--card:#151e30;--sub:#0d1422;--border:#24324c;--text:#e6edf7;--muted:#8fa3bf;--heading:#cbd5e1;--pill-border:#334155;--shadow:0 16px 40px rgba(0,0,0,.35)}
+html[data-theme="light"]{--bg:#f1f5f9;--card:#ffffff;--sub:#f8fafc;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--heading:#1e293b;--pill-border:#94a3b8;--shadow:0 12px 28px rgba(15,23,42,.08)}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:#0b101b;color:#e6edf7;font-family:system-ui,-apple-system,sans-serif;padding:18px 14px;display:flex;justify-content:center;align-items:flex-start}
-.wrap{width:100%%;max-width:560px;display:flex;flex-direction:column;gap:14px}
-.card{background:#151e30;border:1px solid #24324c;border-radius:16px;padding:18px 20px;box-shadow:0 16px 40px rgba(0,0,0,.35)}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;padding:18px 14px;display:flex;justify-content:center;align-items:flex-start;transition:background .2s,color .2s}
+.wrap{width:100%%;max-width:580px;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px 20px;box-shadow:var(--shadow)}
+.just-blocked{border-color:rgba(244,63,94,.55);background:linear-gradient(135deg,rgba(244,63,94,.12),var(--card))}
+.active-allows{border-color:rgba(16,185,129,.45)}
+.jb-badge{display:inline-block;font-size:11.5px;font-weight:700;color:#fb7185;text-transform:uppercase;letter-spacing:.04em}
 h1{margin:0 0 6px;font-size:21px}
-h2{margin:0 0 11px;font-size:14.5px;color:#cbd5e1;letter-spacing:.01em}
-.accent-red{color:#f43f5e}.accent-amber{color:#fbbf24}.accent-green{color:#10b981}.accent-cyan{color:#38bdf8}
+h2{margin:0 0 11px;font-size:14.5px;color:var(--heading);letter-spacing:.01em}
+.accent-red{color:#f43f5e}.accent-amber{color:#f59e0b}.accent-green{color:#10b981}.accent-cyan{color:#0284c7}
+html[data-theme="dark"] .accent-cyan{color:#38bdf8}
 .head-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .head-actions{display:flex;gap:8px;flex-wrap:wrap}
-.sub,.meta,.hint,.empty{color:#9aaac4;line-height:1.45;margin:6px 0;font-size:14px}
+.sub,.meta,.hint,.empty{color:var(--muted);line-height:1.45;margin:6px 0;font-size:14px}
 .hint{font-size:12.5px;margin-top:10px}
 .empty{font-size:13px;font-style:italic}
-.muted{color:#8fa3bf;font-size:12px}
-.dom{font-family:ui-monospace,monospace;background:#0d1422;padding:10px 12px;border-radius:8px;word-break:break-all;margin:12px 0;border:1px solid #24324c}
-.budget-badge{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);color:#fbbf24;padding:10px 12px;border-radius:8px;margin:10px 0;font-size:13px}
+.muted{color:var(--muted);font-size:12px}
+.dom{font-family:ui-monospace,monospace;background:var(--sub);padding:10px 12px;border-radius:8px;word-break:break-all;margin:12px 0;border:1px solid var(--border)}
+.budget-badge{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);color:#d97706;padding:10px 12px;border-radius:8px;margin:10px 0;font-size:13px}
+html[data-theme="dark"] .budget-badge{color:#fbbf24}
 .badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
-.badge{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px}
-.badge-group{background:rgba(56,189,248,.14);color:#7dd3fc;border:1px solid rgba(56,189,248,.3)}
-.badge-ok{background:rgba(16,185,129,.14);color:#34d399}
-.badge-warn{background:rgba(245,158,11,.16);color:#fbbf24}
-.badge-danger{background:rgba(244,63,94,.16);color:#fb7185}
+.badge{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;font-variant-numeric:tabular-nums}
+.badge-group{background:rgba(56,189,248,.14);color:#0284c7;border:1px solid rgba(56,189,248,.3)}
+html[data-theme="dark"] .badge-group{color:#7dd3fc}
+.badge-ok{background:rgba(16,185,129,.16);color:#059669}
+html[data-theme="dark"] .badge-ok{color:#34d399}
+.badge-warn{background:rgba(245,158,11,.18);color:#d97706}
+html[data-theme="dark"] .badge-warn{color:#fbbf24}
+.badge-danger{background:rgba(244,63,94,.16);color:#e11d48}
+html[data-theme="dark"] .badge-danger{color:#fb7185}
 .pill-row{display:flex;gap:8px;flex-wrap:wrap}
-.pill-link,.pill-btn{display:inline-flex;align-items:center;padding:8px 13px;border-radius:999px;border:1px solid #334155;background:#0d1422;color:#cbd5e1;text-decoration:none;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
+.pill-link,.pill-btn{display:inline-flex;align-items:center;padding:8px 13px;border-radius:999px;border:1px solid var(--pill-border);background:var(--sub);color:var(--heading);text-decoration:none;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
 .pill-link.active,.pill-btn.active{background:#38bdf8;border-color:#38bdf8;color:#06121e}
+.reason-input{width:100%%;margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--sub);color:var(--text);font-size:13.5px}
+.svc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.svc-tile{gap:8px}
+.svc-head{display:flex;align-items:center;gap:10px}
+.svc-icon{font-size:24px;line-height:1}
+.svc-meta{display:flex;flex-direction:column;min-width:0}
+.svc-meta strong{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.svc-btn{width:100%%;margin-top:auto}
 .list{display:flex;flex-direction:column;gap:10px}
-.item{background:#0d1422;border:1px solid #24324c;border-radius:12px;padding:11px 12px;display:flex;flex-direction:column;gap:7px}
+.item{background:var(--sub);border:1px solid var(--border);border-radius:12px;padding:11px 12px;display:flex;flex-direction:column;gap:7px}
+.item-active{border-color:rgba(16,185,129,.45)}
 .item-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.item-num{margin-left:auto;font-size:12.5px;font-variant-numeric:tabular-nums;color:#cbd5e1}
-.item-dom{font-family:ui-monospace,monospace;font-size:13px;font-weight:600;word-break:break-all;color:#f1f5f9}
+.item-num{margin-left:auto;font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--heading)}
+.item-dom{font-family:ui-monospace,monospace;font-size:13px;font-weight:600;word-break:break-all;color:var(--text)}
 .item-ago{margin-left:auto;white-space:nowrap}
 .item-bottom{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.bar{height:6px;width:100%%;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden}
+.bar{height:7px;width:100%%;border-radius:999px;background:rgba(148,163,184,.25);overflow:hidden}
 .bar-fill{height:100%%;border-radius:999px}
 .bar-fill.ok{background:#10b981}.bar-fill.warn{background:#f59e0b}.bar-fill.danger{background:#ef4444}
-button{border:0;border-radius:10px;font-weight:700;cursor:pointer;font-family:inherit}
+button,.open-link{border:0;border-radius:10px;font-weight:700;cursor:pointer;font-family:inherit}
 .btn-primary{width:100%%;margin-top:12px;padding:12px 16px;background:#38bdf8;color:#06121e;font-size:15px}
 .btn-ok{width:100%%;margin-top:12px;padding:12px 16px;background:#10b981;color:#052e1e;font-size:15px}
 .btn-sm{padding:8px 12px;background:#38bdf8;color:#06121e;font-size:12.5px;white-space:nowrap}
 .btn-sm-ok{background:#10b981;color:#052e1e}
-.btn-ghost,.btn-ghost-link{padding:8px 12px;background:transparent;color:#cbd5e1;border:1px solid #334155;font-size:12.5px;font-weight:600;border-radius:10px;text-decoration:none;display:inline-flex;align-items:center}
-button:disabled{opacity:.6;cursor:default}
+.btn-ghost,.btn-ghost-link{padding:8px 12px;background:transparent;color:var(--heading);border:1px solid var(--pill-border);font-size:12.5px;font-weight:600;border-radius:10px;text-decoration:none;display:inline-flex;align-items:center}
+.open-link{display:inline-block;margin-left:8px;padding:4px 10px;background:#10b981;color:#052e1e;font-size:12px;text-decoration:none}
+button:disabled{opacity:.65;cursor:default}
 .manual-form{display:flex;flex-direction:column;gap:8px}
-.manual-form input{width:100%%;padding:11px 12px;border-radius:10px;border:1px solid #2b3b5a;background:#0d1422;color:#f1f5f9;font-size:14px}
+.manual-form input{width:100%%;padding:11px 12px;border-radius:10px;border:1px solid var(--border);background:var(--sub);color:var(--text);font-size:14px}
 .manual-form .btn-primary,.manual-form .btn-ok{margin-top:2px}
-.row-msg{font-size:12.5px;color:#34d399;min-height:0}
+.row-msg{font-size:12.5px;color:#059669;min-height:0;line-height:1.45}
+html[data-theme="dark"] .row-msg{color:#34d399}
 .row-msg:empty{display:none}
-.row-msg.err{color:#fb7185}
+.row-msg.wait{color:#d97706}
+html[data-theme="dark"] .row-msg.wait{color:#fbbf24}
+.row-msg.err{color:#e11d48}
+html[data-theme="dark"] .row-msg.err{color:#fb7185}
 </style></head><body><main class="wrap">
 %s
 %s
@@ -1024,7 +1240,22 @@ button:disabled{opacity:.6;cursor:default}
 <script>
 const isAdminMode=%v;
 let selectedMinutes=15;
+let selectedReason="";
+try{const saved=localStorage.getItem("bp_theme");if(saved==="light"||saved==="dark")document.documentElement.dataset.theme=saved;}catch(_){}
+const themeBtn=document.getElementById("themeToggleBtn");
+if(themeBtn){themeBtn.addEventListener("click",()=>{const next=document.documentElement.dataset.theme==="light"?"dark":"light";document.documentElement.dataset.theme=next;try{localStorage.setItem("bp_theme",next);}catch(_){}});}
 function fmtDur(m){return m===120?"2 Std.":(m+" Min.");}
+function fmtRemaining(sec){if(sec<=0)return"Abgelaufen";const m=Math.floor(sec/60),s=sec%%60;return m+":"+String(s).padStart(2,"0")+" Min.";}
+function tickCountdowns(){
+  const now=Math.floor(Date.now()/1000);
+  document.querySelectorAll("[data-exp-unix]").forEach((el)=>{
+    const exp=parseInt(el.dataset.expUnix,10)||0;
+    if(!exp)return;
+    el.textContent="Noch "+fmtRemaining(exp-now);
+  });
+}
+setInterval(tickCountdowns,1000);
+tickCountdowns();
 function refreshButtonLabels(){
   const d=fmtDur(selectedMinutes);
   document.querySelectorAll("[data-label-kind]").forEach((btn)=>{
@@ -1050,16 +1281,67 @@ document.querySelectorAll("[data-duration-mins]").forEach((btn)=>{
     refreshButtonLabels();
   });
 });
+const reasonInp=document.getElementById("reasonInput");
+document.querySelectorAll(".reason-chip").forEach((chip)=>{
+  chip.addEventListener("click",()=>{
+    const r=chip.dataset.reason||"";
+    const already=chip.classList.contains("active");
+    document.querySelectorAll(".reason-chip").forEach((c)=>c.classList.remove("active"));
+    if(already){selectedReason="";if(reasonInp)reasonInp.value="";}
+    else{chip.classList.add("active");selectedReason=r;if(reasonInp)reasonInp.value=r;}
+  });
+});
+if(reasonInp){reasonInp.addEventListener("input",()=>{selectedReason=reasonInp.value.trim();document.querySelectorAll(".reason-chip").forEach((c)=>c.classList.toggle("active",c.dataset.reason===selectedReason));});}
 const refreshBtn=document.getElementById("portalRefreshBtn");
 if(refreshBtn){refreshBtn.addEventListener("click",()=>location.reload());}
 const reloadBtn=document.getElementById("reloadDomainBtn");
-if(reloadBtn){reloadBtn.addEventListener("click",()=>{const d=reloadBtn.dataset.domain;if(d){location.href="http://"+d+"/";}else{location.reload();}});}
+if(reloadBtn){reloadBtn.addEventListener("click",()=>{const d=reloadBtn.dataset.domain;if(d){location.href="https://"+d+"/";}else{location.reload();}});}
+function pollApproval(reqId,domain,btn,msgEl){
+  let tries=0;
+  const iv=setInterval(async()=>{
+    tries++;
+    if(tries>200){clearInterval(iv);if(msgEl){msgEl.className="row-msg err";msgEl.textContent="Zeitüberschreitung beim Warten auf Freigabe.";}return;}
+    try{
+      const r=await fetch("/api/unlock/status?id="+encodeURIComponent(reqId));
+      const st=await r.json();
+      if(st.status==="approved"){
+        clearInterval(iv);
+        btn.textContent="✓ Freigegeben!";
+        btn.style.background="#10b981";
+        btn.style.color="#052e1e";
+        if(msgEl){
+          msgEl.className="row-msg";
+          msgEl.textContent="Freigegeben! ";
+          if(st.allowed_until){
+            const cd=document.createElement("span");
+            cd.dataset.expUnix=String(st.allowed_until);
+            cd.className="badge badge-ok live-cd";
+            msgEl.appendChild(cd);
+            tickCountdowns();
+          }
+          const targetDom=st.domain||domain;
+          if(targetDom){
+            const a=document.createElement("a");
+            a.className="open-link";
+            a.href="https://"+targetDom+"/";
+            a.textContent="Jetzt öffnen";
+            msgEl.appendChild(a);
+          }
+        }
+      }else if(st.status==="expired"){
+        clearInterval(iv);
+      }
+    }catch(_){}
+  },3000);
+}
 async function sendUnlock(payload,btn,msgEl){
   btn.disabled=true;
   const origText=btn.textContent;
   btn.textContent=isAdminMode?"Schalte frei…":"Sende…";
   if(msgEl){msgEl.className="row-msg";msgEl.textContent="";}
   const reqBody=Object.assign({},payload,{minutes:selectedMinutes});
+  const reasonVal=reasonInp?reasonInp.value.trim():selectedReason;
+  if(!isAdminMode&&reasonVal)reqBody.reason=reasonVal;
   const url=isAdminMode?"/api/unlock/direct":"/api/unlock/request";
   const headers={"Content-Type":"application/json"};
   if(isAdminMode)headers["X-Requested-With"]="LocalDNS";
@@ -1067,8 +1349,14 @@ async function sendUnlock(payload,btn,msgEl){
     const r=await fetch(url,{method:"POST",headers:headers,body:JSON.stringify(reqBody)});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||"Fehler");
-    btn.textContent=isAdminMode?"Freigeschaltet ✓":"Gesendet ✓";
-    if(msgEl){msgEl.textContent=d.message||(isAdminMode?"Sofort freigeschaltet.":"Anfrage wurde gesendet.");}
+    if(isAdminMode){
+      btn.textContent="Freigeschaltet ✓";
+      if(msgEl){msgEl.textContent=d.message||"Sofort freigeschaltet.";}
+    }else{
+      btn.textContent="⏳ Warte auf Freigabe…";
+      if(msgEl){msgEl.className="row-msg wait";msgEl.textContent=d.message||"Anfrage gesendet — warte auf Freigabe…";}
+      if(d.request_id)pollApproval(d.request_id,payload.domain||"",btn,msgEl);
+    }
   }catch(e){
     btn.disabled=false;
     btn.textContent=origText;
@@ -1099,6 +1387,7 @@ if(manualForm){
   });
 }
 </script></body></html>`,
+		defaultTheme,
 		html.EscapeString(pageTitle),
 		topCardHTML.String(),
 		portalSections.String(),
@@ -1119,11 +1408,16 @@ func (s *Server) handleDirectUnlock(w http.ResponseWriter, r *http.Request) {
 		GroupID   string `json:"group_id"`
 		BudgetID  string `json:"budget_id"`
 		TargetMAC string `json:"target_mac"`
+		Reason    string `json:"reason"`
 		Minutes   int    `json:"minutes"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	userReason := strings.TrimSpace(body.Reason)
+	if len([]rune(userReason)) > 120 {
+		userReason = string([]rune(userReason)[:120])
 	}
 	kind := strings.TrimSpace(body.Kind)
 	if kind == "" {
@@ -1229,11 +1523,16 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 		GroupID   string `json:"group_id"`
 		BudgetID  string `json:"budget_id"`
 		TargetMAC string `json:"target_mac"`
+		Reason    string `json:"reason"`
 		Minutes   int    `json:"minutes"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	userReason := strings.TrimSpace(body.Reason)
+	if len([]rune(userReason)) > 120 {
+		userReason = string([]rune(userReason)[:120])
 	}
 	kind := strings.TrimSpace(body.Kind)
 	if kind == "" {
@@ -1358,8 +1657,10 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 
 	nonceBytes := make([]byte, 12)
 	_, _ = rand.Read(nonceBytes)
+	nonce := base64.RawURLEncoding.EncodeToString(nonceBytes)
+	reqExp := time.Now().Add(10 * time.Minute)
 	tok := signUnlockToken(unlockTokenPayload{
-		Nonce:       base64.RawURLEncoding.EncodeToString(nonceBytes),
+		Nonce:       nonce,
 		Kind:        kind,
 		Domain:      domain,
 		ClientIP:    clientIP,
@@ -1370,9 +1671,25 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 		GroupID:     groupID,
 		BudgetID:    budgetID,
 		BudgetName:  budgetName,
+		Reason:      userReason,
 		Minutes:     minutes,
-		Exp:         time.Now().Add(10 * time.Minute).Unix(),
+		Exp:         reqExp.Unix(),
 	})
+	unlockMu.Lock()
+	for k, st := range unlockPending {
+		if time.Now().After(st.ExpiresAt) {
+			delete(unlockPending, k)
+		}
+	}
+	unlockPending[nonce] = unlockPendingState{
+		Status:      "pending",
+		Kind:        kind,
+		Domain:      domain,
+		ServiceName: serviceName,
+		BudgetName:  budgetName,
+		ExpiresAt:   reqExp,
+	}
+	unlockMu.Unlock()
 
 	base := strings.TrimRight(strings.TrimSpace(s.store.Snapshot().BlockPageURL), "/")
 	if base == "" {
@@ -1388,6 +1705,10 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 	if targetName != "" && !activeTarget.IsSelf {
 		forDeviceLbl = fmt.Sprintf("%s (angefragt von %s)", targetName, requesterLbl)
 	}
+	reasonLine := ""
+	if userReason != "" {
+		reasonLine = fmt.Sprintf("\nBegründung: „%s“", userReason)
+	}
 
 	if s.notifier != nil {
 		switch kind {
@@ -1396,29 +1717,30 @@ func (s *Server) handleRequestUnlock(w http.ResponseWriter, r *http.Request) {
 				Event: notify.EventTest, // always deliver regardless of secondary event toggles
 				Level: notify.LevelWarning,
 				Title: fmt.Sprintf("Zeitbudget-Anfrage: %s (%s)", budgetName, groupName),
-				Body:  fmt.Sprintf("%s bittet um +%s Bonus für %q (Gruppe %q).\n\n+%s gewähren: %s", requesterLbl, durLbl, budgetName, groupName, durLbl, approveURL),
+				Body:  fmt.Sprintf("%s bittet um +%s Bonus für %q (Gruppe %q).%s\n\n+%s gewähren: %s", requesterLbl, durLbl, budgetName, groupName, reasonLine, durLbl, approveURL),
 			})
 		case "service_allow":
 			s.notifier.NotifyAsync(notify.Message{
 				Event: notify.EventTest,
 				Level: notify.LevelWarning,
 				Title: fmt.Sprintf("Dienst-Anfrage: %s (%s)", serviceName, durLbl),
-				Body:  fmt.Sprintf("%s — bitte um %s Freigabe für %s.\n\n%s freigeben: %s", forDeviceLbl, durLbl, serviceName, durLbl, approveURL),
+				Body:  fmt.Sprintf("%s — bitte um %s Freigabe für %s.%s\n\n%s freigeben: %s", forDeviceLbl, durLbl, serviceName, reasonLine, durLbl, approveURL),
 			})
 		default:
 			s.notifier.NotifyAsync(notify.Message{
 				Event: notify.EventTest,
 				Level: notify.LevelWarning,
 				Title: fmt.Sprintf("Freigabe-Anfrage: %s (%s)", domain, durLbl),
-				Body:  fmt.Sprintf("%s — bitte um %s Freigabe für %s.\n\n%s freigeben: %s", forDeviceLbl, durLbl, domain, durLbl, approveURL),
+				Body:  fmt.Sprintf("%s — bitte um %s Freigabe für %s.%s\n\n%s freigeben: %s", forDeviceLbl, durLbl, domain, reasonLine, durLbl, approveURL),
 			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"kind":    kind,
-		"minutes": minutes,
-		"message": fmt.Sprintf("Anfrage (%s) wurde gesendet (Discord / ntfy / Telegram).", durLbl),
+		"ok":         true,
+		"kind":       kind,
+		"minutes":    minutes,
+		"request_id": nonce,
+		"message":    fmt.Sprintf("Anfrage (%s) wurde gesendet (Discord / ntfy / Telegram).", durLbl),
 	})
 }
 
@@ -1469,6 +1791,10 @@ func (s *Server) handleApproveUnlockPage(w http.ResponseWriter, r *http.Request)
 		detail = fmt.Sprintf("Dienst: <strong>%s</strong>", html.EscapeString(lbl))
 	}
 
+	reasonHTML := ""
+	if strings.TrimSpace(p.Reason) != "" {
+		reasonHTML = fmt.Sprintf("<br>Begründung: <strong>„%s“</strong>", html.EscapeString(strings.TrimSpace(p.Reason)))
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s — LocalDNS</title>
@@ -1482,7 +1808,7 @@ h1{margin:0 0 12px;font-size:21px;color:#38bdf8}
 button{width:100%%;padding:13px 16px;border:0;border-radius:10px;background:#10b981;color:#052e1e;font-weight:700;font-size:16px;cursor:pointer}
 </style></head><body><div class="card">
 <h1>%s</h1>
-<div class="box">%s<br>Dauer: <strong>%s</strong><br>Zielgerät: <code>%s</code></div>
+<div class="box">%s<br>Dauer: <strong>%s</strong><br>Zielgerät: <code>%s</code>%s</div>
 <p class="muted">Schutz vor Link-Vorschauen: Die Freigabe wird erst nach Klick auf den Button ausgelöst.</p>
 <form method="POST" action="/unlock/approve">
   <input type="hidden" name="token" value="%s">
@@ -1494,6 +1820,7 @@ button{width:100%%;padding:13px 16px;border:0;border-radius:10px;background:#10b
 		detail,
 		html.EscapeString(durLbl),
 		html.EscapeString(targetLbl),
+		reasonHTML,
 		html.EscapeString(tok),
 	)
 }
@@ -1520,6 +1847,21 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 		minutes = 240
 	}
 
+	markApproved := func(dom, svcName, budName string) {
+		now := time.Now()
+		unlockMu.Lock()
+		unlockPending[p.Nonce] = unlockPendingState{
+			Status:       "approved",
+			Kind:         p.Kind,
+			Domain:       dom,
+			ServiceName:  svcName,
+			BudgetName:   budName,
+			AllowedUntil: now.Add(time.Duration(minutes) * time.Minute).Unix(),
+			ExpiresAt:    now.Add(30 * time.Minute),
+		}
+		unlockMu.Unlock()
+	}
+
 	if p.Kind == "budget_bonus" {
 		lbl, _, err := s.applyBudgetBonus(r.Context(), p.GroupID, p.BudgetID, minutes)
 		if err != nil {
@@ -1535,6 +1877,7 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 		if lbl == "" {
 			lbl = p.BudgetID
 		}
+		markApproved("", "", lbl)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bonus gewährt</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Bonusminuten gewährt</h1><p>Für <strong>%s</strong> wurden <strong>+%s</strong> für heute freigeschaltet.</p></div></body></html>`,
@@ -1561,6 +1904,7 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Fehler</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:440px}h1{color:#f43f5e;margin-top:0}</style></head><body><div class="card"><h1>Fehler</h1><p>Dienst nicht gefunden.</p></div></body></html>`)
 			return
 		}
+		markApproved("", svc.Name, "")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dienst freigegeben</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Dienst freigegeben</h1><p><strong>%s</strong> (%d Domains) wurde für <strong>%s</strong> auf <code>%s</code> freigegeben.</p></div></body></html>`,
@@ -1569,6 +1913,7 @@ func (s *Server) handleApproveUnlock(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.applyDomainAllow(r.Context(), p.Domain, targetMAC, p.ClientIP, "Sperrseite Freigabe-Link", minutes)
+	markApproved(p.Domain, "", "")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Freigegeben</title><style>body{font-family:system-ui,sans-serif;background:#0b101b;color:#e6edf7;display:grid;place-items:center;min-height:100vh;padding:16px}.card{background:#151e30;padding:28px;border-radius:14px;border:1px solid #24324c;max-width:460px}h1{color:#10b981;margin-top:0}</style></head><body><div class="card"><h1>Freigabe erteilt</h1><p><strong>%s</strong> wurde für <strong>%s</strong> für <code>%s</code> freigegeben.</p></div></body></html>`,

@@ -229,11 +229,14 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/uptime/wol", s.handleSendWoL)
 	mux.HandleFunc("POST /api/reports/weekly/preview", s.handleWeeklyReportPreview)
 	mux.HandleFunc("GET /blocked", s.handleBlockPage)
+	mux.HandleFunc("GET /blocked.webmanifest", s.handleBlockedManifest)
 	mux.HandleFunc("GET /blockpage-ca.crt", s.handleDownloadBlockpageCA)
 	mux.HandleFunc("GET /api/blockpage/ca", s.handleGetBlockpageCA)
 	mux.HandleFunc("PUT /api/blockpage/ca", s.handleSetBlockpageCA)
+	mux.HandleFunc("PUT /api/blockpage/branding", s.handleSetBlockpageBranding)
 	mux.HandleFunc("POST /api/blockpage/ca/regenerate", s.handleRegenerateBlockpageCA)
 	mux.HandleFunc("POST /api/unlock/request", s.handleRequestUnlock)
+	mux.HandleFunc("GET /api/unlock/status", s.handleUnlockStatus)
 	mux.HandleFunc("POST /api/unlock/direct", s.handleDirectUnlock)
 	mux.HandleFunc("GET /unlock/approve", s.handleApproveUnlockPage)
 	mux.HandleFunc("POST /unlock/approve", s.handleApproveUnlock)
@@ -544,7 +547,7 @@ func (s *Server) ApplyTLS(ctx context.Context) error {
 				if s.maybeRedirectBlockedHost(w, r) {
 					return
 				}
-				if r.URL.Path == "/blocked" || r.URL.Path == "/unlock/approve" || r.URL.Path == "/api/unlock/request" || r.URL.Path == "/blockpage-ca.crt" {
+				if r.URL.Path == "/blocked" || r.URL.Path == "/blocked.webmanifest" || r.URL.Path == "/icon-192.png" || r.URL.Path == "/icon-512.png" || r.URL.Path == "/unlock/approve" || r.URL.Path == "/api/unlock/request" || r.URL.Path == "/api/unlock/status" || r.URL.Path == "/blockpage-ca.crt" {
 					s.handler.ServeHTTP(w, r)
 					return
 				}
@@ -2112,6 +2115,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"block_page_ip":                 cfg.BlockPageIP,
 		"block_page_url":                cfg.BlockPageURL,
 		"block_page_https_ca":           cfg.BlockPageHTTPSCA,
+		"block_page_title":              cfg.BlockPageTitle,
+		"block_page_theme":              cfg.BlockPageTheme,
 		"threat_detection_enabled":      cfg.ThreatDetectionEnabled,
 		"threat_auto_block":             cfg.ThreatAutoBlock,
 		"blocking_enabled":              cfg.BlockingEnabled,
@@ -2145,6 +2150,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		BlockPageIP              *string  `json:"block_page_ip,omitempty"`
 		BlockPageURL             *string  `json:"block_page_url,omitempty"`
 		BlockPageHTTPSCA         *bool    `json:"block_page_https_ca,omitempty"`
+		BlockPageTitle           *string  `json:"block_page_title,omitempty"`
+		BlockPageTheme           *string  `json:"block_page_theme,omitempty"`
 		ThreatDetectionEnabled   *bool    `json:"threat_detection_enabled,omitempty"`
 		ThreatAutoBlock          *bool    `json:"threat_auto_block,omitempty"`
 		BlockingEnabled          *bool    `json:"blocking_enabled,omitempty"`
@@ -2238,6 +2245,20 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.BlockPageHTTPSCA != nil {
 			c.BlockPageHTTPSCA = *body.BlockPageHTTPSCA
+		}
+		if body.BlockPageTitle != nil {
+			t := strings.TrimSpace(*body.BlockPageTitle)
+			if len([]rune(t)) > 80 {
+				t = string([]rune(t)[:80])
+			}
+			c.BlockPageTitle = t
+		}
+		if body.BlockPageTheme != nil {
+			th := strings.ToLower(strings.TrimSpace(*body.BlockPageTheme))
+			if th != "light" {
+				th = "dark"
+			}
+			c.BlockPageTheme = th
 		}
 		if body.ThreatDetectionEnabled != nil {
 			c.ThreatDetectionEnabled = *body.ThreatDetectionEnabled
@@ -2342,6 +2363,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		"block_page_ip":                 cfg.BlockPageIP,
 		"block_page_url":                cfg.BlockPageURL,
 		"block_page_https_ca":           cfg.BlockPageHTTPSCA,
+		"block_page_title":              cfg.BlockPageTitle,
+		"block_page_theme":              cfg.BlockPageTheme,
 		"threat_detection_enabled":      cfg.ThreatDetectionEnabled,
 		"threat_auto_block":             cfg.ThreatAutoBlock,
 		"blocking_enabled":              cfg.BlockingEnabled,

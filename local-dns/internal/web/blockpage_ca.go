@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"strings"
 
 	"local-dns/internal/config"
 	"local-dns/internal/tlsmanager"
@@ -18,14 +19,49 @@ func (s *Server) handleGetBlockpageCA(w http.ResponseWriter, r *http.Request) {
 	httpsErr := s.httpsError
 	s.tlsMu.Unlock()
 
+	theme := cfg.BlockPageTheme
+	if theme != "light" {
+		theme = "dark"
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled":       cfg.BlockPageHTTPSCA,
 		"block_mode":    cfg.BlockMode,
+		"title":         cfg.BlockPageTitle,
+		"theme":         theme,
 		"ca":            st,
 		"https_running": httpsRunning,
 		"https_error":   httpsErr,
 		"download_url":  "/blockpage-ca.crt",
 	})
+}
+
+func (s *Server) handleSetBlockpageBranding(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title string `json:"title"`
+		Theme string `json:"theme"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if len([]rune(title)) > 80 {
+		title = string([]rune(title)[:80])
+	}
+	theme := strings.ToLower(strings.TrimSpace(body.Theme))
+	if theme != "light" {
+		theme = "dark"
+	}
+	if err := s.store.Update(func(c *config.Config) error {
+		c.BlockPageTitle = title
+		c.BlockPageTheme = theme
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.handleGetBlockpageCA(w, r)
 }
 
 func (s *Server) handleSetBlockpageCA(w http.ResponseWriter, r *http.Request) {

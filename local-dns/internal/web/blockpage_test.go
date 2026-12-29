@@ -507,3 +507,108 @@ func TestBlockPageAdminDirectUnlockAndAuthGuard(t *testing.T) {
 		t.Fatalf("expected BonusMinutes=30, got %d", store.Snapshot().Groups[0].TimeBudgets[0].BonusMinutes)
 	}
 }
+
+func TestBlockPagePortalV2LiveStatusReasonBrandingAndPWA(t *testing.T) {
+	srv, _ := newTestServer(t)
+
+	// 1. Branding update reflects on /blocked and /blocked.webmanifest.
+	recBrand := doLANJSON(t, srv, http.MethodPut, "/api/blockpage/branding", `{"title":"Familien-WLAN Portal","theme":"light"}`)
+	if recBrand.Code != http.StatusOK {
+		t.Fatalf("PUT /api/blockpage/branding expected 200, got %d: %s", recBrand.Code, recBrand.Body.String())
+	}
+
+	reqManifest := httptest.NewRequest(http.MethodGet, "/blocked.webmanifest", nil)
+	reqManifest.RemoteAddr = "192.168.178.30:12345"
+	recManifest := httptest.NewRecorder()
+	srv.handler.ServeHTTP(recManifest, reqManifest)
+	if recManifest.Code != http.StatusOK {
+		t.Fatalf("GET /blocked.webmanifest expected 200, got %d", recManifest.Code)
+	}
+	var mf map[string]any
+	if err := json.Unmarshal(recManifest.Body.Bytes(), &mf); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if mf["name"] != "Familien-WLAN Portal" || mf["start_url"] != "/blocked" {
+		t.Fatalf("unexpected manifest: %+v", mf)
+	}
+
+	reqPage := httptest.NewRequest(http.MethodGet, "/blocked", nil)
+	reqPage.RemoteAddr = "192.168.178.30:12345"
+	recPage := httptest.NewRecorder()
+	srv.handler.ServeHTTP(recPage, reqPage)
+	if recPage.Code != http.StatusOK {
+		t.Fatalf("GET /blocked expected 200, got %d", recPage.Code)
+	}
+	pageBody := recPage.Body.String()
+	for _, want := range []string{"Familien-WLAN Portal", `data-theme="light"`, `/blocked.webmanifest`, "Hausaufgaben"} {
+		if !strings.Contains(pageBody, want) {
+			t.Fatalf("expected /blocked to contain %q", want)
+		}
+	}
+
+	// 2. Request with reason returns request_id, status is pending, then approved after POST /unlock/approve.
+	recReq := httptest.NewRequest(http.MethodPost, "/api/unlock/request",
+		bytes.NewBufferString(`{"kind":"domain_allow","domain":"schule.de","minutes":15,"reason":"Hausaufgaben"}`))
+	recReq.RemoteAddr = "192.168.178.30:12345"
+	recReq.Header.Set("Content-Type", "application/json")
+	wReq := httptest.NewRecorder()
+	srv.handler.ServeHTTP(wReq, recReq)
+	if wReq.Code != http.StatusOK {
+		t.Fatalf("POST /api/unlock/request expected 200, got %d: %s", wReq.Code, wReq.Body.String())
+	}
+	var reqResp struct {
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal(wReq.Body.Bytes(), &reqResp); err != nil || reqResp.RequestID == "" {
+		t.Fatalf("expected non-empty request_id, got body=%s", wReq.Body.String())
+	}
+
+	stReq := httptest.NewRequest(http.MethodGet, "/api/unlock/status?id="+url.QueryEscape(reqResp.RequestID), nil)
+	stReq.RemoteAddr = "192.168.178.30:12345"
+	stRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(stRec, stReq)
+	if stRec.Code != http.StatusOK || !strings.Contains(stRec.Body.String(), `"pending"`) {
+		t.Fatalf("expected pending status, got %d: %s", stRec.Code, stRec.Body.String())
+	}
+
+	// Approve matching token with same nonce and verify status flips to approved.
+	tok := signUnlockToken(unlockTokenPayload{
+		Nonce:    reqResp.RequestID,
+		Kind:     "domain_allow",
+		Domain:   "schule.de",
+		ClientIP: "192.168.178.30",
+		Reason:   "Hausaufgaben",
+		Minutes:  15,
+		Exp:      time.Now().Add(5 * time.Minute).Unix(),
+	})
+	previewReq := httptest.NewRequest(http.MethodGet, "/unlock/approve?token="+url.QueryEscape(tok), nil)
+	previewRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(previewRec, previewReq)
+	if previewRec.Code != http.StatusOK || !strings.Contains(previewRec.Body.String(), "Hausaufgaben") {
+		t.Fatalf("expected approve preview page to show reason, got %d: %s", previewRec.Code, previewRec.Body.String())
+	}
+
+	appForm := url.Values{"token": {tok}}
+	appReq := httptest.NewRequest(http.MethodPost, "/unlock/approve", strings.NewReader(appForm.Encode()))
+	appReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	appRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(appRec, appReq)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("POST /unlock/approve expected 200, got %d: %s", appRec.Code, appRec.Body.String())
+	}
+
+	stReq2 := httptest.NewRequest(http.MethodGet, "/api/unlock/status?id="+url.QueryEscape(reqResp.RequestID), nil)
+	stReq2.RemoteAddr = "192.168.178.30:12345"
+	stRec2 := httptest.NewRecorder()
+	srv.handler.ServeHTTP(stRec2, stReq2)
+	var stResp struct {
+		Status       string `json:"status"`
+		AllowedUntil int64  `json:"allowed_until"`
+	}
+	if err := json.Unmarshal(stRec2.Body.Bytes(), &stResp); err != nil {
+		t.Fatal(err)
+	}
+	if stResp.Status != "approved" || stResp.AllowedUntil <= 0 {
+		t.Fatalf("expected approved status with allowed_until > 0, got %+v", stResp)
+	}
+}
