@@ -1960,6 +1960,200 @@
     loadTemplates();
     loadExportGroups();
     loadBypass();
+    mountToolsExtCards();
+  }
+
+  function mountToolsExtCards() {
+    const dashView = document.getElementById("view-dashboard");
+    if (dashView && !document.getElementById("tools-ext-card")) {
+      const card = document.createElement("article");
+      card.className = "card";
+      card.id = "tools-ext-card";
+      card.style.marginTop = "16px";
+      card.innerHTML = [
+        '<div class="card-header"><h3>Diagnose, Aufnahme-Modus &amp; Heatmap</h3></div>',
+
+        // Point 1: App Recorder
+        '<div style="margin-bottom:16px">',
+        '  <div style="font-weight:600;font-size:13px;margin-bottom:6px">Aufnahme-Modus (App-Whitelisting-Assistent)</div>',
+        '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">',
+        '    <input type="text" id="rec-client" placeholder="IP, MAC oder Gerätename (leer = alle)" style="flex:1 1 180px">',
+        '    <select id="rec-secs"><option value="60" selected>Letzte 60 Sek.</option><option value="120">Letzte 2 Min.</option><option value="300">Letzte 5 Min.</option></select>',
+        '    <button type="button" class="btn btn-sm btn-primary" id="btn-rec-scan">Auswerten</button>',
+        '  </div>',
+        '  <div id="rec-out" class="muted" style="font-size:12px">Starte die App auf dem Gerät und klicke dann auf „Auswerten“.</div>',
+        '  <div id="rec-actions" class="hidden" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">',
+        '    <button type="button" class="btn btn-sm btn-secondary" id="btn-rec-allow-global">Ausgewählte global erlauben</button>',
+        '    <select id="rec-group-sel"></select>',
+        '    <button type="button" class="btn btn-sm btn-primary" id="btn-rec-allow-group">Für Gruppe erlauben</button>',
+        '  </div>',
+        '</div>',
+
+        // Point 2: Rule Priority Debugger
+        '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px;margin-bottom:16px">',
+        '  <div style="font-weight:600;font-size:13px;margin-bottom:6px">Regel-Debugger („Warum geblockt / erlaubt?“)</div>',
+        '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">',
+        '    <input type="text" id="dbg-domain" placeholder="z. B. youtube.com" style="flex:1 1 180px">',
+        '    <input type="text" id="dbg-client" placeholder="Client-IP (optional)" style="flex:0 1 150px">',
+        '    <button type="button" class="btn btn-sm btn-secondary" id="btn-dbg-run">Prüfen</button>',
+        '  </div>',
+        '  <div id="dbg-out" class="muted" style="font-size:12px">Domain eingeben, um jede Prüf-Ebene in exakter Reihenfolge zu sehen.</div>',
+        '</div>',
+
+        // Point 3: 24h x 7d Heatmap
+        '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px">',
+        '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">',
+        '    <span style="font-weight:600;font-size:13px">Aktivitäts-Heatmap (24 Std. × 7 Tage)</span>',
+        '    <div style="display:flex;gap:6px"><input type="text" id="hm-client" placeholder="Gerät/IP (leer = alle)" style="width:160px"><button type="button" class="btn btn-sm btn-ghost" id="btn-hm-load">Aktualisieren</button></div>',
+        '  </div>',
+        '  <div id="hm-grid" style="overflow-x:auto"></div>',
+        '</div>',
+      ].join("\n");
+      dashView.appendChild(card);
+
+      const loadRecGroups = async () => {
+        try {
+          const d = await apiFetch("/api/groups");
+          const sel = card.querySelector("#rec-group-sel");
+          if (sel) sel.innerHTML = (d.groups || []).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
+        } catch (_) {}
+      };
+      card.querySelector("#btn-rec-scan")?.addEventListener("click", async () => {
+        const client = (card.querySelector("#rec-client")?.value || "").trim();
+        const secs = card.querySelector("#rec-secs")?.value || "60";
+        try {
+          const d = await apiFetch("/api/recorder/blocked?client=" + encodeURIComponent(client) + "&seconds=" + encodeURIComponent(secs));
+          const list = Array.isArray(d.domains) ? d.domains : [];
+          const out = card.querySelector("#rec-out");
+          const acts = card.querySelector("#rec-actions");
+          if (!list.length) {
+            out.textContent = "In diesem Zeitraum wurden keine blockierten Domains gefunden.";
+            acts.classList.add("hidden");
+            return;
+          }
+          out.innerHTML = list.map((it) => `<label style="display:flex;align-items:center;gap:8px;padding:3px 0"><input type="checkbox" class="rec-dom-chk" value="${esc(it.domain)}" checked> <code>${esc(it.domain)}</code> <span class="badge badge-muted">${it.count}×</span> <span class="muted">${esc(it.reason || "")}</span></label>`).join("");
+          acts.classList.remove("hidden");
+          loadRecGroups();
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+      const applyRec = async (scope) => {
+        const domains = Array.from(card.querySelectorAll(".rec-dom-chk:checked")).map((c) => c.value);
+        if (!domains.length) return notify("Keine Domains ausgewählt", "error");
+        const group_id = scope === "group" ? (card.querySelector("#rec-group-sel")?.value || "") : "";
+        try {
+          const res = await apiFetch("/api/recorder/whitelist", { method: "POST", body: { domains, scope, group_id } });
+          notify(`${res.added || 0} Domain(s) freigegeben`, "success");
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      };
+      card.querySelector("#btn-rec-allow-global")?.addEventListener("click", () => applyRec("global"));
+      card.querySelector("#btn-rec-allow-group")?.addEventListener("click", () => applyRec("group"));
+
+      card.querySelector("#btn-dbg-run")?.addEventListener("click", async () => {
+        const dom = (card.querySelector("#dbg-domain")?.value || "").trim();
+        const cli = (card.querySelector("#dbg-client")?.value || "").trim();
+        if (!dom) return notify("Bitte eine Domain eingeben", "error");
+        try {
+          const d = await apiFetch("/api/debug/rule?domain=" + encodeURIComponent(dom) + "&client=" + encodeURIComponent(cli));
+          const badgeCls = d.final_status === "blocked" ? "badge-danger" : "badge-ok";
+          const rows = (d.steps || []).map((s) => {
+            const ic = s.status === "hit" ? "●" : (s.status === "skip" ? "○" : "✓");
+            const col = s.status === "hit" ? "#f59e0b" : (s.status === "skip" ? "#64748b" : "#22c55e");
+            return `<div style="padding:2px 0"><span style="color:${col};font-weight:700">${ic}</span> <strong>${esc(s.layer)}:</strong> ${esc(s.detail)}</div>`;
+          }).join("");
+          card.querySelector("#dbg-out").innerHTML = `<div style="margin-bottom:6px">Ergebnis: <span class="badge ${badgeCls}">${esc(d.final_status)}</span> — <strong>${esc(d.winning_rule)}</strong></div>${rows}`;
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+
+      const loadHeatmap = async () => {
+        const cli = (card.querySelector("#hm-client")?.value || "").trim();
+        try {
+          const d = await apiFetch("/api/stats/heatmap?client=" + encodeURIComponent(cli));
+          const days = d.days || ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+          const max = Math.max(1, d.max_total || 1);
+          const rows = (d.total || []).map((hours, di) => {
+            const cells = hours.map((cnt, hi) => {
+              const blk = ((d.blocked || [])[di] || [])[hi] || 0;
+              const alpha = cnt === 0 ? 0.08 : Math.min(0.95, 0.2 + (cnt / max) * 0.75);
+              const rgb = blk > cnt / 2 ? "244,63,94" : "56,189,248";
+              return `<div title="${days[di]} ${String(hi).padStart(2, "0")}:00 — ${cnt} Anfragen (${blk} geblockt)" style="width:14px;height:14px;border-radius:3px;background:rgba(${rgb},${alpha.toFixed(2)})"></div>`;
+            }).join("");
+            return `<div style="display:flex;align-items:center;gap:3px;margin-bottom:3px"><span style="width:24px;font-size:11px" class="muted">${days[di]}</span>${cells}</div>`;
+          }).join("");
+          card.querySelector("#hm-grid").innerHTML = rows + `<div class="muted" style="font-size:11px;margin-top:4px">${d.total_queries || 0} Anfragen (${d.blocked_queries || 0} geblockt) · Blau = erlaubt, Rot = überwiegend geblockt</div>`;
+        } catch (_) {}
+      };
+      card.querySelector("#btn-hm-load")?.addEventListener("click", loadHeatmap);
+      loadHeatmap();
+    }
+
+    // Point 5: Users & Roles card in Settings
+    const settingsView = document.getElementById("view-settings");
+    if (settingsView && !document.getElementById("users-roles-card")) {
+      const uCard = document.createElement("article");
+      uCard.className = "card";
+      uCard.id = "users-roles-card";
+      uCard.style.marginTop = "16px";
+      uCard.innerHTML = [
+        '<div class="card-header"><h3>Benutzer &amp; Rollen</h3></div>',
+        '<p class="muted card-desc">Zusätzliche Konten mit eingeschränkten Rechten: <strong>Eltern</strong> (Gruppen, Auszeiten, Gutscheine, Anfragen), <strong>Lesen</strong> (nur Ansicht) oder <strong>Admin</strong>.</p>',
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">',
+        '  <input type="text" id="usr-name" placeholder="Benutzername" style="flex:1 1 140px">',
+        '  <select id="usr-role"><option value="parent">Eltern</option><option value="viewer">Lesen</option><option value="admin">Admin</option></select>',
+        '  <input type="password" id="usr-pass" placeholder="Passwort (min. 8 Zeichen)" style="flex:1 1 160px">',
+        '  <button type="button" class="btn btn-sm btn-primary" id="btn-usr-add">Speichern</button>',
+        '</div>',
+        '<div id="usr-list" class="muted" style="font-size:12px">Lade Benutzer…</div>',
+      ].join("\n");
+      settingsView.appendChild(uCard);
+
+      const loadUsers = async () => {
+        try {
+          const d = await apiFetch("/api/auth/users");
+          const users = Array.isArray(d.users) ? d.users : [];
+          const el = uCard.querySelector("#usr-list");
+          if (!users.length) {
+            el.textContent = "Keine zusätzlichen Benutzer angelegt (nur Haupt-Admin: " + (d.primary_username || "admin") + ").";
+            return;
+          }
+          el.innerHTML = users.map((u) => {
+            const lbl = u.role === "parent" ? "Eltern" : (u.role === "viewer" ? "Lesen" : "Admin");
+            return `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0"><span><strong>${esc(u.username)}</strong> <span class="badge badge-muted">${lbl}</span></span><button type="button" class="btn btn-sm btn-ghost" data-del-usr="${esc(u.username)}">Löschen</button></div>`;
+          }).join("");
+          el.querySelectorAll("[data-del-usr]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              if (!confirm("Benutzer wirklich löschen?")) return;
+              try {
+                await apiFetch("/api/auth/users/" + encodeURIComponent(btn.dataset.delUsr), { method: "DELETE" });
+                loadUsers();
+              } catch (err) {
+                notify("Fehler: " + err.message, "error");
+              }
+            });
+          });
+        } catch (_) {}
+      };
+      uCard.querySelector("#btn-usr-add")?.addEventListener("click", async () => {
+        const username = (uCard.querySelector("#usr-name")?.value || "").trim();
+        const role = uCard.querySelector("#usr-role")?.value || "parent";
+        const password = uCard.querySelector("#usr-pass")?.value || "";
+        try {
+          await apiFetch("/api/auth/users", { method: "POST", body: { username, role, password } });
+          uCard.querySelector("#usr-name").value = "";
+          uCard.querySelector("#usr-pass").value = "";
+          notify("Benutzer gespeichert", "success");
+          loadUsers();
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+      loadUsers();
+    }
   }
 
   function mountBlockpageCACard() {

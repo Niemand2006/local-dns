@@ -117,6 +117,13 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("GET /api/auth/tokens", s.handleListAPITokens)
 	mux.HandleFunc("POST /api/auth/tokens", s.handleCreateAPIToken)
 	mux.HandleFunc("DELETE /api/auth/tokens/{id}", s.handleDeleteAPIToken)
+	mux.HandleFunc("GET /api/auth/users", s.handleListUsers)
+	mux.HandleFunc("POST /api/auth/users", s.handleUpsertUser)
+	mux.HandleFunc("DELETE /api/auth/users/{username}", s.handleDeleteUser)
+	mux.HandleFunc("GET /api/recorder/blocked", s.handleGetRecorderBlocked)
+	mux.HandleFunc("POST /api/recorder/whitelist", s.handleRecorderWhitelist)
+	mux.HandleFunc("GET /api/debug/rule", s.handleDebugRule)
+	mux.HandleFunc("GET /api/stats/heatmap", s.handleGetHeatmap)
 	mux.HandleFunc("GET /api/audit", s.handleGetAuditLog)
 	mux.HandleFunc("GET /api/clients/diagnose", s.handleDiagnoseClient)
 

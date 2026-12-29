@@ -35,6 +35,7 @@ var dummyBcryptHash, _ = bcrypt.GenerateFromPassword([]byte("localdns-dummy-timi
 
 type sessionEntry struct {
 	username  string
+	role      string
 	expiresAt time.Time
 }
 
@@ -57,6 +58,13 @@ func newAuthManager() *authManager {
 }
 
 func (a *authManager) CreateSession(username string) (string, time.Time, error) {
+	return a.CreateSessionWithRole(username, "admin")
+}
+
+func (a *authManager) CreateSessionWithRole(username, role string) (string, time.Time, error) {
+	if role != "admin" && role != "parent" && role != "viewer" {
+		role = "viewer"
+	}
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", time.Time{}, fmt.Errorf("session token rand: %w", err)
@@ -88,13 +96,18 @@ func (a *authManager) CreateSession(username string) (string, time.Time, error) 
 		delete(a.sessions, oldestKey)
 	}
 
-	a.sessions[token] = sessionEntry{username: username, expiresAt: exp}
+	a.sessions[token] = sessionEntry{username: username, role: role, expiresAt: exp}
 	return token, exp, nil
 }
 
 func (a *authManager) ValidateSession(token string) (string, bool) {
+	u, _, ok := a.ValidateSessionWithRole(token)
+	return u, ok
+}
+
+func (a *authManager) ValidateSessionWithRole(token string) (string, string, bool) {
 	if len(token) != 64 {
-		return "", false
+		return "", "", false
 	}
 	now := time.Now().UTC()
 
@@ -102,15 +115,19 @@ func (a *authManager) ValidateSession(token string) (string, bool) {
 	entry, ok := a.sessions[token]
 	a.mu.RUnlock()
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	if now.After(entry.expiresAt) {
 		a.mu.Lock()
 		delete(a.sessions, token)
 		a.mu.Unlock()
-		return "", false
+		return "", "", false
 	}
-	return entry.username, true
+	role := entry.role
+	if role == "" {
+		role = "admin"
+	}
+	return entry.username, role, true
 }
 
 func (a *authManager) DeleteSession(token string) {
@@ -424,14 +441,19 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Enforce session authentication on all protected /api/* routes when enabled.
+		// Enforce session authentication and role-based authorization on all protected /api/* routes when enabled.
 		if authActive && isAPI {
 			switch r.URL.Path {
 			case "/api/auth/status", "/api/auth/login", "/api/auth/logout":
 				// Public auth endpoints
 			default:
-				if _, ok := s.auth.ValidateSession(readSessionCookie(r)); !ok {
+				_, role, ok := s.auth.ValidateSessionWithRole(readSessionCookie(r))
+				if !ok {
 					writeError(w, http.StatusUnauthorized, "Anmeldung erforderlich")
+					return
+				}
+				if !isRoleAllowed(role, r.Method, r.URL.Path) {
+					writeError(w, http.StatusForbidden, "Unzureichende Berechtigung für diese Rolle")
 					return
 				}
 			}
@@ -446,11 +468,13 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	enabled := cfg.Auth.Enabled && cfg.Auth.PasswordHash != ""
 	authenticated := !enabled
 	username := ""
+	role := "admin"
 
 	if enabled {
-		if u, ok := s.auth.ValidateSession(readSessionCookie(r)); ok {
+		if u, rl, ok := s.auth.ValidateSessionWithRole(readSessionCookie(r)); ok {
 			authenticated = true
 			username = u
+			role = rl
 		}
 	} else {
 		username = cfg.Auth.Username
@@ -463,6 +487,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"enabled":        enabled,
 		"authenticated":  authenticated,
 		"username":       username,
+		"role":           role,
 		"totp_enabled":   cfg.Auth.TOTPEnabled && cfg.Auth.TOTPSecret != "",
 		"client_private": isPrivateOrLoopback(r.RemoteAddr),
 	})
@@ -505,10 +530,24 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	gotUser := strings.TrimSpace(body.Username)
 	userMatch := subtle.ConstantTimeCompare([]byte(gotUser), []byte(expectedUser)) == 1
+	matchedRole := "admin"
+	isPrimary := userMatch
 
 	hashToCheck := []byte(cfg.Auth.PasswordHash)
 	if !userMatch {
 		hashToCheck = dummyBcryptHash
+		for _, acct := range cfg.Auth.Users {
+			if subtle.ConstantTimeCompare([]byte(gotUser), []byte(acct.Username)) == 1 && acct.PasswordHash != "" {
+				userMatch = true
+				isPrimary = false
+				matchedRole = acct.Role
+				if matchedRole == "" {
+					matchedRole = "viewer"
+				}
+				hashToCheck = []byte(acct.PasswordHash)
+				break
+			}
+		}
 	}
 	passErr := bcrypt.CompareHashAndPassword(hashToCheck, []byte(body.Password))
 
@@ -519,7 +558,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if cfg.Auth.TOTPEnabled && cfg.Auth.TOTPSecret != "" {
+	if isPrimary && cfg.Auth.TOTPEnabled && cfg.Auth.TOTPSecret != "" {
 		if !verifyTOTP(cfg.Auth.TOTPSecret, body.TOTPCode, time.Now()) {
 			s.auth.RecordLoginFailure(clientIP)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
@@ -531,7 +570,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.auth.ClearLoginFailures(clientIP)
-	token, exp, err := s.auth.CreateSession(expectedUser)
+	token, exp, err := s.auth.CreateSessionWithRole(gotUser, matchedRole)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Sitzung konnte nicht erstellt werden")
 		return
@@ -540,7 +579,8 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"enabled":       true,
-		"username":      expectedUser,
+		"username":      gotUser,
+		"role":          matchedRole,
 	})
 }
 

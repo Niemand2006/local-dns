@@ -69,14 +69,23 @@ type APIToken struct {
 	LastUsedAt string   `json:"last_used_at,omitempty"`
 }
 
+// UserAccount represents an additional role-scoped dashboard user (admin, parent, viewer).
+type UserAccount struct {
+	Username     string `json:"username"`
+	Role         string `json:"role"` // "admin" | "parent" | "viewer"
+	PasswordHash string `json:"password_hash"`
+	CreatedAt    string `json:"created_at,omitempty"`
+}
+
 // AuthConfig holds optional password protection for the web dashboard and management API.
 type AuthConfig struct {
-	Enabled      bool       `json:"enabled"`
-	Username     string     `json:"username"`
-	PasswordHash string     `json:"password_hash,omitempty"`
-	TOTPEnabled  bool       `json:"totp_enabled,omitempty"`
-	TOTPSecret   string     `json:"totp_secret,omitempty"`
-	APITokens    []APIToken `json:"api_tokens,omitempty"`
+	Enabled      bool          `json:"enabled"`
+	Username     string        `json:"username"`
+	PasswordHash string        `json:"password_hash,omitempty"`
+	TOTPEnabled  bool          `json:"totp_enabled,omitempty"`
+	TOTPSecret   string        `json:"totp_secret,omitempty"`
+	APITokens    []APIToken    `json:"api_tokens,omitempty"`
+	Users        []UserAccount `json:"users,omitempty"`
 }
 
 // RemoteDNSClient represents a single mobile/remote device allowed to use DoT (Android Private DNS) or DoH.
