@@ -10,7 +10,51 @@ function Normalize-KeyPath {
     return $Raw.Trim().Trim('"', "'").Trim()
 }
 
-$KeyPath = Normalize-KeyPath $KeyPath
+$ConfigDir = if ($env:APPDATA) { Join-Path $env:APPDATA "LocalDNS" } else { $env:USERPROFILE }
+$ConfigPath = Join-Path $ConfigDir "keygen-config.json"
+
+function Load-SavedKeyPath {
+    if (-not (Test-Path -LiteralPath $ConfigPath)) {
+        return ""
+    }
+    try {
+        $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($cfg -and $cfg.key_path) {
+            return Normalize-KeyPath ([string]$cfg.key_path)
+        }
+    } catch {
+        # Ignore malformed config file and fall back to default path.
+    }
+    return ""
+}
+
+function Save-SavedKeyPath {
+    param([string]$Path)
+    $clean = Normalize-KeyPath $Path
+    if ([string]::IsNullOrWhiteSpace($clean)) {
+        return
+    }
+    try {
+        if (-not (Test-Path -LiteralPath $ConfigDir)) {
+            New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
+        }
+        @{ key_path = $clean } | ConvertTo-Json | Set-Content -LiteralPath $ConfigPath -Encoding UTF8
+    } catch {
+        Write-Host "Warnung: Pfad konnte nicht gespeichert werden: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+if ($PSBoundParameters.ContainsKey("KeyPath")) {
+    $KeyPath = Normalize-KeyPath $KeyPath
+    Save-SavedKeyPath $KeyPath
+} else {
+    $savedPath = Load-SavedKeyPath
+    if ($savedPath) {
+        $KeyPath = $savedPath
+    } else {
+        $KeyPath = Normalize-KeyPath $KeyPath
+    }
+}
 $ErrorActionPreference = "Continue"
 $LocalDnsDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 
@@ -141,6 +185,7 @@ while ($true) {
             $res = Invoke-Keygen $argsList
             Write-Host $res.Output
             if ($res.ExitCode -eq 0) {
+                Save-SavedKeyPath $KeyPath
                 $newPub = Get-ActivePubKey
                 if ($newPub -and (Copy-ToClipboardSafe -Value $newPub)) {
                     Write-Host ""
@@ -263,7 +308,8 @@ while ($true) {
             $newPath = Normalize-KeyPath (Read-Host "Neuer Pfad zur Private-Key-Datei")
             if (-not [string]::IsNullOrWhiteSpace($newPath)) {
                 $KeyPath = $newPath
-                Write-Host "Pfad aktualisiert: $KeyPath" -ForegroundColor Green
+                Save-SavedKeyPath $KeyPath
+                Write-Host "Pfad aktualisiert und gespeichert: $KeyPath" -ForegroundColor Green
             }
             Wait-Enter
         }
