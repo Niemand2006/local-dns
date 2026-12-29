@@ -1546,11 +1546,155 @@
     enhanceScrollableTables();
     mountExtraCards();
     mountBlockpageCACard();
+    mountFamilyDashboardCard();
     loadAPITokens();
     loadAuditLog();
     loadUpdateNodeVersions();
     refreshUpdaterExtras();
     mountMQTTCard();
+  }
+
+  function mountFamilyDashboardCard() {
+    const dashView = document.getElementById("view-dashboard");
+    if (!dashView || document.getElementById("family-dashboard-card")) return;
+    const card = document.createElement("article");
+    card.className = "card";
+    card.id = "family-dashboard-card";
+    card.style.marginTop = "16px";
+    card.innerHTML = [
+      '<div class="card-header"><h3>Familien-Steuerung (/blocked)</h3><span class="badge badge-muted" id="fam-pending-badge">0 offen</span></div>',
+      '<div id="fam-pending-list" class="muted" style="font-size:13px;margin-bottom:14px">Lade offene Anfragen…</div>',
+      '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px;margin-bottom:14px">',
+      '  <div style="font-weight:600;font-size:13px;margin-bottom:8px">Familien-Auszeit (sperrt Gruppe sofort)</div>',
+      '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">',
+      '    <select id="fam-timeout-group" style="min-width:160px"></select>',
+      '    <button type="button" class="btn btn-sm btn-secondary" data-to-min="15" data-to-reason="Kurze Pause">15 Min.</button>',
+      '    <button type="button" class="btn btn-sm btn-secondary" data-to-min="30" data-to-reason="Essenszeit">🍽️ Essenszeit (30m)</button>',
+      '    <button type="button" class="btn btn-sm btn-secondary" data-to-min="45" data-to-reason="Hausaufgaben">📚 Hausaufgaben (45m)</button>',
+      '    <button type="button" class="btn btn-sm btn-danger" data-to-min="0" data-to-reason="">Beenden</button>',
+      '  </div>',
+      '</div>',
+      '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px">',
+      '  <div style="font-weight:600;font-size:13px;margin-bottom:8px">Zeit-Gutscheine (Codes für /blocked)</div>',
+      '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">',
+      '    <select id="fam-voucher-svc"><option value="youtube">YouTube</option><option value="tiktok">TikTok</option><option value="instagram">Instagram</option><option value="roblox">Roblox</option><option value="minecraft">Minecraft</option><option value="netflix">Netflix</option><option value="twitch">Twitch</option></select>',
+      '    <select id="fam-voucher-min"><option value="15">+15 Min.</option><option value="30" selected>+30 Min.</option><option value="60">+60 Min.</option><option value="120">+2 Std.</option></select>',
+      '    <button type="button" class="btn btn-sm btn-primary" id="btn-fam-voucher-create">Gutschein erstellen</button>',
+      '  </div>',
+      '  <div id="fam-voucher-list" class="muted" style="font-size:12px">Lade Gutscheine…</div>',
+      '</div>',
+    ].join("\n");
+    dashView.appendChild(card);
+
+    const loadPending = async () => {
+      try {
+        const d = await apiFetch("/api/unlock/pending");
+        const items = Array.isArray(d.items) ? d.items : [];
+        const openItems = items.filter((i) => i.status === "pending");
+        const badge = card.querySelector("#fam-pending-badge");
+        if (badge) {
+          badge.textContent = openItems.length + " offen";
+          badge.className = openItems.length > 0 ? "badge badge-warn" : "badge badge-muted";
+        }
+        const listEl = card.querySelector("#fam-pending-list");
+        if (!openItems.length) {
+          listEl.innerHTML = '<span class="muted">Aktuell keine offenen Freigabe-Anfragen.</span>';
+          return;
+        }
+        listEl.innerHTML = openItems.map((it) => {
+          const what = it.service_name || it.budget_name || it.domain || it.kind;
+          const rsn = it.reason ? ` · „${esc(it.reason)}“` : "";
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--border,#2a354d)"><div><strong>${esc(what)}</strong> (${it.minutes || 15}m) — ${esc(it.requester || it.client_ip || "")}${rsn}</div><div style="display:flex;gap:6px"><button type="button" class="btn btn-sm btn-primary" data-decide-id="${esc(it.id)}" data-decide-act="approve">✓ Genehmigen</button><button type="button" class="btn btn-sm btn-danger" data-decide-id="${esc(it.id)}" data-decide-act="deny">✕ Ablehnen</button></div></div>`;
+        }).join("");
+        listEl.querySelectorAll("[data-decide-id]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const id = btn.dataset.decideId;
+            const act = btn.dataset.decideAct;
+            let reply = "";
+            if (act === "deny") {
+              reply = prompt("Kurze Nachricht ans Kind (optional):", "Erst Hausaufgaben fertig");
+              if (reply === null) return;
+            }
+            try {
+              await apiFetch("/api/unlock/pending/" + encodeURIComponent(id) + "/decide", { method: "POST", body: { action: act, reply } });
+              notify(act === "approve" ? "Freigabe erteilt" : "Anfrage abgelehnt", "success");
+              loadPending();
+            } catch (err) {
+              notify("Fehler: " + err.message, "error");
+            }
+          });
+        });
+      } catch (_) {}
+    };
+
+    const loadGroups = async () => {
+      try {
+        const d = await apiFetch("/api/groups");
+        const sel = card.querySelector("#fam-timeout-group");
+        const groups = Array.isArray(d.groups) ? d.groups : [];
+        if (sel) {
+          sel.innerHTML = groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
+        }
+      } catch (_) {}
+    };
+
+    const loadVouchers = async () => {
+      try {
+        const d = await apiFetch("/api/vouchers");
+        const list = Array.isArray(d.vouchers) ? d.vouchers : [];
+        const el = card.querySelector("#fam-voucher-list");
+        if (!list.length) {
+          el.textContent = "Noch keine Gutscheine erstellt.";
+          return;
+        }
+        el.innerHTML = list.map((v) => {
+          const used = v.used_at ? `<span class="badge badge-muted">Eingelöst (${esc(v.used_by || "")})</span>` : `<span class="badge badge-ok">Offen</span>`;
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0"><span><code>${esc(v.code)}</code> — ${esc(v.label || "")} ${used}</span><button type="button" class="btn btn-sm btn-ghost" data-del-voucher="${esc(v.code)}">Löschen</button></div>`;
+        }).join("");
+        el.querySelectorAll("[data-del-voucher]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            try {
+              await apiFetch("/api/vouchers/" + encodeURIComponent(btn.dataset.delVoucher), { method: "DELETE" });
+              loadVouchers();
+            } catch (err) {
+              notify("Fehler: " + err.message, "error");
+            }
+          });
+        });
+      } catch (_) {}
+    };
+
+    card.querySelectorAll("[data-to-min]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const gid = card.querySelector("#fam-timeout-group")?.value;
+        if (!gid) return notify("Keine Gruppe ausgewählt", "error");
+        const mins = parseInt(btn.dataset.toMin, 10) || 0;
+        const reason = btn.dataset.toReason || "";
+        try {
+          await apiFetch("/api/groups/" + encodeURIComponent(gid) + "/timeout", { method: "POST", body: { minutes: mins, reason } });
+          notify(mins > 0 ? `Auszeit gestartet: ${reason} (${mins}m)` : "Auszeit beendet", "success");
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+    });
+
+    card.querySelector("#btn-fam-voucher-create")?.addEventListener("click", async () => {
+      const service_id = card.querySelector("#fam-voucher-svc")?.value || "youtube";
+      const minutes = parseInt(card.querySelector("#fam-voucher-min")?.value, 10) || 30;
+      try {
+        const res = await apiFetch("/api/vouchers", { method: "POST", body: { kind: "service_allow", service_id, minutes } });
+        notify(`Gutschein erstellt: ${res.voucher?.code || ""}`, "success");
+        loadVouchers();
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+
+    loadPending();
+    loadGroups();
+    loadVouchers();
+    setInterval(loadPending, 10000);
   }
 
   function mountBlockpageCACard() {
@@ -1589,7 +1733,9 @@
       '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">',
       '    <label style="flex:1 1 200px;font-size:12px" class="muted">Portal-Titel<input type="text" id="settings-blockpage-title" placeholder="LocalDNS — Geräte-Portal" maxlength="80" style="width:100%;margin-top:4px"></label>',
       '    <label style="flex:0 0 140px;font-size:12px" class="muted">Standard-Design<select id="settings-blockpage-theme" style="width:100%;margin-top:4px"><option value="dark">Dunkel</option><option value="light">Hell</option></select></label>',
+      '    <label style="flex:0 0 150px;font-size:12px" class="muted">Eltern-PIN (4–8 Ziff.)<input type="password" inputmode="numeric" id="settings-blockpage-pin" placeholder="leer = unverändert" maxlength="8" style="width:100%;margin-top:4px"></label>',
       '    <button type="button" class="btn btn-secondary btn-sm" id="btn-bp-branding-save">Portal-Design speichern</button>',
+      '    <button type="button" class="btn btn-danger btn-sm hidden" id="btn-bp-pin-clear">PIN löschen</button>',
       '  </div>',
       '</div>',
     ].join("\n");
@@ -1600,7 +1746,9 @@
     const regenBtn = box.querySelector("#btn-bp-ca-regen");
     const titleInp = box.querySelector("#settings-blockpage-title");
     const themeSel = box.querySelector("#settings-blockpage-theme");
+    const pinInp = box.querySelector("#settings-blockpage-pin");
     const brandingBtn = box.querySelector("#btn-bp-branding-save");
+    const pinClearBtn = box.querySelector("#btn-bp-pin-clear");
 
     const loadStatus = async () => {
       try {
@@ -1608,6 +1756,7 @@
         chk.checked = Boolean(d.enabled);
         if (titleInp && document.activeElement !== titleInp) titleInp.value = d.title || "";
         if (themeSel && document.activeElement !== themeSel) themeSel.value = d.theme === "light" ? "light" : "dark";
+        if (pinClearBtn) pinClearBtn.classList.toggle("hidden", !d.has_parent_pin);
         const ca = d.ca || {};
         const lines = [];
         if (d.block_mode !== "page") {
@@ -1657,14 +1806,30 @@
     if (brandingBtn) {
       brandingBtn.addEventListener("click", async () => {
         try {
+          const payload = {
+            title: (titleInp?.value || "").trim(),
+            theme: themeSel?.value === "light" ? "light" : "dark",
+          };
+          const pinVal = (pinInp?.value || "").trim();
+          if (pinVal) payload.parent_pin = pinVal;
+          await apiFetch("/api/blockpage/branding", { method: "PUT", body: payload });
+          if (pinInp) pinInp.value = "";
+          notify("Portal-Design gespeichert", "success");
+          loadStatus();
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+    }
+    if (pinClearBtn) {
+      pinClearBtn.addEventListener("click", async () => {
+        if (!confirm("Eltern-PIN wirklich löschen?")) return;
+        try {
           await apiFetch("/api/blockpage/branding", {
             method: "PUT",
-            body: {
-              title: (titleInp?.value || "").trim(),
-              theme: themeSel?.value === "light" ? "light" : "dark",
-            },
+            body: { title: (titleInp?.value || "").trim(), theme: themeSel?.value === "light" ? "light" : "dark", clear_pin: true },
           });
-          notify("Portal-Design gespeichert", "success");
+          notify("Eltern-PIN entfernt", "success");
           loadStatus();
         } catch (err) {
           notify("Fehler: " + err.message, "error");

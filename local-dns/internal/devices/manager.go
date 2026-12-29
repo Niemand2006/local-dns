@@ -78,6 +78,8 @@ type compiledGroupPolicy struct {
 	bypassBlocklists    bool
 	bypassUntil         time.Time
 	focusUntil          time.Time
+	timeoutUntil        time.Time
+	timeoutReason       string
 	safeSearch          bool
 	youtubeRestricted   string
 	upstreams           []string
@@ -200,6 +202,12 @@ func (m *Manager) Rebuild() {
 		if grp.FocusUntil != "" {
 			if ft, err := time.Parse(time.RFC3339, grp.FocusUntil); err == nil {
 				cg.focusUntil = ft
+			}
+		}
+		if grp.TimeoutUntil != "" {
+			if tt, err := time.Parse(time.RFC3339, grp.TimeoutUntil); err == nil {
+				cg.timeoutUntil = tt
+				cg.timeoutReason = strings.TrimSpace(grp.TimeoutReason)
 			}
 		}
 		for _, sid := range defaultFocusServiceIDs {
@@ -535,6 +543,17 @@ func (m *Manager) applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDom
 	)
 
 	for _, grp := range pol.groups {
+		if !grp.timeoutUntil.IsZero() && grp.timeoutUntil.After(now) && normDomain != "" {
+			lbl := grp.timeoutReason
+			if lbl == "" {
+				lbl = "Familien-Auszeit"
+			}
+			decision.Blocked = true
+			decision.GroupAllowed = false
+			decision.Reason = fmt.Sprintf("Auszeit (%s) bis %s (Gruppe \"%s\")", lbl, grp.timeoutUntil.Local().Format("15:04"), grp.groupName)
+			decision.MatchedRule = "*"
+			continue
+		}
 		if !grp.schedule.IsActiveAt(now) {
 			continue
 		}

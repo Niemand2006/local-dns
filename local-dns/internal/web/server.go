@@ -237,6 +237,14 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/blockpage/ca/regenerate", s.handleRegenerateBlockpageCA)
 	mux.HandleFunc("POST /api/unlock/request", s.handleRequestUnlock)
 	mux.HandleFunc("GET /api/unlock/status", s.handleUnlockStatus)
+	mux.HandleFunc("GET /api/unlock/pending", s.handleGetPendingUnlocks)
+	mux.HandleFunc("POST /api/unlock/pending/{id}/decide", s.handleDecidePendingUnlock)
+	mux.HandleFunc("POST /api/unlock/pin", s.handlePinUnlock)
+	mux.HandleFunc("POST /api/groups/{id}/timeout", s.handleSetGroupTimeout)
+	mux.HandleFunc("GET /api/vouchers", s.handleGetVouchers)
+	mux.HandleFunc("POST /api/vouchers", s.handleCreateVoucher)
+	mux.HandleFunc("DELETE /api/vouchers/{code}", s.handleDeleteVoucher)
+	mux.HandleFunc("POST /api/vouchers/redeem", s.handleRedeemVoucher)
 	mux.HandleFunc("POST /api/unlock/direct", s.handleDirectUnlock)
 	mux.HandleFunc("GET /unlock/approve", s.handleApproveUnlockPage)
 	mux.HandleFunc("POST /unlock/approve", s.handleApproveUnlock)
@@ -547,7 +555,7 @@ func (s *Server) ApplyTLS(ctx context.Context) error {
 				if s.maybeRedirectBlockedHost(w, r) {
 					return
 				}
-				if r.URL.Path == "/blocked" || r.URL.Path == "/blocked.webmanifest" || r.URL.Path == "/icon-192.png" || r.URL.Path == "/icon-512.png" || r.URL.Path == "/unlock/approve" || r.URL.Path == "/api/unlock/request" || r.URL.Path == "/api/unlock/status" || r.URL.Path == "/blockpage-ca.crt" {
+				if r.URL.Path == "/blocked" || r.URL.Path == "/blocked.webmanifest" || r.URL.Path == "/icon-192.png" || r.URL.Path == "/icon-512.png" || r.URL.Path == "/unlock/approve" || r.URL.Path == "/api/unlock/request" || r.URL.Path == "/api/unlock/status" || r.URL.Path == "/api/unlock/pin" || r.URL.Path == "/api/vouchers/redeem" || r.URL.Path == "/blockpage-ca.crt" {
 					s.handler.ServeHTTP(w, r)
 					return
 				}

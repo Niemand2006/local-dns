@@ -3,6 +3,9 @@ package web
 import (
 	"net/http"
 	"strings"
+	"unicode"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"local-dns/internal/config"
 	"local-dns/internal/tlsmanager"
@@ -25,21 +28,36 @@ func (s *Server) handleGetBlockpageCA(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":       cfg.BlockPageHTTPSCA,
-		"block_mode":    cfg.BlockMode,
-		"title":         cfg.BlockPageTitle,
-		"theme":         theme,
-		"ca":            st,
-		"https_running": httpsRunning,
-		"https_error":   httpsErr,
-		"download_url":  "/blockpage-ca.crt",
+		"enabled":        cfg.BlockPageHTTPSCA,
+		"block_mode":     cfg.BlockMode,
+		"title":          cfg.BlockPageTitle,
+		"theme":          theme,
+		"has_parent_pin": cfg.BlockPageParentPINHash != "",
+		"ca":             st,
+		"https_running":  httpsRunning,
+		"https_error":    httpsErr,
+		"download_url":   "/blockpage-ca.crt",
 	})
+}
+
+func isValidParentPIN(pin string) bool {
+	if len(pin) < 4 || len(pin) > 8 {
+		return false
+	}
+	for _, r := range pin {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleSetBlockpageBranding(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Title string `json:"title"`
-		Theme string `json:"theme"`
+		Title     string `json:"title"`
+		Theme     string `json:"theme"`
+		ParentPIN string `json:"parent_pin,omitempty"`
+		ClearPIN  bool   `json:"clear_pin,omitempty"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -53,9 +71,28 @@ func (s *Server) handleSetBlockpageBranding(w http.ResponseWriter, r *http.Reque
 	if theme != "light" {
 		theme = "dark"
 	}
+	rawPIN := strings.TrimSpace(body.ParentPIN)
+	var pinHash string
+	if rawPIN != "" {
+		if !isValidParentPIN(rawPIN) {
+			writeError(w, http.StatusBadRequest, "Eltern-PIN muss aus 4 bis 8 Ziffern bestehen")
+			return
+		}
+		h, err := bcrypt.GenerateFromPassword([]byte(rawPIN), bcrypt.DefaultCost)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "PIN konnte nicht verschlüsselt werden")
+			return
+		}
+		pinHash = string(h)
+	}
 	if err := s.store.Update(func(c *config.Config) error {
 		c.BlockPageTitle = title
 		c.BlockPageTheme = theme
+		if body.ClearPIN {
+			c.BlockPageParentPINHash = ""
+		} else if pinHash != "" {
+			c.BlockPageParentPINHash = pinHash
+		}
 		return nil
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

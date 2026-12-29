@@ -364,6 +364,8 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			r.URL.Path == "/unlock/approve" ||
 			r.URL.Path == "/api/unlock/request" ||
 			r.URL.Path == "/api/unlock/status" ||
+			r.URL.Path == "/api/unlock/pin" ||
+			r.URL.Path == "/api/vouchers/redeem" ||
 			r.URL.Path == "/api/cluster/sync" ||
 			r.URL.Path == "/api/cluster/push" ||
 			r.URL.Path == "/api/cluster/update" {

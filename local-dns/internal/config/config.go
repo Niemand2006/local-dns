@@ -554,6 +554,21 @@ type GroupTimeBudget struct {
 	NotifyOnExhausted bool     `json:"notify_on_exhausted,omitempty"`
 }
 
+// TimeVoucher is a one-time redeemable reward code (e.g. "BONUS-4821") for /blocked.
+type TimeVoucher struct {
+	Code      string `json:"code"`
+	Label     string `json:"label,omitempty"`
+	Kind      string `json:"kind"` // "service_allow", "budget_bonus", "domain_allow"
+	GroupID   string `json:"group_id,omitempty"`
+	BudgetID  string `json:"budget_id,omitempty"`
+	ServiceID string `json:"service_id,omitempty"`
+	Domain    string `json:"domain,omitempty"`
+	Minutes   int    `json:"minutes"`
+	CreatedAt string `json:"created_at"`
+	UsedAt    string `json:"used_at,omitempty"`
+	UsedBy    string `json:"used_by,omitempty"`
+}
+
 // Group defines a device group with per-group blocked services, custom domains,
 // SafeSearch / YouTube Restricted Mode, optional schedule, and daily time budgets.
 type Group struct {
@@ -565,7 +580,9 @@ type Group struct {
 	CustomAllowed     []string          `json:"custom_allowed,omitempty"`
 	BypassBlocklists  bool              `json:"bypass_blocklists"`
 	BypassUntil       string            `json:"bypass_until,omitempty"` // RFC3339 temporary pause timestamp for dashboard quick-toggle
-	FocusUntil        string            `json:"focus_until,omitempty"`  // RFC3339 temporary focus/study mode timestamp (blocks distractions)
+	FocusUntil          string            `json:"focus_until,omitempty"`    // RFC3339 temporary focus/study mode timestamp (blocks distractions)
+	TimeoutUntil        string            `json:"timeout_until,omitempty"`  // RFC3339 temporary full internet timeout timestamp (e.g. mealtime)
+	TimeoutReason       string            `json:"timeout_reason,omitempty"` // Optional label shown on /blocked during timeout
 	SafeSearch        bool              `json:"safe_search"`
 	YouTubeRestricted string            `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
 	Upstreams           []string          `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
@@ -733,8 +750,10 @@ type Config struct {
 	BlockPageURL             string               `json:"block_page_url,omitempty"`      // Public/LAN base URL used in approval links
 	BlockPageIP              string               `json:"block_page_ip,omitempty"`       // Optional IPv4 returned when block_mode == "page"
 	BlockPageHTTPSCA         bool                 `json:"block_page_https_ca,omitempty"` // Optional local Root-CA for HTTPS blockpage SNI certs
-	BlockPageTitle           string               `json:"block_page_title,omitempty"`    // Optional custom heading for /blocked portal
-	BlockPageTheme           string               `json:"block_page_theme,omitempty"`    // Optional default theme: "dark" (default) or "light"
+	BlockPageTitle           string               `json:"block_page_title,omitempty"`          // Optional custom heading for /blocked portal
+	BlockPageTheme           string               `json:"block_page_theme,omitempty"`          // Optional default theme: "dark" (default) or "light"
+	BlockPageParentPINHash   string               `json:"block_page_parent_pin_hash,omitempty"` // Optional bcrypt hash for 4-8 digit Parent PIN on /blocked
+	Vouchers                 []TimeVoucher        `json:"vouchers,omitempty"`                  // Redeemable one-time bonus/unlock codes for /blocked
 	ThreatDetectionEnabled   bool                 `json:"threat_detection_enabled"`
 	ThreatAutoBlock          bool                 `json:"threat_auto_block"`
 	DNSACLEnabled            bool                 `json:"dns_acl_enabled"`
@@ -3332,6 +3351,8 @@ func cloneConfig(src Config) Config {
 			BypassBlocklists:  g.BypassBlocklists,
 			BypassUntil:       g.BypassUntil,
 			FocusUntil:        g.FocusUntil,
+			TimeoutUntil:      g.TimeoutUntil,
+			TimeoutReason:     g.TimeoutReason,
 			SafeSearch:        g.SafeSearch,
 			YouTubeRestricted: g.YouTubeRestricted,
 			Upstreams:           append([]string(nil), g.Upstreams...),
@@ -3349,6 +3370,9 @@ func cloneConfig(src Config) Config {
 			LastIP:   d.LastIP,
 			Notes:    d.Notes,
 		}
+	}
+	if len(src.Vouchers) > 0 {
+		dst.Vouchers = append([]TimeVoucher(nil), src.Vouchers...)
 	}
 	return dst
 }
