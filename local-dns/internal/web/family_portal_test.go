@@ -12,6 +12,7 @@ import (
 
 	"local-dns/internal/config"
 	"local-dns/internal/devices"
+	"local-dns/internal/querylog"
 )
 
 func TestFamilyPortalDenyReplyAndPendingDashboard(t *testing.T) {
@@ -170,5 +171,102 @@ func TestFamilyPortalVouchersAndGroupTimeout(t *testing.T) {
 	}
 	if dec2, _ := srv.devices.CheckForIPAt("192.168.178.99", "wikipedia.org", time.Now()); dec2.Blocked {
 		t.Fatal("expected clearing timeout to unblock wikipedia.org")
+	}
+}
+
+func TestFamilySuiteTemplatesHolidayReportExportAndBypass(t *testing.T) {
+	srv, store := newTestServer(t)
+
+	// 1. Voucher templates, batch issuance & expiry check.
+	tplRec := doLANJSON(t, srv, http.MethodPost, "/api/vouchers/templates", `{"name":"Zimmer aufgeräumt","kind":"domain_allow","domain":"spass.de","minutes":30,"expires_in_days":7}`)
+	if tplRec.Code != http.StatusCreated {
+		t.Fatalf("create template failed: %d %s", tplRec.Code, tplRec.Body.String())
+	}
+	var tplResp struct {
+		Template config.VoucherTemplate `json:"template"`
+	}
+	_ = json.Unmarshal(tplRec.Body.Bytes(), &tplResp)
+	issRec := doLANJSON(t, srv, http.MethodPost, "/api/vouchers/templates/"+tplResp.Template.ID+"/issue", `{"count":3}`)
+	if issRec.Code != http.StatusCreated {
+		t.Fatalf("batch issue failed: %d %s", issRec.Code, issRec.Body.String())
+	}
+	var issResp struct {
+		Issued []config.TimeVoucher `json:"issued"`
+	}
+	_ = json.Unmarshal(issRec.Body.Bytes(), &issResp)
+	if len(issResp.Issued) != 3 {
+		t.Fatalf("expected 3 issued vouchers, got %d", len(issResp.Issued))
+	}
+
+	// Expired voucher must be rejected.
+	if err := store.Update(func(c *config.Config) error {
+		c.Vouchers = append(c.Vouchers, config.TimeVoucher{
+			Code:      "BONUS-OLD1",
+			Kind:      "domain_allow",
+			Domain:    "old.de",
+			Minutes:   15,
+			CreatedAt: time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339),
+			ExpiresAt: time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339),
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expReq := httptest.NewRequest(http.MethodPost, "/api/vouchers/redeem", bytes.NewBufferString(`{"code":"BONUS-OLD1"}`))
+	expReq.RemoteAddr = "192.168.178.50:12345"
+	expReq.Header.Set("Content-Type", "application/json")
+	expRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(expRec, expReq)
+	if expRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected expired voucher to return 400, got %d: %s", expRec.Code, expRec.Body.String())
+	}
+
+	// 2. Holiday / weekend mode API.
+	holRec := doLANJSON(t, srv, http.MethodPut, "/api/holiday-mode", `{"hours":48,"label":"Osterferien"}`)
+	if holRec.Code != http.StatusOK || !strings.Contains(holRec.Body.String(), `"active":true`) {
+		t.Fatalf("enable holiday mode failed: %d %s", holRec.Code, holRec.Body.String())
+	}
+	holOff := doLANJSON(t, srv, http.MethodPut, "/api/holiday-mode", `{"hours":0}`)
+	if holOff.Code != http.StatusOK || !strings.Contains(holOff.Body.String(), `"active":false`) {
+		t.Fatalf("disable holiday mode failed: %d %s", holOff.Code, holOff.Body.String())
+	}
+
+	// 3. Single-group JSON export & import.
+	gRec := doLANJSON(t, srv, http.MethodPost, "/api/groups", `{"name":"ExportTest"}`)
+	if gRec.Code != http.StatusCreated {
+		t.Fatalf("create group failed: %d %s", gRec.Code, gRec.Body.String())
+	}
+	var gResp struct {
+		Group config.Group `json:"group"`
+	}
+	_ = json.Unmarshal(gRec.Body.Bytes(), &gResp)
+	expGrp := doLANJSON(t, srv, http.MethodGet, "/api/groups/"+gResp.Group.ID+"/export", "")
+	if expGrp.Code != http.StatusOK || !strings.Contains(expGrp.Body.String(), "ExportTest") {
+		t.Fatalf("export group failed: %d %s", expGrp.Code, expGrp.Body.String())
+	}
+	impGrp := doLANJSON(t, srv, http.MethodPost, "/api/groups/import", expGrp.Body.String())
+	if impGrp.Code != http.StatusCreated {
+		t.Fatalf("import group failed: %d %s", impGrp.Code, impGrp.Body.String())
+	}
+
+	// 4. Bypass alert detection & family report preview.
+	for i := 0; i < 4; i++ {
+		srv.querylog.Record(querylog.Entry{
+			Timestamp:  time.Now().UTC(),
+			ClientIP:   "192.168.178.77",
+			ClientName: "Gast-Handy",
+			Domain:     "dns.google",
+			Status:     querylog.StatusBlocked,
+			Reason:     "HaGeZi DoH-Bypass",
+		})
+	}
+	bRec := doLANJSON(t, srv, http.MethodGet, "/api/security/bypass-alerts", "")
+	if bRec.Code != http.StatusOK || !strings.Contains(bRec.Body.String(), "192.168.178.77") {
+		t.Fatalf("expected bypass alert for 192.168.178.77, got %d: %s", bRec.Code, bRec.Body.String())
+	}
+
+	repRec := doLANJSON(t, srv, http.MethodGet, "/api/reports/family", "")
+	if repRec.Code != http.StatusOK || !strings.Contains(repRec.Body.String(), `"bypass_alerts":1`) {
+		t.Fatalf("expected family report with bypass_alerts=1, got %d: %s", repRec.Code, repRec.Body.String())
 	}
 }

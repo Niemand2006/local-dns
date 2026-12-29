@@ -890,6 +890,19 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 
 	var portalSections strings.Builder
 	if canShowPortal {
+		// Global weekend / holiday mode badge.
+		if cfg.HolidayModeUntil != "" {
+			if ht, herr := time.Parse(time.RFC3339, cfg.HolidayModeUntil); herr == nil && ht.After(now) {
+				hlbl := strings.TrimSpace(cfg.HolidayModeLabel)
+				if hlbl == "" {
+					hlbl = "Wochenend- / Ferien-Modus"
+				}
+				fmt.Fprintf(&portalSections, `<section class="card active-allows">
+<div class="sched-row"><span>🎉 <strong>%s</strong> (Tageskontingente pausiert)</span><span class="badge badge-ok live-cd" data-exp-unix="%d">bis %s</span></div>
+</section>`, html.EscapeString(hlbl), ht.Unix(), html.EscapeString(ht.Local().Format("02.01. 15:04")))
+			}
+		}
+
 		// Active group timeout ("Essenszeit / Familien-Auszeit") banner.
 		if len(activeTarget.GroupIDs) > 0 {
 			for _, g := range cfg.Groups {

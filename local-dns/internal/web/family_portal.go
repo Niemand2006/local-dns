@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -438,6 +439,11 @@ func (s *Server) handleRedeemVoucher(w http.ResponseWriter, r *http.Request) {
 				if c.Vouchers[i].UsedAt != "" {
 					return fmt.Errorf("Dieser Gutschein wurde bereits eingelöst")
 				}
+				if expRaw := strings.TrimSpace(c.Vouchers[i].ExpiresAt); expRaw != "" {
+					if exp, perr := time.Parse(time.RFC3339, expRaw); perr == nil && time.Now().After(exp) {
+						return fmt.Errorf("Dieser Gutschein ist abgelaufen")
+					}
+				}
 				c.Vouchers[i].UsedAt = time.Now().UTC().Format(time.RFC3339)
 				c.Vouchers[i].UsedBy = clientIP
 				cp := c.Vouchers[i]
@@ -501,4 +507,518 @@ func (s *Server) handleRedeemVoucher(w http.ResponseWriter, r *http.Request) {
 		"allowed_until": time.Now().Add(time.Duration(found.Minutes) * time.Minute).Unix(),
 		"message":       msg,
 	})
+}
+
+// --- Point 1: Reusable Voucher Templates & Batch Issuance ---
+
+func (s *Server) handleGetVoucherTemplates(w http.ResponseWriter, r *http.Request) {
+	list := s.store.Snapshot().VoucherTemplates
+	if list == nil {
+		list = []config.VoucherTemplate{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": list})
+}
+
+func (s *Server) handleCreateVoucherTemplate(w http.ResponseWriter, r *http.Request) {
+	var body config.VoucherTemplate
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Name == "" {
+		writeError(w, http.StatusBadRequest, "Vorlagen-Name darf nicht leer sein")
+		return
+	}
+	body.Kind = strings.TrimSpace(body.Kind)
+	if body.Kind == "" {
+		body.Kind = "service_allow"
+	}
+	if body.Minutes <= 0 {
+		body.Minutes = 30
+	}
+	if body.Minutes > 240 {
+		body.Minutes = 240
+	}
+	if body.ExpiresInDays < 0 {
+		body.ExpiresInDays = 0
+	}
+	if body.ExpiresInDays > 365 {
+		body.ExpiresInDays = 365
+	}
+	if body.Kind == "service_allow" {
+		if _, ok := devices.ServiceByID(strings.ToLower(strings.TrimSpace(body.ServiceID))); !ok {
+			writeError(w, http.StatusBadRequest, "Unbekannter Dienst für Vorlage")
+			return
+		}
+		body.ServiceID = strings.ToLower(strings.TrimSpace(body.ServiceID))
+	} else if body.Kind == "domain_allow" {
+		body.Domain = config.NormalizeDomain(body.Domain)
+		if body.Domain == "" {
+			writeError(w, http.StatusBadRequest, "Domain erforderlich")
+			return
+		}
+	} else if body.Kind == "budget_bonus" {
+		body.GroupID = strings.TrimSpace(body.GroupID)
+		body.BudgetID = strings.TrimSpace(body.BudgetID)
+		if body.GroupID == "" || body.BudgetID == "" {
+			writeError(w, http.StatusBadRequest, "Gruppe und Zeitbudget erforderlich")
+			return
+		}
+	} else {
+		writeError(w, http.StatusBadRequest, "Ungültiger Vorlagen-Typ")
+		return
+	}
+	if body.ID == "" {
+		body.ID = fmt.Sprintf("vt-%d", time.Now().UnixNano())
+	}
+	if err := s.store.Update(func(c *config.Config) error {
+		c.VoucherTemplates = append(c.VoucherTemplates, body)
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"template":  body,
+		"templates": s.store.Snapshot().VoucherTemplates,
+	})
+}
+
+func (s *Server) handleDeleteVoucherTemplate(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.store.Update(func(c *config.Config) error {
+		out := make([]config.VoucherTemplate, 0, len(c.VoucherTemplates))
+		for _, tpl := range c.VoucherTemplates {
+			if tpl.ID != id {
+				out = append(out, tpl)
+			}
+		}
+		c.VoucherTemplates = out
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": s.store.Snapshot().VoucherTemplates})
+}
+
+func (s *Server) handleIssueVoucherTemplateBatch(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		Count int `json:"count"`
+	}
+	_ = decodeJSON(w, r, &body)
+	count := body.Count
+	if count <= 0 {
+		count = 1
+	}
+	if count > 20 {
+		count = 20
+	}
+	var tpl *config.VoucherTemplate
+	for _, item := range s.store.Snapshot().VoucherTemplates {
+		if item.ID == id {
+			cp := item
+			tpl = &cp
+			break
+		}
+	}
+	if tpl == nil {
+		writeError(w, http.StatusNotFound, "Gutschein-Vorlage nicht gefunden")
+		return
+	}
+	now := time.Now().UTC()
+	expStr := ""
+	if tpl.ExpiresInDays > 0 {
+		expStr = now.AddDate(0, 0, tpl.ExpiresInDays).Format(time.RFC3339)
+	}
+	issued := make([]config.TimeVoucher, 0, count)
+	if err := s.store.Update(func(c *config.Config) error {
+		used := make(map[string]struct{}, len(c.Vouchers)+count)
+		for _, v := range c.Vouchers {
+			used[strings.ToUpper(v.Code)] = struct{}{}
+		}
+		for i := 0; i < count; i++ {
+			var code string
+			for tries := 0; tries < 20; tries++ {
+				cand := generateVoucherCode()
+				if _, exists := used[cand]; !exists {
+					code = cand
+					used[cand] = struct{}{}
+					break
+				}
+			}
+			if code == "" {
+				code = fmt.Sprintf("BONUS-%d", time.Now().UnixNano()%100000)
+			}
+			v := config.TimeVoucher{
+				Code:      code,
+				Label:     fmt.Sprintf("%s (+%s)", tpl.Name, formatDurationDE(tpl.Minutes)),
+				Kind:      tpl.Kind,
+				GroupID:   tpl.GroupID,
+				BudgetID:  tpl.BudgetID,
+				ServiceID: tpl.ServiceID,
+				Domain:    tpl.Domain,
+				Minutes:   tpl.Minutes,
+				CreatedAt: now.Format(time.RFC3339),
+				ExpiresAt: expStr,
+			}
+			c.Vouchers = append(c.Vouchers, v)
+			issued = append(issued, v)
+		}
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"issued":   issued,
+		"vouchers": s.store.Snapshot().Vouchers,
+	})
+}
+
+// --- Point 2: Global Weekend / Holiday Mode ---
+
+func (s *Server) handleGetHolidayMode(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Snapshot()
+	active := false
+	if cfg.HolidayModeUntil != "" {
+		if t, err := time.Parse(time.RFC3339, cfg.HolidayModeUntil); err == nil && t.After(time.Now()) {
+			active = true
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active": active,
+		"until":  cfg.HolidayModeUntil,
+		"label":  cfg.HolidayModeLabel,
+	})
+}
+
+func (s *Server) handleSetHolidayMode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Hours int    `json:"hours"`
+		Until string `json:"until"`
+		Label string `json:"label"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	untilStr := ""
+	label := strings.TrimSpace(body.Label)
+	if len([]rune(label)) > 60 {
+		label = string([]rune(label)[:60])
+	}
+	if raw := strings.TrimSpace(body.Until); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Ungültiges RFC3339-Datum für Ferien-/Wochenend-Modus")
+			return
+		}
+		untilStr = t.UTC().Format(time.RFC3339)
+	} else if body.Hours > 0 {
+		if body.Hours > 24*60 {
+			body.Hours = 24 * 60
+		}
+		untilStr = time.Now().UTC().Add(time.Duration(body.Hours) * time.Hour).Format(time.RFC3339)
+	}
+	if untilStr == "" {
+		label = ""
+	} else if label == "" {
+		label = "Wochenend- / Ferien-Modus"
+	}
+	if err := s.store.Update(func(c *config.Config) error {
+		c.HolidayModeUntil = untilStr
+		c.HolidayModeLabel = label
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.devices != nil {
+		s.devices.Rebuild()
+	}
+	if s.dns != nil {
+		s.dns.ClearCache()
+	}
+	s.handleGetHolidayMode(w, r)
+}
+
+// --- Point 3: Weekly Family Report (opt-in send) ---
+
+type familyReportData struct {
+	Summary         string   `json:"summary"`
+	TotalQueries    uint64   `json:"total_queries"`
+	BlockedQueries  uint64   `json:"blocked_queries"`
+	BlockPct        float64  `json:"block_pct"`
+	ApprovedUnlocks int      `json:"approved_unlocks"`
+	DeniedUnlocks   int      `json:"denied_unlocks"`
+	OpenVouchers    int      `json:"open_vouchers"`
+	UsedVouchers    int      `json:"used_vouchers"`
+	BypassAlerts    int      `json:"bypass_alerts"`
+	TopBlocked      []string `json:"top_blocked"`
+	GroupSummaries  []string `json:"group_summaries"`
+}
+
+func (s *Server) buildFamilyReport() familyReportData {
+	cfg := s.store.Snapshot()
+	st := s.querylog.Stats(5)
+	var pct float64
+	if st.TotalQueries > 0 {
+		pct = float64(st.BlockedQueries) * 100 / float64(st.TotalQueries)
+	}
+	topBlocked := make([]string, 0, 5)
+	for _, d := range st.TopBlocked {
+		topBlocked = append(topBlocked, fmt.Sprintf("%s (%d)", d.Domain, d.Count))
+	}
+	approved, denied := 0, 0
+	now := time.Now()
+	unlockMu.Lock()
+	for _, p := range unlockPending {
+		if now.After(p.ExpiresAt) {
+			continue
+		}
+		if p.Status == "approved" {
+			approved++
+		} else if p.Status == "denied" {
+			denied++
+		}
+	}
+	unlockMu.Unlock()
+	openV, usedV := 0, 0
+	for _, v := range cfg.Vouchers {
+		if v.UsedAt != "" {
+			usedV++
+		} else {
+			openV++
+		}
+	}
+	groupSummaries := make([]string, 0, len(cfg.Groups))
+	for _, g := range cfg.Groups {
+		if len(g.TimeBudgets) == 0 {
+			continue
+		}
+		var parts []string
+		for _, b := range g.TimeBudgets {
+			parts = append(parts, fmt.Sprintf("%s %d Min. Limit", b.Name, b.DailyMinutes+b.BonusMinutes))
+		}
+		groupSummaries = append(groupSummaries, fmt.Sprintf("%s: %s", g.Name, strings.Join(parts, ", ")))
+	}
+	alerts := s.buildBypassAlerts()
+	summary := fmt.Sprintf("Anfragen: %d | Geblockt: %d (%.1f%%) | Freigaben: %d genehmigt, %d abgelehnt | Gutscheine: %d offen, %d eingelöst | Bypass-Warnungen: %d",
+		st.TotalQueries, st.BlockedQueries, pct, approved, denied, openV, usedV, len(alerts))
+	return familyReportData{
+		Summary:         summary,
+		TotalQueries:    st.TotalQueries,
+		BlockedQueries:  st.BlockedQueries,
+		BlockPct:        pct,
+		ApprovedUnlocks: approved,
+		DeniedUnlocks:   denied,
+		OpenVouchers:    openV,
+		UsedVouchers:    usedV,
+		BypassAlerts:    len(alerts),
+		TopBlocked:      topBlocked,
+		GroupSummaries:  groupSummaries,
+	}
+}
+
+func (s *Server) handleGetFamilyReport(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildFamilyReport())
+}
+
+func (s *Server) handleSendFamilyReport(w http.ResponseWriter, r *http.Request) {
+	rep := s.buildFamilyReport()
+	if s.notifier != nil {
+		body := rep.Summary
+		if len(rep.TopBlocked) > 0 {
+			body += "\nTop blockiert: " + strings.Join(rep.TopBlocked, ", ")
+		}
+		if len(rep.GroupSummaries) > 0 {
+			body += "\nGruppen-Budgets: " + strings.Join(rep.GroupSummaries, " | ")
+		}
+		s.notifier.NotifyAsync(notify.Message{
+			Event: notify.EventTest,
+			Level: notify.LevelInfo,
+			Title: "Wöchentlicher Familien-Rückblick",
+			Body:  body,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"report":  rep,
+		"message": "Familien-Rückblick wurde gesendet",
+	})
+}
+
+// --- Point 8: Single-Group JSON Export / Import ---
+
+func (s *Server) handleExportGroup(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	for _, g := range s.store.Snapshot().Groups {
+		if g.ID == id {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="localdns-group-%s.json"`, g.ID))
+			w.Header().Set("Cache-Control", "no-store")
+			enc := json.NewEncoder(w)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(g)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "Gruppe nicht gefunden")
+}
+
+func (s *Server) handleImportGroup(w http.ResponseWriter, r *http.Request) {
+	var grp config.Group
+	if err := decodeJSON(w, r, &grp); err != nil {
+		writeError(w, http.StatusBadRequest, "Ungültiges Gruppen-JSON: "+err.Error())
+		return
+	}
+	grp.Name = strings.TrimSpace(grp.Name)
+	if grp.Name == "" {
+		writeError(w, http.StatusBadRequest, "Gruppenname darf nicht leer sein")
+		return
+	}
+	if err := config.ValidateSchedule(grp.Schedule); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(grp.TimeBudgets) > 0 {
+		for i := range grp.TimeBudgets {
+			if len(grp.TimeBudgets[i].Services) > 0 {
+				grp.TimeBudgets[i].Services = filterValidServiceIDs(grp.TimeBudgets[i].Services)
+			}
+		}
+		if err := config.ValidateTimeBudgets(grp.TimeBudgets); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	grp.BlockedServices = filterValidServiceIDs(grp.BlockedServices)
+	grp.YouTubeRestricted = config.NormalizeYouTubeRestrict(grp.YouTubeRestricted)
+	grp.BypassUntil = ""
+	grp.FocusUntil = ""
+	grp.TimeoutUntil = ""
+	grp.TimeoutReason = ""
+
+	if err := s.store.Update(func(c *config.Config) error {
+		grp.ID = makeUniqueGroupID(grp.Name, c.Groups)
+		c.Groups = append(c.Groups, grp)
+		return nil
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.devices != nil {
+		s.devices.Rebuild()
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"group":  grp,
+		"groups": s.store.Snapshot().Groups,
+	})
+}
+
+// --- Point 9: DoH / VPN-Bypass Alert Detection ---
+
+type bypassAlert struct {
+	ClientIP   string   `json:"client_ip"`
+	ClientName string   `json:"client_name,omitempty"`
+	Hits       int      `json:"hits"`
+	Severity   string   `json:"severity"` // "warning" | "high"
+	Domains    []string `json:"domains"`
+	LastSeen   string   `json:"last_seen"`
+}
+
+func isBypassIndicator(domain, reason string) bool {
+	rl := strings.ToLower(reason)
+	dl := strings.ToLower(domain)
+	if strings.Contains(rl, "anti-bypass") || strings.Contains(rl, "doh-bypass") || strings.Contains(rl, "doh.txt") {
+		return true
+	}
+	for _, marker := range []string{
+		"use-application-dns.net",
+		"mask.icloud.com",
+		"mask-h2.icloud.com",
+		"_dns.resolver.arpa",
+		"dns.google",
+		"cloudflare-dns.com",
+		"mozilla.cloudflare-dns.com",
+		"dns.quad9.net",
+		"dns.adguard-dns.com",
+	} {
+		if dl == marker || strings.HasSuffix(dl, "."+marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) buildBypassAlerts() []bypassAlert {
+	if s.querylog == nil {
+		return []bypassAlert{}
+	}
+	type agg struct {
+		name     string
+		hits     int
+		domains  map[string]struct{}
+		lastSeen time.Time
+	}
+	byClient := make(map[string]*agg)
+	for _, e := range s.querylog.Recent(2000, "", "") {
+		if !isBypassIndicator(e.Domain, e.Reason) {
+			continue
+		}
+		key := e.ClientIP
+		if key == "" {
+			continue
+		}
+		a := byClient[key]
+		if a == nil {
+			a = &agg{domains: make(map[string]struct{})}
+			byClient[key] = a
+		}
+		a.hits++
+		if e.ClientName != "" {
+			a.name = e.ClientName
+		}
+		if e.Domain != "" && len(a.domains) < 5 {
+			a.domains[e.Domain] = struct{}{}
+		}
+		if e.Timestamp.After(a.lastSeen) {
+			a.lastSeen = e.Timestamp
+		}
+	}
+	out := make([]bypassAlert, 0)
+	for ip, a := range byClient {
+		if a.hits < 3 {
+			continue
+		}
+		doms := make([]string, 0, len(a.domains))
+		for d := range a.domains {
+			doms = append(doms, d)
+		}
+		sort.Strings(doms)
+		sev := "warning"
+		if a.hits >= 15 {
+			sev = "high"
+		}
+		out = append(out, bypassAlert{
+			ClientIP:   ip,
+			ClientName: a.name,
+			Hits:       a.hits,
+			Severity:   sev,
+			Domains:    doms,
+			LastSeen:   a.lastSeen.Local().Format("02.01. 15:04"),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Hits > out[j].Hits
+	})
+	return out
+}
+
+func (s *Server) handleGetBypassAlerts(w http.ResponseWriter, r *http.Request) {
+	alerts := s.buildBypassAlerts()
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts})
 }

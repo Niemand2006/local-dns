@@ -78,6 +78,7 @@ type compiledGroupPolicy struct {
 	bypassBlocklists    bool
 	bypassUntil         time.Time
 	focusUntil          time.Time
+	holidayUntil        time.Time
 	timeoutUntil        time.Time
 	timeoutReason       string
 	safeSearch          bool
@@ -108,6 +109,7 @@ type Manager struct {
 	ptrAttempted   map[string]time.Time
 	compiledGroups map[string]compiledGroupPolicy // groupID -> compiled group policy
 	policies       map[string]macPolicy           // mac -> compiled group policy
+	holidayUntil   time.Time
 	seenByKey      map[string]*seenRecord
 	lastARPRefresh time.Time
 	refreshRunning bool
@@ -164,6 +166,12 @@ func (m *Manager) Start(ctx context.Context) {
 // Rebuild recompiles per-group and per-MAC blocking policies from the current config store.
 func (m *Manager) Rebuild() {
 	cfg := m.store.Snapshot()
+	var holidayUntil time.Time
+	if raw := strings.TrimSpace(cfg.HolidayModeUntil); raw != "" {
+		if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			holidayUntil = t
+		}
+	}
 
 	compiledGroups := make(map[string]compiledGroupPolicy, len(cfg.Groups))
 	for _, grp := range cfg.Groups {
@@ -189,6 +197,7 @@ func (m *Manager) Rebuild() {
 			schedule:          schedCopy,
 			bypassBlocklists:  grp.BypassBlocklists,
 			bypassUntil:       bypassUntil,
+			holidayUntil:      holidayUntil,
 			safeSearch:        grp.SafeSearch,
 			youtubeRestricted:   config.NormalizeYouTubeRestrict(grp.YouTubeRestricted),
 			upstreams:           append([]string(nil), grp.Upstreams...),
@@ -301,6 +310,7 @@ func (m *Manager) Rebuild() {
 	m.mu.Lock()
 	m.compiledGroups = compiledGroups
 	m.policies = compiled
+	m.holidayUntil = holidayUntil
 	m.mu.Unlock()
 }
 
@@ -628,10 +638,12 @@ func (m *Manager) applyPolicyAt(decision *PolicyDecision, pol macPolicy, normDom
 			}
 		}
 		if !decision.Blocked && !decision.GroupAllowed && !grpBypassed && normDomain != "" && len(grp.timeBudgets) > 0 {
-			if bBlocked, bReason, bMatched := m.evaluateBudget(grp, normDomain, now, countUsage); bBlocked {
-				decision.Blocked = true
-				decision.Reason = bReason
-				decision.MatchedRule = bMatched
+			if grp.holidayUntil.IsZero() || !grp.holidayUntil.After(now) {
+				if bBlocked, bReason, bMatched := m.evaluateBudget(grp, normDomain, now, countUsage); bBlocked {
+					decision.Blocked = true
+					decision.Reason = bReason
+					decision.MatchedRule = bMatched
+				}
 			}
 		}
 	}

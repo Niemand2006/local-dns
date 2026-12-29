@@ -1695,6 +1695,271 @@
     loadGroups();
     loadVouchers();
     setInterval(loadPending, 10000);
+    mountFamilySuiteCard();
+  }
+
+  function mountFamilySuiteCard() {
+    const dashView = document.getElementById("view-dashboard");
+    if (!dashView || document.getElementById("family-suite-card")) return;
+    const card = document.createElement("article");
+    card.className = "card";
+    card.id = "family-suite-card";
+    card.style.marginTop = "16px";
+    card.innerHTML = [
+      '<div class="card-header"><h3>Familie, Berichte &amp; Sicherheit</h3><span class="badge badge-muted" id="fam-holiday-badge">Normalbetrieb</span></div>',
+
+      // Point 2: Weekend / Holiday mode
+      '<div style="margin-bottom:14px">',
+      '  <div style="font-weight:600;font-size:13px;margin-bottom:6px">Wochenend- / Ferien-Modus (pausiert Tageskontingente)</div>',
+      '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">',
+      '    <button type="button" class="btn btn-sm btn-secondary" data-hol-hours="24" data-hol-label="Wochenend-Modus">+24 Std.</button>',
+      '    <button type="button" class="btn btn-sm btn-secondary" data-hol-hours="48" data-hol-label="Wochenend-Modus">+48 Std.</button>',
+      '    <button type="button" class="btn btn-sm btn-secondary" data-hol-hours="168" data-hol-label="Ferien-Modus">+7 Tage</button>',
+      '    <button type="button" class="btn btn-sm btn-danger" data-hol-hours="0" data-hol-label="">Beenden</button>',
+      '    <span id="fam-holiday-info" class="muted" style="font-size:12px"></span>',
+      '  </div>',
+      '</div>',
+
+      // Point 1: Voucher templates & batch issuance
+      '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px;margin-bottom:14px">',
+      '  <div style="font-weight:600;font-size:13px;margin-bottom:6px">Aufgaben- &amp; Belohnungs-Vorlagen (Batch-Gutscheine)</div>',
+      '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">',
+      '    <input type="text" id="fam-tpl-name" placeholder="z. B. Zimmer aufgeräumt" style="flex:1 1 160px">',
+      '    <select id="fam-tpl-svc"><option value="youtube_main">YouTube (normal)</option><option value="youtube">YouTube (komplett)</option><option value="youtube_kids">YouTube Kids</option><option value="roblox">Roblox</option><option value="minecraft">Minecraft</option><option value="tiktok">TikTok</option><option value="netflix">Netflix</option></select>',
+      '    <select id="fam-tpl-min"><option value="15">15m</option><option value="30" selected>30m</option><option value="45">45m</option><option value="60">60m</option></select>',
+      '    <input type="number" id="fam-tpl-days" min="0" max="365" value="14" title="Gültig in Tagen (0 = unbegrenzt)" style="width:72px">',
+      '    <button type="button" class="btn btn-sm btn-primary" id="btn-fam-tpl-add">Vorlage anlegen</button>',
+      '  </div>',
+      '  <div id="fam-tpl-list" class="muted" style="font-size:12px">Lade Vorlagen…</div>',
+      '</div>',
+
+      // Point 3: Weekly family report
+      '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px;margin-bottom:14px">',
+      '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">',
+      '    <span style="font-weight:600;font-size:13px">Wöchentlicher Familien-Rückblick (Opt-in)</span>',
+      '    <div style="display:flex;gap:6px"><button type="button" class="btn btn-sm btn-secondary" id="btn-fam-rep-load">Vorschau</button><button type="button" class="btn btn-sm btn-primary" id="btn-fam-rep-send">Jetzt senden</button></div>',
+      '  </div>',
+      '  <div id="fam-rep-out" class="muted" style="font-size:12px">Klicke auf „Vorschau“, um die aktuelle Übersicht zu sehen.</div>',
+      '</div>',
+
+      // Point 7: Per-device Top Sites (7 / 30 days)
+      '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px;margin-bottom:14px">',
+      '  <div style="font-weight:600;font-size:13px;margin-bottom:6px">Top-Seiten pro Gerät (7 / 30 Tage)</div>',
+      '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">',
+      '    <input type="text" id="fam-top-client" placeholder="IP, MAC oder Gerätename" style="flex:1 1 180px">',
+      '    <select id="fam-top-range"><option value="24h">24 Std.</option><option value="7d" selected>7 Tage</option><option value="30d">30 Tage</option></select>',
+      '    <button type="button" class="btn btn-sm btn-secondary" id="btn-fam-top-load">Anzeigen</button>',
+      '  </div>',
+      '  <div id="fam-top-out" class="muted" style="font-size:12px">Gerät eingeben, um Top-Domains der letzten 7 oder 30 Tage anzuzeigen.</div>',
+      '</div>',
+
+      // Point 8: Single-Group JSON Export / Import
+      '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px;margin-bottom:14px">',
+      '  <div style="font-weight:600;font-size:13px;margin-bottom:6px">Gruppen Export / Import (.json)</div>',
+      '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">',
+      '    <select id="fam-exp-group" style="min-width:150px"></select>',
+      '    <button type="button" class="btn btn-sm btn-secondary" id="btn-fam-grp-export">Export (.json)</button>',
+      '    <label class="btn btn-sm btn-secondary" style="cursor:pointer;margin:0">Import (.json)<input type="file" id="fam-grp-import-file" accept=".json,application/json" style="display:none"></label>',
+      '  </div>',
+      '</div>',
+
+      // Point 9: DoH / VPN-Bypass Alert Detection
+      '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px">',
+      '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">',
+      '    <span style="font-weight:600;font-size:13px">DoH- / VPN-Bypass-Warnungen</span>',
+      '    <button type="button" class="btn btn-sm btn-ghost" id="btn-fam-bypass-refresh">Prüfen</button>',
+      '  </div>',
+      '  <div id="fam-bypass-list" class="muted" style="font-size:12px">Prüfe…</div>',
+      '</div>',
+    ].join("\n");
+    dashView.appendChild(card);
+
+    const loadHoliday = async () => {
+      try {
+        const d = await apiFetch("/api/holiday-mode");
+        const badge = card.querySelector("#fam-holiday-badge");
+        const info = card.querySelector("#fam-holiday-info");
+        if (d.active) {
+          badge.textContent = d.label || "Ferien-Modus aktiv";
+          badge.className = "badge badge-ok";
+          info.textContent = "Aktiv bis " + new Date(d.until).toLocaleString("de-DE");
+        } else {
+          badge.textContent = "Normalbetrieb";
+          badge.className = "badge badge-muted";
+          info.textContent = "";
+        }
+      } catch (_) {}
+    };
+    card.querySelectorAll("[data-hol-hours]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await apiFetch("/api/holiday-mode", {
+            method: "PUT",
+            body: { hours: parseInt(btn.dataset.holHours, 10) || 0, label: btn.dataset.holLabel || "" },
+          });
+          notify(parseInt(btn.dataset.holHours, 10) > 0 ? "Wochenend-/Ferien-Modus aktiviert" : "Normalbetrieb wieder aktiv", "success");
+          loadHoliday();
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+    });
+
+    const loadTemplates = async () => {
+      try {
+        const d = await apiFetch("/api/vouchers/templates");
+        const list = Array.isArray(d.templates) ? d.templates : [];
+        const el = card.querySelector("#fam-tpl-list");
+        if (!list.length) {
+          el.textContent = "Noch keine Vorlagen angelegt.";
+          return;
+        }
+        el.innerHTML = list.map((t) => {
+          const exp = t.expires_in_days > 0 ? ` · ${t.expires_in_days}d gültig` : "";
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0"><span><strong>${esc(t.name)}</strong> (+${t.minutes}m ${esc(t.service_id || t.domain || "Bonus")}${exp})</span><span style="display:flex;gap:6px"><button type="button" class="btn btn-sm btn-primary" data-issue-tpl="${esc(t.id)}" data-issue-cnt="1">+1 Code</button><button type="button" class="btn btn-sm btn-secondary" data-issue-tpl="${esc(t.id)}" data-issue-cnt="3">+3 Codes</button><button type="button" class="btn btn-sm btn-ghost" data-del-tpl="${esc(t.id)}">Löschen</button></span></div>`;
+        }).join("");
+        el.querySelectorAll("[data-issue-tpl]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            try {
+              const res = await apiFetch("/api/vouchers/templates/" + encodeURIComponent(btn.dataset.issueTpl) + "/issue", {
+                method: "POST",
+                body: { count: parseInt(btn.dataset.issueCnt, 10) || 1 },
+              });
+              const codes = (res.issued || []).map((v) => v.code).join(", ");
+              notify("Erzeugte Codes: " + codes, "success");
+            } catch (err) {
+              notify("Fehler: " + err.message, "error");
+            }
+          });
+        });
+        el.querySelectorAll("[data-del-tpl]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            try {
+              await apiFetch("/api/vouchers/templates/" + encodeURIComponent(btn.dataset.delTpl), { method: "DELETE" });
+              loadTemplates();
+            } catch (err) {
+              notify("Fehler: " + err.message, "error");
+            }
+          });
+        });
+      } catch (_) {}
+    };
+    card.querySelector("#btn-fam-tpl-add")?.addEventListener("click", async () => {
+      const name = (card.querySelector("#fam-tpl-name")?.value || "").trim();
+      if (!name) return notify("Bitte Vorlagen-Name eingeben", "error");
+      try {
+        await apiFetch("/api/vouchers/templates", {
+          method: "POST",
+          body: {
+            name,
+            kind: "service_allow",
+            service_id: card.querySelector("#fam-tpl-svc")?.value || "youtube_main",
+            minutes: parseInt(card.querySelector("#fam-tpl-min")?.value, 10) || 30,
+            expires_in_days: parseInt(card.querySelector("#fam-tpl-days")?.value, 10) || 0,
+          },
+        });
+        card.querySelector("#fam-tpl-name").value = "";
+        notify("Vorlage gespeichert", "success");
+        loadTemplates();
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+
+    card.querySelector("#btn-fam-rep-load")?.addEventListener("click", async () => {
+      try {
+        const rep = await apiFetch("/api/reports/family");
+        const lines = [esc(rep.summary || "")];
+        if (Array.isArray(rep.top_blocked) && rep.top_blocked.length) {
+          lines.push("Top blockiert: " + rep.top_blocked.map((x) => "<code>" + esc(x) + "</code>").join(" "));
+        }
+        if (Array.isArray(rep.group_summaries) && rep.group_summaries.length) {
+          lines.push("Budgets: " + rep.group_summaries.map(esc).join(" · "));
+        }
+        card.querySelector("#fam-rep-out").innerHTML = lines.join("<br>");
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+    card.querySelector("#btn-fam-rep-send")?.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/reports/family/send", { method: "POST" });
+        notify("Familien-Rückblick gesendet", "success");
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+
+    card.querySelector("#btn-fam-top-load")?.addEventListener("click", async () => {
+      const client = (card.querySelector("#fam-top-client")?.value || "").trim();
+      const range = card.querySelector("#fam-top-range")?.value || "7d";
+      if (!client) return notify("Bitte IP, MAC oder Gerätename eingeben", "error");
+      try {
+        const st = await apiFetch("/api/clients/stats?client=" + encodeURIComponent(client) + "&range=" + encodeURIComponent(range));
+        const topA = (st.top_allowed || st.top_domains || []).slice(0, 6).map((d) => `<code>${esc(d.domain)}</code> (${d.count})`).join(", ");
+        const topB = (st.top_blocked || []).slice(0, 6).map((d) => `<code>${esc(d.domain)}</code> (${d.count})`).join(", ");
+        card.querySelector("#fam-top-out").innerHTML =
+          `Anfragen: <strong>${st.total_queries || 0}</strong> · Geblockt: <strong>${st.blocked_queries || 0}</strong>` +
+          (topA ? `<br>Top erlaubt: ${topA}` : "") +
+          (topB ? `<br>Top blockiert: ${topB}` : "");
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+
+    const loadExportGroups = async () => {
+      try {
+        const d = await apiFetch("/api/groups");
+        const sel = card.querySelector("#fam-exp-group");
+        if (sel) sel.innerHTML = (d.groups || []).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
+      } catch (_) {}
+    };
+    card.querySelector("#btn-fam-grp-export")?.addEventListener("click", () => {
+      const gid = card.querySelector("#fam-exp-group")?.value;
+      if (!gid) return;
+      const a = document.createElement("a");
+      a.href = "/api/groups/" + encodeURIComponent(gid) + "/export";
+      a.download = "localdns-group-" + gid + ".json";
+      a.click();
+    });
+    card.querySelector("#fam-grp-import-file")?.addEventListener("change", async (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      try {
+        const text = await f.text();
+        const obj = JSON.parse(text);
+        const res = await apiFetch("/api/groups/import", { method: "POST", body: obj });
+        notify("Gruppe importiert: " + (res.group?.name || ""), "success");
+        loadExportGroups();
+      } catch (err) {
+        notify("Import fehlgeschlagen: " + err.message, "error");
+      } finally {
+        ev.target.value = "";
+      }
+    });
+
+    const loadBypass = async () => {
+      try {
+        const d = await apiFetch("/api/security/bypass-alerts");
+        const alerts = Array.isArray(d.alerts) ? d.alerts : [];
+        const el = card.querySelector("#fam-bypass-list");
+        if (!alerts.length) {
+          el.innerHTML = '<span style="color:#22c55e">Keine auffälligen DoH-/VPN-Umgehungsversuche erkannt.</span>';
+          return;
+        }
+        el.innerHTML = alerts.map((a) => {
+          const badgeCls = a.severity === "high" ? "badge-danger" : "badge-warn";
+          const who = a.client_name ? `${esc(a.client_name)} (${esc(a.client_ip)})` : esc(a.client_ip);
+          return `<div style="padding:4px 0"><span class="badge ${badgeCls}">${a.hits}×</span> <strong>${who}</strong> — ${(a.domains || []).map((x) => "<code>" + esc(x) + "</code>").join(" ")}</div>`;
+        }).join("");
+      } catch (_) {}
+    };
+    card.querySelector("#btn-fam-bypass-refresh")?.addEventListener("click", loadBypass);
+
+    loadHoliday();
+    loadTemplates();
+    loadExportGroups();
+    loadBypass();
   }
 
   function mountBlockpageCACard() {

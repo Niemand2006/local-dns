@@ -565,8 +565,22 @@ type TimeVoucher struct {
 	Domain    string `json:"domain,omitempty"`
 	Minutes   int    `json:"minutes"`
 	CreatedAt string `json:"created_at"`
+	ExpiresAt string `json:"expires_at,omitempty"`
 	UsedAt    string `json:"used_at,omitempty"`
 	UsedBy    string `json:"used_by,omitempty"`
+}
+
+// VoucherTemplate is a reusable task/reward template to issue one or more TimeVouchers in 1 click.
+type VoucherTemplate struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"` // "service_allow", "budget_bonus", "domain_allow"
+	GroupID       string `json:"group_id,omitempty"`
+	BudgetID      string `json:"budget_id,omitempty"`
+	ServiceID     string `json:"service_id,omitempty"`
+	Domain        string `json:"domain,omitempty"`
+	Minutes       int    `json:"minutes"`
+	ExpiresInDays int    `json:"expires_in_days,omitempty"`
 }
 
 // Group defines a device group with per-group blocked services, custom domains,
@@ -753,7 +767,10 @@ type Config struct {
 	BlockPageTitle           string               `json:"block_page_title,omitempty"`          // Optional custom heading for /blocked portal
 	BlockPageTheme           string               `json:"block_page_theme,omitempty"`          // Optional default theme: "dark" (default) or "light"
 	BlockPageParentPINHash   string               `json:"block_page_parent_pin_hash,omitempty"` // Optional bcrypt hash for 4-8 digit Parent PIN on /blocked
-	Vouchers                 []TimeVoucher        `json:"vouchers,omitempty"`                  // Redeemable one-time bonus/unlock codes for /blocked
+	Vouchers                 []TimeVoucher        `json:"vouchers,omitempty"`                   // Redeemable one-time bonus/unlock codes for /blocked
+	VoucherTemplates         []VoucherTemplate    `json:"voucher_templates,omitempty"`          // Reusable task/reward voucher templates
+	HolidayModeUntil         string               `json:"holiday_mode_until,omitempty"`         // RFC3339 global weekend/holiday mode relaxing daily time budgets
+	HolidayModeLabel         string               `json:"holiday_mode_label,omitempty"`         // Optional label (e.g. "Wochenende", "Osterferien")
 	ThreatDetectionEnabled   bool                 `json:"threat_detection_enabled"`
 	ThreatAutoBlock          bool                 `json:"threat_auto_block"`
 	DNSACLEnabled            bool                 `json:"dns_acl_enabled"`
@@ -3375,6 +3392,9 @@ func cloneConfig(src Config) Config {
 	}
 	if len(src.Vouchers) > 0 {
 		dst.Vouchers = append([]TimeVoucher(nil), src.Vouchers...)
+	}
+	if len(src.VoucherTemplates) > 0 {
+		dst.VoucherTemplates = append([]VoucherTemplate(nil), src.VoucherTemplates...)
 	}
 	return dst
 }
