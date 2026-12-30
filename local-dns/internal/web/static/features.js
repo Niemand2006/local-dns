@@ -152,6 +152,7 @@
     { group: "Navigation", label: "Dashboard", view: "dashboard" },
     { group: "Navigation", label: "Blocklisten", view: "blocklists" },
     { group: "Navigation", label: "Geräte & Gruppen", view: "devices" },
+    { group: "Navigation", label: "Familie & Portal", view: "family" },
     { group: "Navigation", label: "Query-Log (Live)", view: "querylog" },
     { group: "Navigation", label: "Whitelist & Sperrlisten", view: "domains" },
     { group: "Navigation", label: "Lokale DNS-Einträge", view: "localrecords" },
@@ -1557,12 +1558,11 @@
   }
 
   function mountFamilyDashboardCard() {
-    const dashView = document.getElementById("view-dashboard");
-    if (!dashView || document.getElementById("family-dashboard-card")) return;
+    const famHost = document.getElementById("family-view-grid") || document.getElementById("view-family");
+    if (!famHost || document.getElementById("family-dashboard-card")) return;
     const card = document.createElement("article");
     card.className = "card";
     card.id = "family-dashboard-card";
-    card.style.marginTop = "16px";
     card.innerHTML = [
       '<div class="card-header"><h3>Familien-Steuerung (/blocked)</h3><div style="display:flex;gap:8px;align-items:center"><a href="/parent" class="btn btn-sm btn-secondary">📱 Eltern-Ansicht</a><span class="badge badge-muted" id="fam-pending-badge">0 offen</span></div></div>',
       '<div id="fam-pending-list" class="muted" style="font-size:13px;margin-bottom:14px">Lade offene Anfragen…</div>',
@@ -1587,7 +1587,7 @@
       '  <div id="fam-voucher-list" class="muted" style="font-size:12px">Lade Gutscheine…</div>',
       '</div>',
     ].join("\n");
-    dashView.appendChild(card);
+    famHost.appendChild(card);
 
     const loadPending = async () => {
       try {
@@ -1598,6 +1598,11 @@
         if (badge) {
           badge.textContent = openItems.length + " offen";
           badge.className = openItems.length > 0 ? "badge badge-warn" : "badge badge-muted";
+        }
+        const navBadge = document.getElementById("nav-family-badge");
+        if (navBadge) {
+          navBadge.textContent = String(openItems.length);
+          navBadge.classList.toggle("hidden", openItems.length === 0);
         }
         const listEl = card.querySelector("#fam-pending-list");
         if (!openItems.length) {
@@ -1702,12 +1707,11 @@
   }
 
   function mountFamilySuiteCard() {
-    const dashView = document.getElementById("view-dashboard");
-    if (!dashView || document.getElementById("family-suite-card")) return;
+    const famHost = document.getElementById("family-view-grid") || document.getElementById("view-family");
+    if (!famHost || document.getElementById("family-suite-card")) return;
     const card = document.createElement("article");
     card.className = "card";
     card.id = "family-suite-card";
-    card.style.marginTop = "16px";
     card.innerHTML = [
       '<div class="card-header"><h3>Familie, Berichte &amp; Sicherheit</h3><span class="badge badge-muted" id="fam-holiday-badge">Normalbetrieb</span></div>',
 
@@ -1775,7 +1779,7 @@
       '  <div id="fam-bypass-list" class="muted" style="font-size:12px">Prüfe…</div>',
       '</div>',
     ].join("\n");
-    dashView.appendChild(card);
+    famHost.appendChild(card);
 
     const loadHoliday = async () => {
       try {
@@ -1967,8 +1971,8 @@
   }
 
   function mountToolsExtCards() {
-    const dashView = document.getElementById("view-dashboard");
-    if (dashView && !document.getElementById("tools-ext-card")) {
+    const diagView = document.getElementById("view-diagnostics");
+    if (diagView && !document.getElementById("tools-ext-card")) {
       const card = document.createElement("article");
       card.className = "card";
       card.id = "tools-ext-card";
@@ -2012,7 +2016,7 @@
         '  <div id="hm-grid" style="overflow-x:auto"></div>',
         '</div>',
       ].join("\n");
-      dashView.appendChild(card);
+      diagView.appendChild(card);
 
       const loadRecGroups = async () => {
         try {

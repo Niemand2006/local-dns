@@ -78,6 +78,7 @@
     dashboard: "Dashboard",
     blocklists: "Klick-Blocklisten",
     devices: "Geräte & Gruppen",
+    family: "Familie & Portal",
     querylog: "Query-Log (Live)",
     domains: "Whitelist & Sperrliste",
     localrecords: "Lokale DNS-Einträge",
