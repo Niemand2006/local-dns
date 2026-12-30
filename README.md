@@ -1,18 +1,18 @@
 ![Built with Google Antigravity](https://img.shields.io/badge/Built%20with-Google%20Antigravity-4285F4?logo=google&logoColor=white)
 
-# LocalDNS — Lokaler DNS-Server, Werbeblocker & Network Control
+# LocalDNS — Lokaler DNS-Server, Werbeblocker, Familien-Portal & Network Control
 
-Kompakter, als einzelne Go-Binary gebauter DNS-Server mit eingebettetem Webinterface (inkl. installierbarer Mobile-PWA), Klick-Blocklisten, Geräte-/Gruppen-Richtlinien, Remote-DNS (DoT/DoH), TLS/ACME-Multi-Zertifikatsverwaltung inkl. 1-Klick-Deploy (FRITZ!Box, OPNsense/Caddy, UniFi Cloud Key, Synology, Proxmox, TrueNAS, Webhook), MikroTik RouterOS v7 Sync, Hetzner-DNS-Manager, Multi-Site-Cluster, automatischen Backups und **GitHub-Auto-Updater**.
+Kompakter, als einzelne **Go-Binary** gebauter DNS-Server mit eingebettetem Dark-/Light-Webinterface (inkl. installierbarer Mobile-PWA), **Familien-Portal (`/blocked`)** & **Eltern-Ansicht (`/parent`)**, Klick-Blocklisten, Geräte-/Gruppen-Richtlinien, Remote-DNS (**DoT / DoH**), **IP-Schutz**, **TLS/ACME-Multi-Zertifikaten** inkl. 1-Klick-Auto-Deploy & lokaler **Blockpage-CA**, **MikroTik RouterOS v7 Sync**, **Hetzner-DNS-Manager**, **Multi-Site-Cluster**, **Home Assistant MQTT**, **Uptime-Monitor & WoL**, **Benutzer-Rollen**, automatischen Backups, **Offline-Ed25519-Lizenzsystem** und **GitHub-Auto-Updater mit Rollback**.
 
 ---
 
-## 1-Klick-Installation auf einem neuen PC / Server
+## 1-Klick-Installation
 
 ### Linux (Debian, Ubuntu, Raspberry Pi OS, Proxmox LXC/VM)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Niemand2006/local-dns/main/install.sh | sudo bash
 ```
-- Erkennt automatisch `amd64` / `arm64`, lädt das neueste `.deb` inkl. `SHA256SUMS.txt`, prüft die Prüfsumme, gibt ggf. Port 53 (`systemd-resolved`) frei und aktiviert `local-dns.service` sowie den automatischen `local-dns-updater.path`.
+- Erkennt automatisch `amd64` / `arm64`, lädt das neueste `.deb` inkl. `SHA256SUMS.txt`, prüft die Prüfsumme, gibt ggf. Port 53 (`systemd-resolved`) frei und aktiviert `local-dns.service` sowie `local-dns-updater.path`.
 - Webinterface anschließend direkt erreichbar unter `http://<SERVER-IP>:8080`.
 
 ### Windows (PowerShell)
@@ -22,13 +22,35 @@ irm https://raw.githubusercontent.com/Niemand2006/local-dns/main/install.ps1 | i
 *(Als Administrator ausführen, damit LocalDNS direkt auf Port `53` lauscht — ohne Admin-Rechte startet es automatisch auf Port `1053` und Webinterface `http://localhost:8080`.)*
 
 ### Android-App
-Die fertige `.apk` liegt in jedem [GitHub Release](https://github.com/Niemand2006/local-dns/releases) (`LocalDNS-Android_*.apk`) — alternativ kann das Webinterface direkt in Chrome als **PWA** installiert werden.
+Die fertige `.apk` liegt in jedem [GitHub Release](https://github.com/Niemand2006/local-dns/releases) (`LocalDNS-Android_*.apk`) — Multi-Server-Profile, Live-Query-Log, Fokus-Modus, Uptime/WoL, Quick-Settings-Tile, Widget & optionaler DoH-VPN-Tunnel (inkl. Split-Tunneling & Heim-WLAN-Automatik).
 
 ---
 
-## Hauptfunktionen
-- **DNS-Blocker (UDP/TCP, DoT `:853`, DoH `:443`):** Klick-Blocklisten, Regex-Filter, Whitelist, 15-Min.-Temp-Freigaben, DNS-Rebinding- & CNAME-Cloaking-Schutz, Anti-Bypass-Canaries, Split-Horizon-Local-Records inkl. automatischem Reverse-DNS (`PTR`), Warm-Cache mit Prefetch & Serve-Stale (RFC 8767).
-- **Geräte & Gruppen:** ARP-/MikroTik-Erkennung, Offline-MAC-Hersteller & Zufalls-MAC-Erkennung, DNS-Fingerprinting, „Zuletzt aktiv“-Anzeige, Zeitpläne, SafeSearch & 1-Klick-Dienstsperren.
-- **MikroTik RouterOS v7 Sync:** DHCP-Leases, ARP-Tabelle (inkl. feste IPs), LLDP/MNDP-Nachbarn & statisches DNS.
-- **TLS / ACME & 1-Klick-Cert-Deploy:** Multi-Zertifikate (DNS-01 für Cloudflare, DuckDNS, Hetzner Cloud/Legacy, Webhook) mit automatischer Verlängerung & Auto-Deploy an FRITZ!Box, OPNsense (+ Caddy Reload), UniFi Cloud Key/UniFi OS (SSH), Synology, Proxmox VE, TrueNAS & Webhooks.
-- **GitHub Auto-Updater:** Integrierte Update-Prüfung, 1-Klick-Upgrade & optionales Voll-Auto-Update mit zwingender SHA256-Verifikation.
+## Alle Hauptfunktionen
+
+### DNS-Blocker & Performance
+- **Protokolle:** UDP/TCP (`:53`), **DoT** (`:853`) & **DoH** (`:443`) mit Token-Auth für unterwegs (inkl. QR-Code & iOS-`.mobileconfig`).
+- **Blocklisten:** Vorkonfigurierte 1-Klick-Listen (StevenBlack, OISD Small/Big/NSFW, **HaGeZi Encrypted DNS / DoH Bypass** automatisch aktiv, WindowsSpyBlocker u. a.), eigene URLs, Hosts/Domain/Wildcard/ABP-Parser, Regex-Blacklist & Whitelist-Vorrang.
+- **Sicherheit:** DNS-Rebinding-Schutz, CNAME-Cloaking-Erkennung, Anti-Bypass-Canaries (Firefox DoH, Apple Private Relay, RFC 9462 DDR), heuristische **DNS-Tunneling- & Malware-DGA-Erkennung**, Port-53-ACL & **DoH-/VPN-Bypass-Warnungen**.
+- **DNS-Engine:** Split-Horizon-Local-Records (`A`, `AAAA`, `CNAME`, automatisches `PTR`), Smart-Fastest-Upstream, eigene **Gruppen-Upstreams**, Warm-Cache mit Min/Max-TTL-Clamping, Prefetch, **Serve-Stale (RFC 8767)** & **Cache-Inspektor**.
+
+### Geräte, Gruppen & Familie
+- **Geräte-Erkennung:** ARP-/MAC-Erkennung, Offline-MAC-Hersteller & Zufalls-MAC-Erkennung, DNS-Fingerprinting & **Geräte-Typ-Profile** (Smart-TV, Spielekonsole, IoT/Smart-Home, Kinder-Tablet, Arbeits-Laptop).
+- **1-Klick-Dienstsperren:** Social Media, Streaming, Gaming, Messenger u. v. m. — inkl. getrennter Regeln für **YouTube (komplett)**, **YouTube (nur normal — Kids bleibt frei)** und **YouTube Kids**.
+- **Zeitsteuerung:** Wiederkehrende **Zeitpläne**, **Tageskontingente/Zeitbudgets** mit Bonusminuten, **Fokus-/Lernmodus**, **Familien-Auszeit / Essenszeit**, **einmalige Schlafenszeit-Verlängerung** (Abend-Ausnahme) & globaler **Wochenend-/Ferien-Modus**.
+- **Freigabe-Portal (`/blocked`, eigene PWA):** Live-Status & Countdown, **Genehmigen / Ablehnen + Eltern-Antwort** (wer zuerst klickt, entscheidet!), 1-Klick-Begründung (*Hausaufgaben*, *Schule* …), Dienst-Kacheln, „Gerade blockiert“-Banner, Zeitplan-Anzeige, **Eltern-PIN**, **Zeit-Gutscheine & wiederkehrende Vorlagen (Batch-Codes + Ablaufdatum)** sowie eigenes Portal-Design (Titel & Hell/Dunkel).
+- **Mobile Eltern-Ansicht (`/parent`):** Aufgeräumte Ein-Seiten-Oberfläche speziell für Eltern ohne Technik-Tabs.
+- **Berichte & Portabilität:** Wöchentlicher **Familien-Rückblick** (Opt-in), **Gruppen-Export/Import (`.json`)**, **Top-Seiten pro Gerät (24h / 7 / 30 Tage)**.
+
+### Diagnose, Query-Log & Rollen
+- **Live Query-Log:** Ring-Buffer (2.000 Queries) + SSE-Live-Stream + tägliche JSONL-Platten-Persistenz & 30-Tage-Verlauf, 1-Klick-Sperre/15m-Freigabe.
+- **Aufnahme-Modus (App-Whitelisting-Assistent):** Blockierte Domains eines Geräts der letzten 60s/2m/5m per Checkbox global oder für die Gruppe freigeben.
+- **Regel-Debugger:** Zeigt jede Prüf-Ebene in exakter Prioritätsreihenfolge inkl. gewinnender Regel.
+- **24h × 7d Aktivitäts-Heatmap:** Visueller Aktivitäts- & Sperr-Zeitstrahl pro Gerät oder fürs ganze Netzwerk.
+- **Sicherheit & Benutzer:** Passwort-Login (`bcrypt`), **TOTP-2FA** (Haupt-Admin), **Scoped API-Tokens**, **Audit-/System-Log** & **Benutzer-Rollen** (`Admin`, `Eltern`, `Lesen`).
+
+### TLS, Auto-Deploy & Homelab-Integrationen
+- **Multi-Zertifikats-Manager (SNI):** ACME HTTP-01 & DNS-01 (Cloudflare, DuckDNS, Hetzner Cloud/Legacy, Webhook), 7-Tage-LE-Rate-Limit-Schutz, PKCS#12-Exporter (`.p12`) & optionale **lokale Blockpage-Root-CA** für HTTPS-Sperrseiten.
+- **1-Klick- & Auto-Deploy:** Retry-Queue, Wartungsfenster, Dry-Run, Historie & HMAC-Webhooks — für **FRITZ!Box, OPNsense/Caddy, UniFi (SSH), Synology, Proxmox VE, TrueNAS, SSH/Linux, Unraid, QNAP, pfSense, Nginx Proxy Manager, Portainer & Webhooks**.
+- **IP-Schutz (DoT/DoH):** IPv64.net IP-Blocklisten, GeoIP-Ländersperre & Rate-Limit / Auto-Ban (Fail2Ban).
+- **Netzwerk & Betrieb:** **MikroTik RouterOS v7 Sync** (DHCP, ARP, Nachbarn, DNS & Kommentar-Rückschreibung), **Multi-Site-Cluster-Sync** (HMAC-signiert, Sofort-Push & Auto-Failover), **DynDNS**, **Hetzner-DNS-Manager**, **Home Assistant MQTT** (Auto-Discovery), **Uptime-Monitor & Wake-on-LAN**, **Benachrichtigungen** (ntfy, Telegram, Discord, Webhook), automatische Backup-Rotation, **Offline-Ed25519-Lizenzsystem** (`LDNS1.*`) & **GitHub Auto-Updater** mit Pre-Release-Kanal und 1-Klick-Rollback.

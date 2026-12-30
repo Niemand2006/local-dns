@@ -1,24 +1,12 @@
 # LocalDNS
 
-Kompakter, thread-sicherer lokaler DNS-Server im Stil von Pi-hole – geschrieben in Go mit eingebettetem Dark-Mode-Webinterface (`//go:embed`) und als einzelne Binary kompilierbar.
+Kompakter, thread-sicherer lokaler DNS-Server im Stil von Pi-hole – geschrieben in **Go 1.26** mit eingebettetem Webinterface (`//go:embed static/*`), als einzelne Binary kompilierbar und ohne Node.js-Build-Step.
 
-## Features
-
-- **DNS-Server (UDP + TCP)** auf Basis von `github.com/miekg/dns` mit automatischem TCP-Fallback bei abgeschnittenen UDP-Antworten (`TC`-Flag)
-- **NULL-Blocking (`0.0.0.0` / `::`)** oder optional `NXDOMAIN`
-- **Klick-Blocklisten** im Webinterface (vorkonfigurierte Listen wie StevenBlack, OISD Small, HaGeZi, AdGuard, URLHaus, Phishing Army, Telemetrie & TikTok + eigene URLs)
-- **Vielseitiger Parser** für Hosts-Dateien, Domain-Listen, Wildcard-Listen (`*.example.com`) und AdGuard/ABP-Regeln (`||example.com^`)
-- **Subdomain-Matching & Whitelist-Vorrang** mit Zero-Allocation-Lookup
-- **Lokaler Cache (`cache/`)** für sofortige Neustarts ohne Download-Wartezeit
-- **Zeitgesteuerte Blocklist-Pause** (5/15/30 Min, 1–4 Std oder eigene Minutenzahl mit Live-Countdown und automatischem Wieder-Aktivieren)
-- **Geräte-Erkennung per MAC-Adresse (ARP) & Gruppen-Dienstsperren** — LAN-Geräte automatisch über die ARP-Tabelle erkennen, benennen, in Gruppen einsortieren und dort gezielt Dienste (YouTube, TikTok, Instagram, WhatsApp, Roblox, Netflix, KI-Chatbots u. v. m.) per Klick deaktivieren
-- **Lokale DNS-Einträge (`A`, `AAAA`, `CNAME`)** ohne Leak an öffentliche Upstream-Server
-- **Live Query-Log** (thread-sicherer Ring-Buffer der letzten 200 Anfragen) inkl. 1-Klick-Freigabe/Sperrung und Top-Statistiken
-- **Einzelne Binary** – Frontend (HTML/CSS/JS) vollständig eingebettet, kein Node.js-Build nötig
+Eine vollständige Feature-Übersicht inkl. 1-Klick-Installation (Linux & Windows) und Android-App findest du in der [Haupt-README](../README.md).
 
 ## Kompilieren & Starten
 
-Voraussetzung: **Go 1.22+**
+Voraussetzung: **Go 1.26+**
 
 ```bash
 cd local-dns
@@ -36,23 +24,13 @@ sudo ./local-dns
 .\local-dns.exe
 ```
 
-### Testen ohne Admin-/Root-Rechte (alternativer DNS-Port)
+### Testen ohne Admin-/Root-Rechte
 
 ```bash
 ./local-dns -dns :1053 -web :8080
 ```
 
-Danach im Browser öffnen: `http://localhost:8080`
-
-Testabfrage im Terminal:
-
-```bash
-# Port 53
-nslookup doubleclick.net 127.0.0.1
-
-# Port 1053
-dig @127.0.0.1 -p 1053 doubleclick.net
-```
+Danach im Browser öffnen: `http://localhost:8080` (Eltern-Ansicht: `/parent`, Freigabe-Portal: `/blocked`).
 
 ## Tests ausführen
 
@@ -64,17 +42,26 @@ go test ./...
 
 ```text
 local-dns/
-├── main.go                 # Einstiegspunkt, Start von DNS- & HTTP-Server, Graceful Shutdown
-├── go.mod
-├── internal/
-│   ├── config/             # Laden & Speichern von config.json (thread-sicher, atomar)
-│   ├── devices/            # ARP-MAC-Erkennung, Geräte, Gruppen & 1-Klick-Dienstsperren
-│   ├── dnsserver/          # DNS-Handler (UDP + TCP), Upstream-Forwarding, lokale Records, NULL-Blocking
-│   ├── blocklist/          # Blocklist-Manager (Download, Cache, Hosts/Domain/ABP-Parser, Subdomain-Matching)
-│   ├── querylog/           # Thread-sicherer Ring-Buffer (letzte 200 Anfragen) + Statistiken
-│   └── web/                # HTTP-API + eingebettetes Frontend (//go:embed static/*)
-│       └── static/
-│           ├── index.html
-│           ├── style.css
-│           └── app.js
+├── main.go                 # Einstiegspunkt, CLI-Flags, Verdrahtung & Graceful Shutdown
+├── cmd/keygen/             # Lokales Ed25519-Lizenzkey-CLI & PowerShell-Tool
+├── packaging/              # Linux-Releases (.deb, .tar.gz), install.sh & systemd-Units
+└── internal/
+    ├── config/             # Thread-sicherer config.json-Store, Validatoren & Backups
+    ├── dnsserver/          # DNS (UDP/TCP, DoT/DoH), Cache, Split-Horizon, Threat/DGA
+    ├── blocklist/          # Blocklisten, Parser (Hosts/Domain/Wildcard/ABP), Regex, Whitelist
+    ├── devices/            # ARP/OUI, Gruppen, Zeitpläne, Budgets, Auszeit, YT vs. YT Kids
+    ├── querylog/           # Ring-Buffer, SSE-Live-Stream, JSONL-Persistenz & 30d-Verlauf
+    ├── applog/             # In-Memory System-Log mit Secret-Maskierung
+    ├── proxy/              # IP-Schutz für DoH/DoT (IPv64, GeoIP, Auto-Ban)
+    ├── tlsmanager/         # ACME/Multi-Cert, Blockpage-CA, PKCS#12 & 1-Klick-Auto-Deploy
+    ├── uptime/             # TCP-Uptime-Monitor & Wake-on-LAN
+    ├── license/            # Offline-Ed25519-Lizenzprüfung
+    ├── mqtt/               # Home Assistant MQTT Auto-Discovery
+    ├── dyndns/             # DynDNS-Updater & Failover
+    ├── hetznerdns/         # Hetzner DNS-API-Client
+    ├── mikrotik/           # RouterOS v7 REST-Sync
+    ├── cluster/            # Multi-Site Primary/Secondary Sync
+    ├── notify/             # ntfy, Telegram, Discord & Webhook
+    ├── updater/            # GitHub-Releases Auto-Updater inkl. Rollback
+    └── web/                # HTTP/HTTPS-API, Auth/2FA/RBAC, /blocked, /parent & static/
 ```
