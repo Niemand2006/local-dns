@@ -1929,32 +1929,37 @@
         if (prev) topSel.value = prev;
       } catch (_) {}
     };
-    topSel?.addEventListener("change", () => {
-      const isManual = topSel.value === "__manual__";
-      if (topInp) {
-        topInp.classList.toggle("hidden", !isManual);
-        if (isManual) topInp.focus();
-      }
-    });
-    loadTopDevices();
-
-    card.querySelector("#btn-fam-top-load")?.addEventListener("click", async () => {
+    const loadTopStats = async () => {
       const selVal = (topSel?.value || "").trim();
       const client = selVal === "__manual__" ? (topInp?.value || "").trim() : selVal;
       const range = card.querySelector("#fam-top-range")?.value || "7d";
       if (!client) return notify("Bitte ein Gerät auswählen oder manuell eingeben", "error");
       try {
         const st = await apiFetch("/api/clients/stats?client=" + encodeURIComponent(client) + "&range=" + encodeURIComponent(range));
-        const topA = (st.top_allowed || st.top_domains || []).slice(0, 6).map((d) => `<code>${esc(d.domain)}</code> (${d.count})`).join(", ");
+        const total = st.total ?? st.total_queries ?? 0;
+        const blocked = st.blocked ?? st.blocked_queries ?? 0;
+        const ratio = typeof st.block_ratio === "number" ? st.block_ratio.toFixed(1) : "0.0";
+        const topA = (st.top_domains || st.top_allowed || []).slice(0, 6).map((d) => `<code>${esc(d.domain)}</code> (${d.count})`).join(", ");
         const topB = (st.top_blocked || []).slice(0, 6).map((d) => `<code>${esc(d.domain)}</code> (${d.count})`).join(", ");
         card.querySelector("#fam-top-out").innerHTML =
-          `Anfragen: <strong>${st.total_queries || 0}</strong> · Geblockt: <strong>${st.blocked_queries || 0}</strong>` +
-          (topA ? `<br>Top erlaubt: ${topA}` : "") +
+          `Anfragen: <strong>${total}</strong> · Geblockt: <strong>${blocked}</strong> (${ratio}%)` +
+          (topA ? `<br>Top-Seiten: ${topA}` : "") +
           (topB ? `<br>Top blockiert: ${topB}` : "");
       } catch (err) {
         notify("Fehler: " + err.message, "error");
       }
+    };
+    topSel?.addEventListener("change", () => {
+      const isManual = topSel.value === "__manual__";
+      if (topInp) {
+        topInp.classList.toggle("hidden", !isManual);
+        if (isManual) topInp.focus();
+      }
+      if (!isManual && topSel.value) loadTopStats();
     });
+    loadTopDevices();
+
+    card.querySelector("#btn-fam-top-load")?.addEventListener("click", loadTopStats);
 
     const loadExportGroups = async () => {
       try {
