@@ -1217,14 +1217,39 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		// Section 4: Time voucher redeem + Manual domain unlock request (shown on portal mode)
 		if isPortalMode {
 			prefillVoucher := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("voucher")))
-			portalSections.WriteString(fmt.Sprintf(`<section class="card voucher-card" id="voucherCard">
+			voucherInfoHTML := ""
+			voucherBtnLabel := "Einlösen"
+			voucherMinsAttr := ""
+			if prefillVoucher != "" {
+				for _, v := range cfg.Vouchers {
+					if !strings.EqualFold(v.Code, prefillVoucher) || v.UsedAt != "" {
+						continue
+					}
+					if strings.TrimSpace(v.ExpiresAt) != "" {
+						if exp, err := time.Parse(time.RFC3339, v.ExpiresAt); err == nil && now.After(exp) {
+							continue
+						}
+					}
+					durLbl := formatDurationDE(v.Minutes)
+					vLabel := strings.TrimSpace(v.Label)
+					if vLabel == "" {
+						vLabel = fmt.Sprintf("+%s Freigabe", durLbl)
+					}
+					voucherInfoHTML = fmt.Sprintf(`<div class="badge badge-ok" style="margin-bottom:8px">Gutschein erkannt: %s (+%s)</div>`, html.EscapeString(vLabel), html.EscapeString(durLbl))
+					voucherBtnLabel = fmt.Sprintf("✓ +%s einlösen", durLbl)
+					voucherMinsAttr = fmt.Sprintf(` data-voucher-minutes="%d"`, v.Minutes)
+					break
+				}
+			}
+			portalSections.WriteString(fmt.Sprintf(`<section class="card voucher-card" id="voucherCard"%s>
 <h2>🎟️ Zeit-Gutschein einlösen</h2>
+%s
 <form id="voucherForm" class="voucher-form" data-target-mac="%s">
   <input type="text" id="voucherCodeInput" value="%s" placeholder="z. B. BONUS-4821" autocomplete="off" autocapitalize="characters" required>
-  <button type="submit" class="btn-sm btn-sm-ok">Einlösen</button>
+  <button type="submit" class="btn-sm btn-sm-ok">%s</button>
 </form>
 <div class="row-msg" id="voucherMsg"></div>
-</section>`, html.EscapeString(targetMACPayload), html.EscapeString(prefillVoucher)))
+</section>`, voucherMinsAttr, voucherInfoHTML, html.EscapeString(targetMACPayload), html.EscapeString(prefillVoucher), html.EscapeString(voucherBtnLabel)))
 
 			manualTitle := "Andere Domain anfragen"
 			if isAdmin {
@@ -1493,7 +1518,19 @@ if(voucherForm){
   const vInpInit=document.getElementById("voucherCodeInput");
   if(vInpInit&&vInpInit.value.trim()){
     const vc=document.getElementById("voucherCard");
-    if(vc){vc.style.borderColor="#10b981";vc.scrollIntoView({behavior:"smooth",block:"center"});}
+    if(vc){
+      const vm=parseInt(vc.dataset.voucherMinutes||"0",10);
+      if(vm>0){
+        const matchPill=document.querySelector('[data-duration-mins="'+vm+'"]');
+        if(matchPill){
+          selectedMinutes=vm;
+          document.querySelectorAll("[data-duration-mins]").forEach((b)=>b.classList.toggle("active",b===matchPill));
+          refreshButtonLabels();
+        }
+      }
+      vc.style.borderColor="#10b981";
+      vc.scrollIntoView({behavior:"smooth",block:"center"});
+    }
   }
   voucherForm.addEventListener("submit",async(ev)=>{
     ev.preventDefault();

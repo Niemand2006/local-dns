@@ -131,13 +131,15 @@ func TestPrintableQRVouchersAndHealthWatchdog(t *testing.T) {
 		t.Fatalf("GET /vouchers/print failed: %d", pRec.Code)
 	}
 
-	// 2. GET /blocked?voucher=BONUS-7777 pre-fills the voucher input.
+	// 2. GET /blocked?voucher=BONUS-7777 pre-fills the voucher input and shows its duration.
 	bReq := httptest.NewRequest(http.MethodGet, "/blocked?voucher=BONUS-7777", nil)
 	bReq.RemoteAddr = "192.168.178.10:12345"
 	bRec := httptest.NewRecorder()
 	srv.httpServer.Handler.ServeHTTP(bRec, bReq)
-	if bRec.Code != http.StatusOK || !strings.Contains(bRec.Body.String(), `value="BONUS-7777"`) {
-		t.Fatalf("expected /blocked?voucher=BONUS-7777 to pre-fill input, got %d", bRec.Code)
+	bBody := bRec.Body.String()
+	if bRec.Code != http.StatusOK || !strings.Contains(bBody, `value="BONUS-7777"`) ||
+		!strings.Contains(bBody, `data-voucher-minutes="30"`) || !strings.Contains(bBody, `+30 Min. einlösen`) {
+		t.Fatalf("expected /blocked?voucher=BONUS-7777 to pre-fill code and show 30m duration, got %d", bRec.Code)
 	}
 
 	// 3. GET /api/health/watchdog returns structured checks and overall status.
