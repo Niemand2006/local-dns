@@ -1575,6 +1575,7 @@
       '    <button type="button" class="btn btn-sm btn-secondary" data-to-min="45" data-to-reason="Hausaufgaben">📚 Hausaufgaben (45m)</button>',
       '    <button type="button" class="btn btn-sm btn-danger" data-to-min="0" data-to-reason="">Beenden</button>',
       '  </div>',
+      '  <div id="fam-timeout-status" class="muted" style="font-size:12.5px;margin-top:8px">Lade Auszeit-Status…</div>',
       '</div>',
       '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px">',
       '  <div style="font-weight:600;font-size:13px;margin-bottom:8px">Zeit-Gutscheine (Codes für /blocked)</div>',
@@ -1635,16 +1636,52 @@
       } catch (_) {}
     };
 
+    let cachedGroups = [];
+    const renderTimeoutStatus = () => {
+      const sel = card.querySelector("#fam-timeout-group");
+      const statusEl = card.querySelector("#fam-timeout-status");
+      if (!statusEl) return;
+      const gid = sel?.value || "";
+      const nowMs = Date.now();
+      const selGrp = cachedGroups.find((g) => g.id === gid);
+      const formatActive = (g) => {
+        if (!g || !g.timeout_until) return null;
+        const endMs = Date.parse(g.timeout_until);
+        if (!Number.isFinite(endMs) || endMs <= nowMs) return null;
+        const minsLeft = Math.max(1, Math.ceil((endMs - nowMs) / 60000));
+        const hhmm = new Date(endMs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+        return { name: g.name, reason: g.timeout_reason || "Familien-Auszeit", hhmm, minsLeft };
+      };
+      const lines = [];
+      const cur = formatActive(selGrp);
+      if (cur) {
+        lines.push(`<span class="badge badge-warn">⏸ Auszeit aktiv</span> <strong>${esc(cur.reason)}</strong> — bis <strong>${cur.hhmm}</strong> Uhr (noch <strong>${cur.minsLeft} Min.</strong>)`);
+      } else if (selGrp) {
+        lines.push(`Keine aktive Auszeit für <strong>${esc(selGrp.name)}</strong>.`);
+      } else {
+        lines.push("Keine Gruppe ausgewählt.");
+      }
+      const others = cachedGroups.filter((g) => g.id !== gid).map(formatActive).filter(Boolean);
+      if (others.length) {
+        lines.push("Weitere aktive Auszeiten: " + others.map((o) => `<strong>${esc(o.name)}</strong> (${esc(o.reason)} bis ${o.hhmm}, noch ${o.minsLeft}m)`).join(" · "));
+      }
+      statusEl.innerHTML = lines.join("<br>");
+    };
+
     const loadGroups = async () => {
       try {
         const d = await apiFetch("/api/groups");
         const sel = card.querySelector("#fam-timeout-group");
-        const groups = Array.isArray(d.groups) ? d.groups : [];
+        cachedGroups = Array.isArray(d.groups) ? d.groups : [];
         if (sel) {
-          sel.innerHTML = groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
+          const prev = sel.value;
+          sel.innerHTML = cachedGroups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
+          if (prev && cachedGroups.some((g) => g.id === prev)) sel.value = prev;
         }
+        renderTimeoutStatus();
       } catch (_) {}
     };
+    card.querySelector("#fam-timeout-group")?.addEventListener("change", renderTimeoutStatus);
 
     const loadVouchers = async () => {
       try {
@@ -1689,13 +1726,23 @@
     card.querySelectorAll("[data-to-min]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const gid = card.querySelector("#fam-timeout-group")?.value;
+        const statusEl = card.querySelector("#fam-timeout-status");
         if (!gid) return notify("Keine Gruppe ausgewählt", "error");
         const mins = parseInt(btn.dataset.toMin, 10) || 0;
         const reason = btn.dataset.toReason || "";
+        if (statusEl) statusEl.textContent = "Speichere…";
         try {
-          await apiFetch("/api/groups/" + encodeURIComponent(gid) + "/timeout", { method: "POST", body: { minutes: mins, reason } });
-          notify(mins > 0 ? `Auszeit gestartet: ${reason} (${mins}m)` : "Auszeit beendet", "success");
+          const res = await apiFetch("/api/groups/" + encodeURIComponent(gid) + "/timeout", { method: "POST", body: { minutes: mins, reason } });
+          const target = cachedGroups.find((g) => g.id === gid);
+          if (target) {
+            target.timeout_until = res.timeout_until || "";
+            target.timeout_reason = res.timeout_reason || "";
+          }
+          renderTimeoutStatus();
+          notify(mins > 0 ? `Auszeit gestartet: ${res.timeout_reason || reason} (${mins}m)` : "Auszeit beendet", "success");
+          loadGroups();
         } catch (err) {
+          if (statusEl) statusEl.innerHTML = `<span style="color:#f43f5e">Fehler: ${esc(err.message)}</span>`;
           notify("Fehler: " + err.message, "error");
         }
       });
@@ -1720,10 +1767,12 @@
     document.querySelector('[data-view="family"]')?.addEventListener("click", () => {
       loadPending();
       loadVouchers();
+      loadGroups();
     });
     setInterval(() => {
       loadPending();
       loadVouchers();
+      renderTimeoutStatus();
     }, 10000);
     mountFamilySuiteCard();
   }

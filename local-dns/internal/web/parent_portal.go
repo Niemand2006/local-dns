@@ -293,12 +293,13 @@ a.link{color:#94a3b8;text-decoration:none;font-size:12.5px;border:1px solid #334
   <h2>Schnellsteuerung für Gruppe</h2>
   <div class="row" style="margin-bottom:10px"><select id="grpSel" style="flex:1"></select></div>
   <div class="muted" style="margin-bottom:6px">Auszeit (sperrt sofort):</div>
-  <div class="row" style="margin-bottom:10px">
+  <div class="row" style="margin-bottom:6px">
     <button class="sec" data-to="15" data-tr="Kurze Pause">15 Min.</button>
     <button class="sec" data-to="30" data-tr="Essenszeit">🍽️ Essenszeit (30m)</button>
     <button class="sec" data-to="45" data-tr="Hausaufgaben">📚 Hausaufgaben (45m)</button>
     <button class="bad" data-to="0" data-tr="">Beenden</button>
   </div>
+  <div id="toStatus" class="muted" style="margin-bottom:10px"></div>
   <div class="muted" style="margin-bottom:6px">Einmalige Schlafenszeit-Verlängerung (nur heute):</div>
   <div class="row" style="margin-bottom:10px">
     <button class="ok" data-ov="60">+1 Std. heute</button>
@@ -335,6 +336,22 @@ const H={"Content-Type":"application/json","X-Requested-With":"LocalDNS"};
 const esc=(s)=>String(s||"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 function toast(m,err){const t=document.getElementById("toast");t.textContent=m;t.style.background=err?"#f43f5e":"#10b981";t.style.color=err?"#fff":"#052e1e";t.style.display="block";setTimeout(()=>t.style.display="none",2600);}
 async function api(u,o){const r=await fetch(u,Object.assign({headers:H},o||{}));const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d;}
+let groupsCache=[];
+function renderToStatus(){
+  const el=document.getElementById("toStatus");if(!el)return;
+  const gid=document.getElementById("grpSel").value;
+  const g=groupsCache.find((x)=>x.id===gid);
+  if(g&&g.timeout_until){
+    const endMs=Date.parse(g.timeout_until);
+    if(Number.isFinite(endMs)&&endMs>Date.now()){
+      const mins=Math.max(1,Math.ceil((endMs-Date.now())/60000));
+      const hhmm=new Date(endMs).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
+      el.innerHTML="<span class='badge warn'>⏸ Auszeit aktiv</span> <strong>"+esc(g.timeout_reason||"Familien-Auszeit")+"</strong> — bis <strong>"+hhmm+"</strong> Uhr (noch "+mins+" Min.)";
+      return;
+    }
+  }
+  el.textContent="Keine aktive Auszeit für diese Gruppe.";
+}
 async function load(){
   try{
     const a=await api("/api/auth/status");
@@ -342,13 +359,16 @@ async function load(){
   }catch(_){}
   try{
     const g=await api("/api/groups");
+    groupsCache=g.groups||[];
     const sel=document.getElementById("grpSel");
     const prev=sel.value;
-    sel.innerHTML=(g.groups||[]).map((x)=>"<option value='"+esc(x.id)+"'>"+esc(x.name)+"</option>").join("");
+    sel.innerHTML=groupsCache.map((x)=>"<option value='"+esc(x.id)+"'>"+esc(x.name)+"</option>").join("");
     if(prev)sel.value=prev;
+    renderToStatus();
   }catch(_){}
   loadPending();loadVouchers();loadProfiles();
 }
+document.getElementById("grpSel").addEventListener("change",renderToStatus);
 async function loadPending(){
   try{
     const d=await api("/api/unlock/pending");
@@ -399,7 +419,14 @@ async function loadProfiles(){
 }
 document.querySelectorAll("[data-to]").forEach((b)=>b.addEventListener("click",async()=>{
   const gid=document.getElementById("grpSel").value;if(!gid)return;
-  try{await api("/api/groups/"+encodeURIComponent(gid)+"/timeout",{method:"POST",body:JSON.stringify({minutes:parseInt(b.dataset.to,10),reason:b.dataset.tr})});toast("Auszeit aktualisiert");load();}catch(e){toast(e.message,true);}
+  const mins=parseInt(b.dataset.to,10)||0;
+  try{
+    const res=await api("/api/groups/"+encodeURIComponent(gid)+"/timeout",{method:"POST",body:JSON.stringify({minutes:mins,reason:b.dataset.tr})});
+    const g=groupsCache.find((x)=>x.id===gid);
+    if(g){g.timeout_until=res.timeout_until||"";g.timeout_reason=res.timeout_reason||"";}
+    renderToStatus();
+    toast(mins>0?("Auszeit aktiv ("+mins+"m)"):"Auszeit beendet");
+  }catch(e){toast(e.message,true);}
 }));
 document.querySelectorAll("[data-ov]").forEach((b)=>b.addEventListener("click",async()=>{
   const gid=document.getElementById("grpSel").value;if(!gid)return;
@@ -411,7 +438,7 @@ document.querySelectorAll("[data-hol]").forEach((b)=>b.addEventListener("click",
 document.getElementById("vBtn").addEventListener("click",async()=>{
   try{const res=await api("/api/vouchers",{method:"POST",body:JSON.stringify({kind:"service_allow",service_id:document.getElementById("vSvc").value,minutes:parseInt(document.getElementById("vMin").value,10)})});toast("Code: "+(res.voucher?.code||""));loadVouchers();}catch(e){toast(e.message,true);}
 });
-load();setInterval(()=>{loadPending();loadVouchers();},8000);
+load();setInterval(()=>{loadPending();loadVouchers();renderToStatus();},8000);
 </script></body></html>`))
 }
 
