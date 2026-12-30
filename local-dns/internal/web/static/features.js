@@ -1753,7 +1753,8 @@
       '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px;margin-bottom:14px">',
       '  <div style="font-weight:600;font-size:13px;margin-bottom:6px">Top-Seiten pro Gerät (7 / 30 Tage)</div>',
       '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">',
-      '    <input type="text" id="fam-top-client" placeholder="IP, MAC oder Gerätename" style="flex:1 1 180px">',
+      '    <select id="fam-top-client-sel" style="flex:1 1 180px"><option value="">Gerät wählen…</option><option value="__manual__">✏️ Manuell eingeben…</option></select>',
+      '    <input type="text" id="fam-top-client" class="hidden" placeholder="IP, MAC oder Gerätename" style="flex:1 1 180px">',
       '    <select id="fam-top-range"><option value="24h">24 Std.</option><option value="7d" selected>7 Tage</option><option value="30d">30 Tage</option></select>',
       '    <button type="button" class="btn btn-sm btn-secondary" id="btn-fam-top-load">Anzeigen</button>',
       '  </div>',
@@ -1897,10 +1898,51 @@
       }
     });
 
+    const topSel = card.querySelector("#fam-top-client-sel");
+    const topInp = card.querySelector("#fam-top-client");
+    const loadTopDevices = async () => {
+      if (!topSel) return;
+      try {
+        const d = await apiFetch("/api/devices");
+        const seen = new Map();
+        const addEntry = (val, label) => {
+          const v = String(val || "").trim();
+          if (!v || seen.has(v.toLowerCase())) return;
+          seen.set(v.toLowerCase(), { value: v, label: label || v });
+        };
+        for (const dev of (d.devices || [])) {
+          const val = dev.last_ip || dev.mac;
+          const lbl = dev.name ? `${dev.name}${dev.last_ip ? " (" + dev.last_ip + ")" : ""}` : val;
+          addEntry(val, lbl);
+        }
+        for (const c of (d.discovered || [])) {
+          const val = c.ip || c.mac;
+          const lbl = c.hostname ? `${c.hostname}${c.ip ? " (" + c.ip + ")" : ""}` : val;
+          addEntry(val, lbl);
+        }
+        const items = Array.from(seen.values()).sort((a, b) => a.label.localeCompare(b.label, "de"));
+        const prev = topSel.value;
+        topSel.innerHTML =
+          '<option value="">Gerät wählen…</option>' +
+          items.map((it) => `<option value="${esc(it.value)}">${esc(it.label)}</option>`).join("") +
+          '<option value="__manual__">✏️ Manuell eingeben…</option>';
+        if (prev) topSel.value = prev;
+      } catch (_) {}
+    };
+    topSel?.addEventListener("change", () => {
+      const isManual = topSel.value === "__manual__";
+      if (topInp) {
+        topInp.classList.toggle("hidden", !isManual);
+        if (isManual) topInp.focus();
+      }
+    });
+    loadTopDevices();
+
     card.querySelector("#btn-fam-top-load")?.addEventListener("click", async () => {
-      const client = (card.querySelector("#fam-top-client")?.value || "").trim();
+      const selVal = (topSel?.value || "").trim();
+      const client = selVal === "__manual__" ? (topInp?.value || "").trim() : selVal;
       const range = card.querySelector("#fam-top-range")?.value || "7d";
-      if (!client) return notify("Bitte IP, MAC oder Gerätename eingeben", "error");
+      if (!client) return notify("Bitte ein Gerät auswählen oder manuell eingeben", "error");
       try {
         const st = await apiFetch("/api/clients/stats?client=" + encodeURIComponent(client) + "&range=" + encodeURIComponent(range));
         const topA = (st.top_allowed || st.top_domains || []).slice(0, 6).map((d) => `<code>${esc(d.domain)}</code> (${d.count})`).join(", ");
