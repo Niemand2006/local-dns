@@ -374,7 +374,17 @@ async function loadVouchers(){
   try{
     const d=await api("/api/vouchers");
     const list=(d.vouchers||[]).slice(-6).reverse();
-    document.getElementById("vList").innerHTML=list.length?list.map((v)=>"<div style='padding:4px 0'><code>"+esc(v.code)+"</code> — "+esc(v.label)+" <span class='badge "+(v.used_at?"":"ok")+"'>"+(v.used_at?"Eingelöst":"Offen")+"</span></div>").join(""):"Noch keine Gutscheine.";
+    const nowMs=Date.now();
+    document.getElementById("vList").innerHTML=list.length?list.map((v)=>{
+      let cls="ok",txt="Offen";
+      if(v.used_at){
+        const usedMs=Date.parse(v.used_at);
+        const endMs=Number.isFinite(usedMs)?usedMs+(v.minutes||0)*60000:0;
+        if(endMs>nowMs){cls="warn";txt="Läuft bis "+new Date(endMs).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});}
+        else{cls="";txt="Eingelöst";}
+      }else if(v.expires_at&&nowMs>Date.parse(v.expires_at)){cls="";txt="Abgelaufen";}
+      return "<div style='padding:4px 0'><code>"+esc(v.code)+"</code> — "+esc(v.label)+" <span class='badge "+cls+"'>"+txt+"</span></div>";
+    }).join(""):"Noch keine Gutscheine.";
   }catch(_){}
 }
 async function loadProfiles(){
@@ -401,7 +411,7 @@ document.querySelectorAll("[data-hol]").forEach((b)=>b.addEventListener("click",
 document.getElementById("vBtn").addEventListener("click",async()=>{
   try{const res=await api("/api/vouchers",{method:"POST",body:JSON.stringify({kind:"service_allow",service_id:document.getElementById("vSvc").value,minutes:parseInt(document.getElementById("vMin").value,10)})});toast("Code: "+(res.voucher?.code||""));loadVouchers();}catch(e){toast(e.message,true);}
 });
-load();setInterval(loadPending,8000);
+load();setInterval(()=>{loadPending();loadVouchers();},8000);
 </script></body></html>`))
 }
 

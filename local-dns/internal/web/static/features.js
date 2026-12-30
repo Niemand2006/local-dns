@@ -1655,9 +1655,23 @@
           el.textContent = "Noch keine Gutscheine erstellt.";
           return;
         }
+        const nowMs = Date.now();
         el.innerHTML = list.map((v) => {
-          const used = v.used_at ? `<span class="badge badge-muted">Eingelöst (${esc(v.used_by || "")})</span>` : `<span class="badge badge-ok">Offen</span>`;
-          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0"><span><code>${esc(v.code)}</code> — ${esc(v.label || "")} ${used}</span><button type="button" class="btn btn-sm btn-ghost" data-del-voucher="${esc(v.code)}">Löschen</button></div>`;
+          let badgeHTML = '<span class="badge badge-ok">Offen</span>';
+          if (v.used_at) {
+            const usedMs = Date.parse(v.used_at);
+            const endMs = Number.isFinite(usedMs) ? usedMs + (v.minutes || 0) * 60000 : 0;
+            const who = v.used_by ? ` (${esc(v.used_by)})` : "";
+            if (endMs > nowMs) {
+              const hhmm = new Date(endMs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+              badgeHTML = `<span class="badge badge-warn">Läuft bis ${hhmm}${who}</span>`;
+            } else {
+              badgeHTML = `<span class="badge badge-muted">Eingelöst${who}</span>`;
+            }
+          } else if (v.expires_at && nowMs > Date.parse(v.expires_at)) {
+            badgeHTML = '<span class="badge badge-danger">Abgelaufen</span>';
+          }
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0"><span><code>${esc(v.code)}</code> — ${esc(v.label || "")} ${badgeHTML}</span><button type="button" class="btn btn-sm btn-ghost" data-del-voucher="${esc(v.code)}">Löschen</button></div>`;
         }).join("");
         el.querySelectorAll("[data-del-voucher]").forEach((btn) => {
           btn.addEventListener("click", async () => {
@@ -1702,7 +1716,15 @@
     loadPending();
     loadGroups();
     loadVouchers();
-    setInterval(loadPending, 10000);
+    window.addEventListener("localdns:vouchers-changed", loadVouchers);
+    document.querySelector('[data-view="family"]')?.addEventListener("click", () => {
+      loadPending();
+      loadVouchers();
+    });
+    setInterval(() => {
+      loadPending();
+      loadVouchers();
+    }, 10000);
     mountFamilySuiteCard();
   }
 
@@ -1835,6 +1857,7 @@
               });
               const codes = (res.issued || []).map((v) => v.code).join(", ");
               notify("Erzeugte Codes: " + codes, "success");
+              window.dispatchEvent(new CustomEvent("localdns:vouchers-changed"));
             } catch (err) {
               notify("Fehler: " + err.message, "error");
             }
