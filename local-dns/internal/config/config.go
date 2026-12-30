@@ -607,6 +607,8 @@ type Group struct {
 	TimeoutUntil          string            `json:"timeout_until,omitempty"`           // RFC3339 temporary full internet timeout timestamp (e.g. mealtime)
 	TimeoutReason         string            `json:"timeout_reason,omitempty"`          // Optional label shown on /blocked during timeout
 	ScheduleOverrideUntil string            `json:"schedule_override_until,omitempty"` // RFC3339 one-time bedtime/schedule extension timestamp
+	BankMinutes           int               `json:"bank_minutes,omitempty"`            // Saved Medienzeit-Sparkonto balance in minutes
+	BankMaxMinutes        int               `json:"bank_max_minutes,omitempty"`        // Optional cap for Sparkonto (default 240)
 	SafeSearch        bool              `json:"safe_search"`
 	YouTubeRestricted string            `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
 	Upstreams           []string          `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
@@ -3383,6 +3385,8 @@ func cloneConfig(src Config) Config {
 			TimeoutUntil:          g.TimeoutUntil,
 			TimeoutReason:         g.TimeoutReason,
 			ScheduleOverrideUntil: g.ScheduleOverrideUntil,
+			BankMinutes:           g.BankMinutes,
+			BankMaxMinutes:        g.BankMaxMinutes,
 			SafeSearch:        g.SafeSearch,
 			YouTubeRestricted: g.YouTubeRestricted,
 			Upstreams:           append([]string(nil), g.Upstreams...),

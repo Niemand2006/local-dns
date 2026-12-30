@@ -270,3 +270,62 @@ func TestFamilySuiteTemplatesHolidayReportExportAndBypass(t *testing.T) {
 		t.Fatalf("expected family report with bypass_alerts=1, got %d: %s", repRec.Code, repRec.Body.String())
 	}
 }
+
+func TestFamilyPortalTimeBank(t *testing.T) {
+	srv, store := newTestServer(t)
+
+	if err := store.Update(func(c *config.Config) error {
+		c.Groups = []config.Group{{
+			ID:              "kids-bank",
+			Name:            "Kinder",
+			BlockedServices: []string{"youtube_main"},
+		}}
+		c.Devices = []config.Device{{
+			MAC:      "aa:bb:cc:dd:ee:55",
+			Name:     "Kinder-Handy",
+			GroupIDs: []string{"kids-bank"},
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.devices.Rebuild()
+	srv.devices.MergeExternalHosts([]devices.ExternalHost{
+		{IP: "192.168.178.55", MAC: "aa:bb:cc:dd:ee:55", Hostname: "Kinder-Handy"},
+	})
+
+	// 1. Admin credits +45 min to Sparkonto.
+	crRec := doLANJSON(t, srv, http.MethodPost, "/api/groups/kids-bank/bank", `{"delta_minutes":45}`)
+	if crRec.Code != http.StatusOK || !strings.Contains(crRec.Body.String(), `"bank_minutes":45`) {
+		t.Fatalf("credit bank failed: %d %s", crRec.Code, crRec.Body.String())
+	}
+
+	// 2. /blocked shows Medienzeit-Sparkonto card with 45 Min.
+	bReq := httptest.NewRequest(http.MethodGet, "/blocked", nil)
+	bReq.RemoteAddr = "192.168.178.55:12345"
+	bRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(bRec, bReq)
+	if bRec.Code != http.StatusOK || !strings.Contains(bRec.Body.String(), "Medienzeit-Sparkonto") || !strings.Contains(bRec.Body.String(), "45 Min.") {
+		t.Fatalf("expected /blocked to display Sparkonto balance, got %d", bRec.Code)
+	}
+
+	// 3. Child redeems 15 Min. -> 30 Min. remaining.
+	rReq := httptest.NewRequest(http.MethodPost, "/api/bank/redeem", bytes.NewBufferString(`{"group_id":"kids-bank","service_id":"youtube_main","minutes":15}`))
+	rReq.RemoteAddr = "192.168.178.55:12345"
+	rReq.Header.Set("Content-Type", "application/json")
+	rRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(rRec, rReq)
+	if rRec.Code != http.StatusOK || !strings.Contains(rRec.Body.String(), `"remaining_minutes":30`) {
+		t.Fatalf("redeem bank failed: %d %s", rRec.Code, rRec.Body.String())
+	}
+
+	// 4. Redeeming more than remaining balance returns 400.
+	oReq := httptest.NewRequest(http.MethodPost, "/api/bank/redeem", bytes.NewBufferString(`{"group_id":"kids-bank","minutes":60}`))
+	oReq.RemoteAddr = "192.168.178.55:12345"
+	oReq.Header.Set("Content-Type", "application/json")
+	oRec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(oRec, oReq)
+	if oRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on over-redeem, got %d: %s", oRec.Code, oRec.Body.String())
+	}
+}

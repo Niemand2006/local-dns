@@ -307,10 +307,17 @@ a.link{color:#94a3b8;text-decoration:none;font-size:12.5px;border:1px solid #334
     <button class="sec" data-ov="0">Normaler Plan</button>
   </div>
   <div class="muted" style="margin-bottom:6px">Wochenend- / Ferien-Modus (pausiert Tageskontingente):</div>
-  <div class="row">
+  <div class="row" style="margin-bottom:10px">
     <button class="sec" data-hol="24" data-hl="Wochenende">+24 Std.</button>
     <button class="sec" data-hol="168" data-hl="Ferien">+7 Tage</button>
     <button class="bad" data-hol="0" data-hl="">Aus</button>
+  </div>
+  <div class="muted" style="margin-bottom:6px">🏦 Medienzeit-Sparkonto:</div>
+  <div class="row">
+    <span class="badge ok" id="bankBal">0 / 240 Min.</span>
+    <button class="ok" data-bd="15">+15m</button>
+    <button class="ok" data-bd="30">+30m</button>
+    <button class="sec" data-bd="-15">-15m</button>
   </div>
 </section>
 
@@ -352,6 +359,15 @@ function renderToStatus(){
   }
   el.textContent="Keine aktive Auszeit für diese Gruppe.";
 }
+function renderBankStatus(){
+  const el=document.getElementById("bankBal");if(!el)return;
+  const gid=document.getElementById("grpSel").value;
+  const g=groupsCache.find((x)=>x.id===gid);
+  const bal=g?g.bank_minutes||0:0;
+  const max=g?g.bank_max_minutes||240:240;
+  el.textContent=bal+" / "+max+" Min.";
+  el.className="badge "+(bal>0?"ok":"");
+}
 async function load(){
   try{
     const a=await api("/api/auth/status");
@@ -365,10 +381,11 @@ async function load(){
     sel.innerHTML=groupsCache.map((x)=>"<option value='"+esc(x.id)+"'>"+esc(x.name)+"</option>").join("");
     if(prev)sel.value=prev;
     renderToStatus();
+    renderBankStatus();
   }catch(_){}
   loadPending();loadVouchers();loadProfiles();
 }
-document.getElementById("grpSel").addEventListener("change",renderToStatus);
+document.getElementById("grpSel").addEventListener("change",()=>{renderToStatus();renderBankStatus();});
 async function loadPending(){
   try{
     const d=await api("/api/unlock/pending");
@@ -431,6 +448,16 @@ document.querySelectorAll("[data-to]").forEach((b)=>b.addEventListener("click",a
 document.querySelectorAll("[data-ov]").forEach((b)=>b.addEventListener("click",async()=>{
   const gid=document.getElementById("grpSel").value;if(!gid)return;
   try{await api("/api/groups/"+encodeURIComponent(gid)+"/schedule-override",{method:"POST",body:JSON.stringify({minutes:parseInt(b.dataset.ov,10)})});toast("Abend-Ausnahme aktualisiert");}catch(e){toast(e.message,true);}
+}));
+document.querySelectorAll("[data-bd]").forEach((b)=>b.addEventListener("click",async()=>{
+  const gid=document.getElementById("grpSel").value;if(!gid)return;
+  try{
+    const res=await api("/api/groups/"+encodeURIComponent(gid)+"/bank",{method:"POST",body:JSON.stringify({delta_minutes:parseInt(b.dataset.bd,10)||0})});
+    const g=groupsCache.find((x)=>x.id===gid);
+    if(g){g.bank_minutes=res.bank_minutes;g.bank_max_minutes=res.bank_max_minutes;}
+    renderBankStatus();
+    toast("Sparkonto: "+res.bank_minutes+" Min.");
+  }catch(e){toast(e.message,true);}
 }));
 document.querySelectorAll("[data-hol]").forEach((b)=>b.addEventListener("click",async()=>{
   try{await api("/api/holiday-mode",{method:"PUT",body:JSON.stringify({hours:parseInt(b.dataset.hol,10),label:b.dataset.hl})});toast("Ferien-Modus aktualisiert");}catch(e){toast(e.message,true);}

@@ -1214,8 +1214,47 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 			portalSections.WriteString(`</section>`)
 		}
 
-		// Section 4: Time voucher redeem + Manual domain unlock request (shown on portal mode)
+		// Section 4: Medienzeit-Sparkonto + Time voucher redeem + Manual domain unlock request (shown on portal mode)
 		if isPortalMode {
+			if len(activeTarget.GroupIDs) > 0 {
+				for _, g := range cfg.Groups {
+					if !containsStringFold(activeTarget.GroupIDs, g.ID) || g.BankMinutes <= 0 {
+						continue
+					}
+					var targetOpts strings.Builder
+					for _, b := range g.TimeBudgets {
+						fmt.Fprintf(&targetOpts, `<option value="b:%s">Budget: %s</option>`, html.EscapeString(b.ID), html.EscapeString(b.Name))
+					}
+					for _, sid := range g.BlockedServices {
+						if svc, ok := devices.ServiceByID(sid); ok {
+							fmt.Fprintf(&targetOpts, `<option value="s:%s">Dienst: %s</option>`, html.EscapeString(svc.ID), html.EscapeString(svc.Name))
+						}
+					}
+					selHTML := ""
+					if targetOpts.Len() > 0 {
+						selHTML = fmt.Sprintf(`<select class="bank-target" style="padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--sub);color:var(--text);font-size:13px;width:100%%;margin-bottom:8px">%s</select>`, targetOpts.String())
+					}
+					var btns strings.Builder
+					for _, bm := range []int{15, 30, 60} {
+						if g.BankMinutes >= bm {
+							fmt.Fprintf(&btns, `<button type="button" class="btn-sm btn-sm-ok bank-redeem-btn" data-group-id="%s" data-minutes="%d" data-target-mac="%s">%d Min. einlösen</button>`,
+								html.EscapeString(g.ID), bm, html.EscapeString(targetMACPayload), bm)
+						}
+					}
+					if btns.Len() == 0 && g.BankMinutes >= 5 {
+						fmt.Fprintf(&btns, `<button type="button" class="btn-sm btn-sm-ok bank-redeem-btn" data-group-id="%s" data-minutes="%d" data-target-mac="%s">%d Min. einlösen</button>`,
+							html.EscapeString(g.ID), g.BankMinutes, html.EscapeString(targetMACPayload), g.BankMinutes)
+					}
+					fmt.Fprintf(&portalSections, `<section class="card bank-card" style="border-color:rgba(16,185,129,.45)">
+<h2>🏦 Medienzeit-Sparkonto · %s</h2>
+<p class="sub" style="margin:0 0 10px">Guthaben: <span class="badge badge-ok">%d Min.</span></p>
+%s
+<div class="pill-row">%s</div>
+<div class="row-msg"></div>
+</section>`, html.EscapeString(g.Name), g.BankMinutes, selHTML, btns.String())
+				}
+			}
+
 			prefillVoucher := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("voucher")))
 			voucherInfoHTML := ""
 			voucherBtnLabel := "Einlösen"
@@ -1513,6 +1552,35 @@ async function sendUnlock(payload,btn,msgEl){
     if(msgEl){msgEl.className="row-msg err";msgEl.textContent=e.message;}
   }
 }
+document.querySelectorAll(".bank-redeem-btn").forEach((btn)=>{
+  btn.addEventListener("click",async()=>{
+    const card=btn.closest(".bank-card");
+    const msgEl=card?card.querySelector(".row-msg"):null;
+    const sel=card?card.querySelector(".bank-target"):null;
+    const payload={
+      group_id:btn.dataset.groupId||"",
+      minutes:parseInt(btn.dataset.minutes,10)||15,
+    };
+    const tmac=(btn.dataset.targetMac||"").trim();
+    if(tmac)payload.target_mac=tmac;
+    if(sel&&sel.value){
+      if(sel.value.startsWith("b:"))payload.budget_id=sel.value.slice(2);
+      else if(sel.value.startsWith("s:"))payload.service_id=sel.value.slice(2);
+    }
+    btn.disabled=true;
+    if(msgEl){msgEl.className="row-msg";msgEl.textContent="Löse Guthaben ein…";}
+    try{
+      const r=await fetch("/api/bank/redeem",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      const d=await r.json();
+      if(!r.ok)throw new Error(d.error||"Fehler");
+      if(msgEl){msgEl.textContent=d.message||"Eingelöst!";}
+      setTimeout(()=>location.reload(),1500);
+    }catch(e){
+      btn.disabled=false;
+      if(msgEl){msgEl.className="row-msg err";msgEl.textContent=e.message;}
+    }
+  });
+});
 const voucherForm=document.getElementById("voucherForm");
 if(voucherForm){
   const vInpInit=document.getElementById("voucherCodeInput");

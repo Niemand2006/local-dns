@@ -258,6 +258,8 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/vouchers", s.handleCreateVoucher)
 	mux.HandleFunc("DELETE /api/vouchers/{code}", s.handleDeleteVoucher)
 	mux.HandleFunc("POST /api/vouchers/redeem", s.handleRedeemVoucher)
+	mux.HandleFunc("POST /api/groups/{id}/bank", s.handleUpdateGroupBank)
+	mux.HandleFunc("POST /api/bank/redeem", s.handleRedeemBank)
 	mux.HandleFunc("GET /api/vouchers/templates", s.handleGetVoucherTemplates)
 	mux.HandleFunc("POST /api/vouchers/templates", s.handleCreateVoucherTemplate)
 	mux.HandleFunc("DELETE /api/vouchers/templates/{id}", s.handleDeleteVoucherTemplate)
@@ -579,7 +581,7 @@ func (s *Server) ApplyTLS(ctx context.Context) error {
 				if s.maybeRedirectBlockedHost(w, r) {
 					return
 				}
-				if r.URL.Path == "/blocked" || r.URL.Path == "/blocked.webmanifest" || r.URL.Path == "/icon-192.png" || r.URL.Path == "/icon-512.png" || r.URL.Path == "/unlock/approve" || r.URL.Path == "/api/unlock/request" || r.URL.Path == "/api/unlock/status" || r.URL.Path == "/api/unlock/pin" || r.URL.Path == "/api/vouchers/redeem" || r.URL.Path == "/blockpage-ca.crt" {
+				if r.URL.Path == "/blocked" || r.URL.Path == "/blocked.webmanifest" || r.URL.Path == "/icon-192.png" || r.URL.Path == "/icon-512.png" || r.URL.Path == "/unlock/approve" || r.URL.Path == "/api/unlock/request" || r.URL.Path == "/api/unlock/status" || r.URL.Path == "/api/unlock/pin" || r.URL.Path == "/api/vouchers/redeem" || r.URL.Path == "/api/bank/redeem" || r.URL.Path == "/blockpage-ca.crt" {
 					s.handler.ServeHTTP(w, r)
 					return
 				}

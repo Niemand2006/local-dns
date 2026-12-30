@@ -1576,6 +1576,17 @@
       '    <button type="button" class="btn btn-sm btn-danger" data-to-min="0" data-to-reason="">Beenden</button>',
       '  </div>',
       '  <div id="fam-timeout-status" class="muted" style="font-size:12.5px;margin-top:8px">Lade Auszeit-Status…</div>',
+      '  <div style="border-top:1px solid var(--border,#2a354d);padding-top:10px;margin-top:10px">',
+      '    <div style="font-weight:600;font-size:13px;margin-bottom:6px">🏦 Medienzeit-Sparkonto (für ausgewählte Gruppe)</div>',
+      '    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">',
+      '      <span id="fam-bank-balance" class="badge badge-ok">0 / 240 Min.</span>',
+      '      <button type="button" class="btn btn-sm btn-primary" data-bank-delta="15">+15m</button>',
+      '      <button type="button" class="btn btn-sm btn-primary" data-bank-delta="30">+30m</button>',
+      '      <button type="button" class="btn btn-sm btn-secondary" data-bank-delta="60">+60m</button>',
+      '      <button type="button" class="btn btn-sm btn-secondary" data-bank-delta="-15">-15m</button>',
+      '      <button type="button" class="btn btn-sm btn-ghost" data-bank-set="0">Leeren</button>',
+      '    </div>',
+      '  </div>',
       '</div>',
       '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px">',
       '  <div style="font-weight:600;font-size:13px;margin-bottom:8px">Zeit-Gutscheine (Codes für /blocked)</div>',
@@ -1666,6 +1677,13 @@
         lines.push("Weitere aktive Auszeiten: " + others.map((o) => `<strong>${esc(o.name)}</strong> (${esc(o.reason)} bis ${o.hhmm}, noch ${o.minsLeft}m)`).join(" · "));
       }
       statusEl.innerHTML = lines.join("<br>");
+      const bankEl = card.querySelector("#fam-bank-balance");
+      if (bankEl) {
+        const bal = selGrp?.bank_minutes || 0;
+        const max = selGrp?.bank_max_minutes || 240;
+        bankEl.textContent = `${bal} / ${max} Min.`;
+        bankEl.className = bal > 0 ? "badge badge-ok" : "badge badge-muted";
+      }
     };
 
     const loadGroups = async () => {
@@ -1722,6 +1740,28 @@
         });
       } catch (_) {}
     };
+
+    card.querySelectorAll("[data-bank-delta],[data-bank-set]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const gid = card.querySelector("#fam-timeout-group")?.value;
+        if (!gid) return notify("Keine Gruppe ausgewählt", "error");
+        const body = btn.dataset.bankSet !== undefined
+          ? { set_minutes: parseInt(btn.dataset.bankSet, 10) || 0 }
+          : { delta_minutes: parseInt(btn.dataset.bankDelta, 10) || 0 };
+        try {
+          const res = await apiFetch("/api/groups/" + encodeURIComponent(gid) + "/bank", { method: "POST", body });
+          const target = cachedGroups.find((g) => g.id === gid);
+          if (target) {
+            target.bank_minutes = res.bank_minutes;
+            target.bank_max_minutes = res.bank_max_minutes;
+          }
+          renderTimeoutStatus();
+          notify(`Sparkonto: ${res.bank_minutes} / ${res.bank_max_minutes} Min.`, "success");
+        } catch (err) {
+          notify("Fehler: " + err.message, "error");
+        }
+      });
+    });
 
     card.querySelectorAll("[data-to-min]").forEach((btn) => {
       btn.addEventListener("click", async () => {

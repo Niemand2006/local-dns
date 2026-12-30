@@ -1024,3 +1024,200 @@ func (s *Server) handleGetBypassAlerts(w http.ResponseWriter, r *http.Request) {
 	alerts := s.buildBypassAlerts()
 	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts})
 }
+
+// --- Medienzeit-Sparkonto (Time Bank) ---
+
+func (s *Server) handleUpdateGroupBank(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		DeltaMinutes int  `json:"delta_minutes"`
+		SetMinutes   *int `json:"set_minutes,omitempty"`
+		MaxMinutes   *int `json:"max_minutes,omitempty"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var outBal, outMax int
+	err := s.store.Update(func(c *config.Config) error {
+		for i := range c.Groups {
+			if c.Groups[i].ID != id {
+				continue
+			}
+			maxMin := c.Groups[i].BankMaxMinutes
+			if maxMin <= 0 {
+				maxMin = 240
+			}
+			if body.MaxMinutes != nil {
+				m := *body.MaxMinutes
+				if m < 15 {
+					m = 15
+				}
+				if m > 1440 {
+					m = 1440
+				}
+				maxMin = m
+				c.Groups[i].BankMaxMinutes = maxMin
+			}
+			bal := c.Groups[i].BankMinutes
+			if body.SetMinutes != nil {
+				bal = *body.SetMinutes
+			} else {
+				bal += body.DeltaMinutes
+			}
+			if bal < 0 {
+				bal = 0
+			}
+			if bal > maxMin {
+				bal = maxMin
+			}
+			c.Groups[i].BankMinutes = bal
+			outBal = bal
+			outMax = maxMin
+			return nil
+		}
+		return fmt.Errorf("Gruppe %q nicht gefunden", id)
+	})
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"group_id":         id,
+		"bank_minutes":     outBal,
+		"bank_max_minutes": outMax,
+	})
+}
+
+func (s *Server) handleRedeemBank(w http.ResponseWriter, r *http.Request) {
+	if !isEffectiveClientPrivate(r) && !s.isAuthenticatedAdmin(r) {
+		writeError(w, http.StatusForbidden, "Das Medienzeit-Sparkonto kann nur im lokalen Heimnetzwerk eingelöst werden")
+		return
+	}
+	clientIP := effectiveClientIP(r)
+	if !allowUnlockRequestRate("bank:"+clientIP, time.Now()) {
+		writeError(w, http.StatusTooManyRequests, "Zu viele Versuche — bitte kurz warten")
+		return
+	}
+	var body struct {
+		GroupID   string `json:"group_id"`
+		BudgetID  string `json:"budget_id,omitempty"`
+		ServiceID string `json:"service_id,omitempty"`
+		TargetMAC string `json:"target_mac,omitempty"`
+		Minutes   int    `json:"minutes"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	gid := strings.TrimSpace(body.GroupID)
+	if gid == "" {
+		writeError(w, http.StatusBadRequest, "Gruppen-ID fehlt")
+		return
+	}
+	minutes := body.Minutes
+	if minutes < 5 || minutes > 120 {
+		writeError(w, http.StatusBadRequest, "Bitte zwischen 5 und 120 Minuten wählen")
+		return
+	}
+
+	targetMAC := strings.TrimSpace(body.TargetMAC)
+	if targetMAC != "" {
+		if norm, merr := config.NormalizeMAC(targetMAC); merr == nil {
+			targetMAC = norm
+		} else {
+			targetMAC = ""
+		}
+	}
+	if !s.isAuthenticatedAdmin(r) && s.devices != nil {
+		self, allowed := s.devices.PortalTargetsForIP(clientIP)
+		active := self
+		if targetMAC != "" {
+			for _, t := range allowed {
+				if strings.EqualFold(t.MAC, targetMAC) {
+					active = t
+					break
+				}
+			}
+		}
+		if len(active.GroupIDs) == 0 || !containsStringFold(active.GroupIDs, gid) {
+			writeError(w, http.StatusForbidden, "Dieses Gerät gehört nicht zu dieser Sparkonto-Gruppe")
+			return
+		}
+		if targetMAC == "" && active.MAC != "" {
+			targetMAC = active.MAC
+		}
+	}
+
+	var remaining int
+	var groupName string
+	var firstBudgetID string
+	err := s.store.Update(func(c *config.Config) error {
+		for i := range c.Groups {
+			if c.Groups[i].ID != gid {
+				continue
+			}
+			if c.Groups[i].BankMinutes < minutes {
+				return fmt.Errorf("Nicht genug Guthaben im Sparkonto (verfügbar: %d Min.)", c.Groups[i].BankMinutes)
+			}
+			c.Groups[i].BankMinutes -= minutes
+			remaining = c.Groups[i].BankMinutes
+			groupName = c.Groups[i].Name
+			if len(c.Groups[i].TimeBudgets) > 0 {
+				firstBudgetID = c.Groups[i].TimeBudgets[0].ID
+			}
+			return nil
+		}
+		return fmt.Errorf("Gruppe %q nicht gefunden", gid)
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	durLbl := formatDurationDE(minutes)
+	budgetID := strings.TrimSpace(body.BudgetID)
+	serviceID := strings.ToLower(strings.TrimSpace(body.ServiceID))
+	var msg string
+	switch {
+	case budgetID != "":
+		lbl, _, aerr := s.applyBudgetBonus(r.Context(), gid, budgetID, minutes)
+		if aerr != nil {
+			writeError(w, http.StatusNotFound, aerr.Error())
+			return
+		}
+		msg = fmt.Sprintf("+%s aus dem Sparkonto für %q eingelöst (Rest: %d Min.)", durLbl, lbl, remaining)
+	case serviceID != "":
+		svc, _, aerr := s.applyServiceAllow(r.Context(), serviceID, targetMAC, clientIP, "Sparkonto", minutes)
+		if aerr != nil {
+			writeError(w, http.StatusNotFound, aerr.Error())
+			return
+		}
+		msg = fmt.Sprintf("%s für %s aus dem Sparkonto freigeschaltet (Rest: %d Min.)", svc.Name, durLbl, remaining)
+	case firstBudgetID != "":
+		lbl, _, aerr := s.applyBudgetBonus(r.Context(), gid, firstBudgetID, minutes)
+		if aerr != nil {
+			writeError(w, http.StatusNotFound, aerr.Error())
+			return
+		}
+		msg = fmt.Sprintf("+%s aus dem Sparkonto für %q eingelöst (Rest: %d Min.)", durLbl, lbl, remaining)
+	default:
+		s.applyDomainAllow(r.Context(), "*", targetMAC, clientIP, "Sparkonto", minutes)
+		msg = fmt.Sprintf("%s Medienzeit aus dem Sparkonto eingelöst (Rest: %d Min.)", durLbl, remaining)
+	}
+
+	if s.notifier != nil {
+		s.notifier.NotifyAsync(notify.Message{
+			Event: notify.EventTest,
+			Level: notify.LevelInfo,
+			Title: fmt.Sprintf("Sparkonto eingelöst (%s)", groupName),
+			Body:  fmt.Sprintf("%s hat %s aus dem Sparkonto eingelöst (Restguthaben: %d Min.).", clientIP, durLbl, remaining),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"remaining_minutes": remaining,
+		"message":           msg,
+	})
+}
