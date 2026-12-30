@@ -114,3 +114,43 @@ func TestScheduleOverrideAndDeviceProfiles(t *testing.T) {
 		t.Fatal("expected schedule override to force group evaluation outside the 03:00-03:01 window")
 	}
 }
+
+func TestPrintableQRVouchersAndHealthWatchdog(t *testing.T) {
+	srv, _ := newTestServer(t)
+
+	// 1. Create a voucher and verify GET /vouchers/print renders SVG QR + code.
+	vRec := doLANJSON(t, srv, http.MethodPost, "/api/vouchers", `{"code":"BONUS-7777","kind":"domain_allow","domain":"schule.de","minutes":30}`)
+	if vRec.Code != http.StatusCreated {
+		t.Fatalf("create voucher failed: %d %s", vRec.Code, vRec.Body.String())
+	}
+	pReq := httptest.NewRequest(http.MethodGet, "/vouchers/print", nil)
+	pReq.RemoteAddr = "192.168.178.10:12345"
+	pRec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(pRec, pReq)
+	if pRec.Code != http.StatusOK || !strings.Contains(pRec.Body.String(), "BONUS-7777") || !strings.Contains(pRec.Body.String(), "<svg") {
+		t.Fatalf("GET /vouchers/print failed: %d", pRec.Code)
+	}
+
+	// 2. GET /blocked?voucher=BONUS-7777 pre-fills the voucher input.
+	bReq := httptest.NewRequest(http.MethodGet, "/blocked?voucher=BONUS-7777", nil)
+	bReq.RemoteAddr = "192.168.178.10:12345"
+	bRec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(bRec, bReq)
+	if bRec.Code != http.StatusOK || !strings.Contains(bRec.Body.String(), `value="BONUS-7777"`) {
+		t.Fatalf("expected /blocked?voucher=BONUS-7777 to pre-fill input, got %d", bRec.Code)
+	}
+
+	// 3. GET /api/health/watchdog returns structured checks and overall status.
+	hRec := doLANJSON(t, srv, http.MethodGet, "/api/health/watchdog", "")
+	if hRec.Code != http.StatusOK {
+		t.Fatalf("watchdog failed: %d %s", hRec.Code, hRec.Body.String())
+	}
+	var wd struct {
+		Status     string `json:"status"`
+		TotalCount int    `json:"total_count"`
+	}
+	_ = json.Unmarshal(hRec.Body.Bytes(), &wd)
+	if wd.Status == "" || wd.TotalCount < 4 {
+		t.Fatalf("unexpected watchdog payload: %+v", wd)
+	}
+}

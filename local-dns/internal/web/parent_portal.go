@@ -2,7 +2,9 @@ package web
 
 import (
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -279,7 +281,7 @@ a.link{color:#94a3b8;text-decoration:none;font-size:12.5px;border:1px solid #334
 </style></head><body><main class="wrap">
 <section class="card hdr">
   <div><h1>👨‍👩‍👧 Eltern-Ansicht</h1><div class="muted" id="who">Lade…</div></div>
-  <div class="row"><a class="link" href="/blocked">Portal</a><a class="link" href="/">Admin-UI</a></div>
+  <div class="row"><a class="link" href="/blocked">Portal</a><a class="link" href="/?full=1">Admin-UI</a></div>
 </section>
 
 <section class="card">
@@ -317,6 +319,7 @@ a.link{color:#94a3b8;text-decoration:none;font-size:12.5px;border:1px solid #334
     <select id="vSvc"><option value="youtube_main">YouTube (normal)</option><option value="youtube">YouTube (komplett)</option><option value="youtube_kids">YouTube Kids</option><option value="roblox">Roblox</option><option value="minecraft">Minecraft</option><option value="tiktok">TikTok</option></select>
     <select id="vMin"><option value="15">+15m</option><option value="30" selected>+30m</option><option value="60">+60m</option></select>
     <button class="ok" id="vBtn">Erstellen</button>
+    <a class="link" href="/vouchers/print" target="_blank">🖨️ Drucken</a>
   </div>
   <div id="vList" class="muted">Lade…</div>
 </section>
@@ -400,4 +403,216 @@ document.getElementById("vBtn").addEventListener("click",async()=>{
 });
 load();setInterval(loadPending,8000);
 </script></body></html>`))
+}
+
+// handlePrintVouchers renders a clean printable cut-out card sheet with embedded SVG QR codes
+// pointing directly to /blocked?voucher=<code> for 1-tap redemption.
+func (s *Server) handlePrintVouchers(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Snapshot()
+	onlyCode := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("code")))
+	now := time.Now()
+
+	base := strings.TrimRight(strings.TrimSpace(cfg.BlockPageURL), "/")
+	if base == "" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host
+	}
+	portalTitle := strings.TrimSpace(cfg.BlockPageTitle)
+	if portalTitle == "" {
+		portalTitle = "LocalDNS Gutschein"
+	}
+
+	var cardsHTML strings.Builder
+	count := 0
+	for _, v := range cfg.Vouchers {
+		if v.UsedAt != "" {
+			continue
+		}
+		if onlyCode != "" && !strings.EqualFold(v.Code, onlyCode) {
+			continue
+		}
+		expNote := "Unbegrenzt gültig"
+		if strings.TrimSpace(v.ExpiresAt) != "" {
+			if exp, err := time.Parse(time.RFC3339, v.ExpiresAt); err == nil {
+				if now.After(exp) {
+					continue
+				}
+				expNote = "Gültig bis " + exp.Local().Format("02.01.2006")
+			}
+		}
+		redeemURL := base + "/blocked?voucher=" + url.QueryEscape(v.Code)
+		qrSVG, err := generateQRSVG(redeemURL)
+		if err != nil {
+			qrSVG = ""
+		}
+		label := v.Label
+		if label == "" {
+			label = fmt.Sprintf("+%s Freigabe", formatDurationDE(v.Minutes))
+		}
+		fmt.Fprintf(&cardsHTML, `<article class="vcard">
+  <div class="vinfo">
+    <div class="vbrand">%s</div>
+    <div class="vlabel">%s</div>
+    <div class="vcode">%s</div>
+    <div class="vmeta">%s · QR-Code scannen &amp; einlösen</div>
+  </div>
+  <div class="vqr">%s</div>
+</article>`,
+			html.EscapeString(portalTitle),
+			html.EscapeString(label),
+			html.EscapeString(v.Code),
+			html.EscapeString(expNote),
+			qrSVG,
+		)
+		count++
+	}
+	if count == 0 {
+		cardsHTML.WriteString(`<p class="empty">Aktuell gibt es keine offenen Gutscheine zum Drucken. Erstelle zuerst einen Gutschein im Dashboard oder in der Eltern-Ansicht.</p>`)
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", blockPageCSP)
+	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gutscheine drucken — LocalDNS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a}
+.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px;padding-bottom:12px;border-bottom:1px solid #cbd5e1}
+.toolbar button{border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;background:#0ea5e9;color:#fff;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.vcard{background:#fff;border:2px dashed #64748b;border-radius:14px;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:14px;break-inside:avoid}
+.vbrand{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#0284c7}
+.vlabel{font-size:16px;font-weight:700;margin:4px 0 6px}
+.vcode{font-family:ui-monospace,monospace;font-size:18px;font-weight:800;letter-spacing:1px;background:#f1f5f9;padding:4px 8px;border-radius:6px;display:inline-block}
+.vmeta{font-size:11.5px;color:#475569;margin-top:6px}
+.vqr{width:96px;height:96px;flex:0 0 96px}
+.vqr svg{width:100%%;height:100%%;display:block}
+.empty{color:#475569;font-size:14px}
+@media print{
+  body{background:#fff;padding:8mm}
+  .toolbar{display:none}
+  .grid{grid-template-columns:1fr 1fr;gap:8mm}
+}
+</style></head><body>
+<div class="toolbar">
+  <div><strong>LocalDNS Gutschein-Kärtchen</strong> (%d offen)</div>
+  <button type="button" onclick="window.print()">🖨️ Jetzt drucken</button>
+</div>
+<section class="grid">%s</section>
+</body></html>`, count, cardsHTML.String())
+}
+
+// --- Point 7: Internal Health Watchdog ---
+
+type watchdogCheck struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"` // "ok" | "warn" | "error"
+	Detail string `json:"detail"`
+}
+
+func (s *Server) handleHealthWatchdog(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Snapshot()
+	now := time.Now()
+	checks := make([]watchdogCheck, 0, 6)
+
+	// 1. DNS Listener & Blocking
+	if !cfg.BlockingEnabled {
+		checks = append(checks, watchdogCheck{ID: "dns", Name: "DNS-Blocker", Status: "warn", Detail: "Blockierung ist global deaktiviert"})
+	} else if !cfg.IsBlockingActive(now) {
+		checks = append(checks, watchdogCheck{ID: "dns", Name: "DNS-Blocker", Status: "warn", Detail: "Blockierung ist temporär pausiert"})
+	} else {
+		checks = append(checks, watchdogCheck{ID: "dns", Name: "DNS-Blocker", Status: "ok", Detail: "Aktiv auf " + cfg.DNSAddr})
+	}
+
+	// 2. Upstreams
+	if len(cfg.Upstreams) == 0 {
+		checks = append(checks, watchdogCheck{ID: "upstreams", Name: "Upstream-DNS", Status: "error", Detail: "Kein Upstream-DNS konfiguriert"})
+	} else {
+		checks = append(checks, watchdogCheck{ID: "upstreams", Name: "Upstream-DNS", Status: "ok", Detail: fmt.Sprintf("%d Server konfiguriert", len(cfg.Upstreams))})
+	}
+
+	// 3. Blocklists freshness
+	enabledLists, staleLists, errLists := 0, 0, 0
+	for _, bl := range cfg.Blocklists {
+		if !bl.Enabled {
+			continue
+		}
+		enabledLists++
+		if bl.LastError != "" {
+			errLists++
+			continue
+		}
+		if bl.LastUpdated != "" {
+			if ts, err := time.Parse(time.RFC3339, bl.LastUpdated); err == nil && now.Sub(ts) > 7*24*time.Hour {
+				staleLists++
+			}
+		}
+	}
+	if enabledLists == 0 {
+		checks = append(checks, watchdogCheck{ID: "blocklists", Name: "Blocklisten", Status: "warn", Detail: "Keine Blockliste aktiviert"})
+	} else if errLists > 0 {
+		checks = append(checks, watchdogCheck{ID: "blocklists", Name: "Blocklisten", Status: "warn", Detail: fmt.Sprintf("%d/%d Listen mit Download-Fehler", errLists, enabledLists)})
+	} else if staleLists > 0 {
+		checks = append(checks, watchdogCheck{ID: "blocklists", Name: "Blocklisten", Status: "warn", Detail: fmt.Sprintf("%d Liste(n) älter als 7 Tage", staleLists)})
+	} else {
+		checks = append(checks, watchdogCheck{ID: "blocklists", Name: "Blocklisten", Status: "ok", Detail: fmt.Sprintf("%d Listen aktiv & aktuell", enabledLists)})
+	}
+
+	// 4. TLS Certificates
+	if !cfg.TLS.Enabled {
+		checks = append(checks, watchdogCheck{ID: "tls", Name: "TLS-Zertifikate", Status: "ok", Detail: "HTTPS optional (deaktiviert)"})
+	} else if s.tlsMgr != nil {
+		st := s.tlsMgr.Status()
+		if !st.HasCert {
+			checks = append(checks, watchdogCheck{ID: "tls", Name: "TLS-Zertifikate", Status: "error", Detail: "HTTPS aktiv, aber kein Zertifikat vorhanden"})
+		} else if st.DaysLeft <= 0 {
+			checks = append(checks, watchdogCheck{ID: "tls", Name: "TLS-Zertifikate", Status: "error", Detail: "Zertifikat abgelaufen"})
+		} else if st.DaysLeft <= 14 {
+			checks = append(checks, watchdogCheck{ID: "tls", Name: "TLS-Zertifikate", Status: "warn", Detail: fmt.Sprintf("Läuft in %d Tagen ab", st.DaysLeft)})
+		} else {
+			checks = append(checks, watchdogCheck{ID: "tls", Name: "TLS-Zertifikate", Status: "ok", Detail: fmt.Sprintf("Gültig (%d Tage verbleibend)", st.DaysLeft)})
+		}
+	}
+
+	// 5. Cluster Sync
+	if cfg.Cluster.Role != config.ClusterRoleStandalone && s.cluster != nil {
+		cst := s.cluster.Status()
+		if cst.LastError != "" {
+			checks = append(checks, watchdogCheck{ID: "cluster", Name: "Multi-Site-Cluster", Status: "warn", Detail: cst.LastError})
+		} else {
+			checks = append(checks, watchdogCheck{ID: "cluster", Name: "Multi-Site-Cluster", Status: "ok", Detail: fmt.Sprintf("Rolle: %s", cfg.Cluster.Role)})
+		}
+	}
+
+	// 6. License / Security
+	if !cfg.Auth.Enabled {
+		checks = append(checks, watchdogCheck{ID: "auth", Name: "Admin-Login", Status: "warn", Detail: "Passwortschutz im LAN deaktiviert"})
+	} else {
+		checks = append(checks, watchdogCheck{ID: "auth", Name: "Admin-Login", Status: "ok", Detail: "Passwortschutz aktiv"})
+	}
+
+	overall := "ok"
+	okCount := 0
+	for _, c := range checks {
+		if c.Status == "ok" {
+			okCount++
+		} else if c.Status == "error" {
+			overall = "error"
+		} else if c.Status == "warn" && overall == "ok" {
+			overall = "warn"
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":      overall,
+		"ok_count":    okCount,
+		"total_count": len(checks),
+		"checked_at":  now.UTC().Format(time.RFC3339),
+		"checks":      checks,
+	})
 }

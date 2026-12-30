@@ -237,6 +237,8 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/reports/weekly/preview", s.handleWeeklyReportPreview)
 	mux.HandleFunc("GET /blocked", s.handleBlockPage)
 	mux.HandleFunc("GET /parent", s.handleParentPortal)
+	mux.HandleFunc("GET /vouchers/print", s.handlePrintVouchers)
+	mux.HandleFunc("GET /api/health/watchdog", s.handleHealthWatchdog)
 	mux.HandleFunc("GET /blocked.webmanifest", s.handleBlockedManifest)
 	mux.HandleFunc("POST /api/groups/{id}/schedule-override", s.handleSetScheduleOverride)
 	mux.HandleFunc("GET /api/device-profiles", s.handleGetDeviceProfiles)

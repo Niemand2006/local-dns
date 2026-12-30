@@ -1216,14 +1216,15 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 
 		// Section 4: Time voucher redeem + Manual domain unlock request (shown on portal mode)
 		if isPortalMode {
-			portalSections.WriteString(fmt.Sprintf(`<section class="card voucher-card">
+			prefillVoucher := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("voucher")))
+			portalSections.WriteString(fmt.Sprintf(`<section class="card voucher-card" id="voucherCard">
 <h2>🎟️ Zeit-Gutschein einlösen</h2>
 <form id="voucherForm" class="voucher-form" data-target-mac="%s">
-  <input type="text" id="voucherCodeInput" placeholder="z. B. BONUS-4821" autocomplete="off" autocapitalize="characters" required>
+  <input type="text" id="voucherCodeInput" value="%s" placeholder="z. B. BONUS-4821" autocomplete="off" autocapitalize="characters" required>
   <button type="submit" class="btn-sm btn-sm-ok">Einlösen</button>
 </form>
 <div class="row-msg" id="voucherMsg"></div>
-</section>`, html.EscapeString(targetMACPayload)))
+</section>`, html.EscapeString(targetMACPayload), html.EscapeString(prefillVoucher)))
 
 			manualTitle := "Andere Domain anfragen"
 			if isAdmin {
@@ -1489,6 +1490,11 @@ async function sendUnlock(payload,btn,msgEl){
 }
 const voucherForm=document.getElementById("voucherForm");
 if(voucherForm){
+  const vInpInit=document.getElementById("voucherCodeInput");
+  if(vInpInit&&vInpInit.value.trim()){
+    const vc=document.getElementById("voucherCard");
+    if(vc){vc.style.borderColor="#10b981";vc.scrollIntoView({behavior:"smooth",block:"center"});}
+  }
   voucherForm.addEventListener("submit",async(ev)=>{
     ev.preventDefault();
     const inp=document.getElementById("voucherCodeInput");

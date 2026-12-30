@@ -1547,6 +1547,8 @@
     mountExtraCards();
     mountBlockpageCACard();
     mountFamilyDashboardCard();
+    mountHealthWatchdogPill();
+    checkParentAutoRedirect();
     loadAPITokens();
     loadAuditLog();
     loadUpdateNodeVersions();
@@ -1580,6 +1582,7 @@
       '    <select id="fam-voucher-svc"><option value="youtube">YouTube (komplett)</option><option value="youtube_main">YouTube (normal)</option><option value="youtube_kids">YouTube Kids</option><option value="tiktok">TikTok</option><option value="instagram">Instagram</option><option value="roblox">Roblox</option><option value="minecraft">Minecraft</option><option value="netflix">Netflix</option><option value="twitch">Twitch</option></select>',
       '    <select id="fam-voucher-min"><option value="15">+15 Min.</option><option value="30" selected>+30 Min.</option><option value="60">+60 Min.</option><option value="120">+2 Std.</option></select>',
       '    <button type="button" class="btn btn-sm btn-primary" id="btn-fam-voucher-create">Gutschein erstellen</button>',
+      '    <a href="/vouchers/print" target="_blank" class="btn btn-sm btn-secondary">🖨️ Drucken (QR)</a>',
       '  </div>',
       '  <div id="fam-voucher-list" class="muted" style="font-size:12px">Lade Gutscheine…</div>',
       '</div>',
@@ -2154,6 +2157,67 @@
       });
       loadUsers();
     }
+  }
+
+  // Point 3: Automatically redirect 'parent' role users to /parent unless ?full=1 is set.
+  async function checkParentAutoRedirect() {
+    try {
+      if (window.location.pathname !== "/" || new URLSearchParams(window.location.search).has("full")) return;
+      const st = await apiFetch("/api/auth/status");
+      if (st && st.enabled && st.authenticated && st.role === "parent") {
+        window.location.replace("/parent");
+      }
+    } catch (_) {}
+  }
+
+  // Point 7: Internal Health-Watchdog traffic light pill in the top header.
+  function mountHealthWatchdogPill() {
+    const topRight = document.querySelector(".topbar-right");
+    if (!topRight || document.getElementById("health-watchdog-pill")) return;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "health-watchdog-pill";
+    btn.className = "btn btn-sm btn-ghost";
+    btn.style.display = "inline-flex";
+    btn.style.alignItems = "center";
+    btn.style.gap = "6px";
+    btn.innerHTML = '<span id="wd-dot" style="width:9px;height:9px;border-radius:50%;background:#22c55e;display:inline-block"></span><span id="wd-label">Health</span>';
+    topRight.insertBefore(btn, topRight.firstChild);
+
+    let lastData = null;
+    const refresh = async () => {
+      try {
+        const d = await apiFetch("/api/health/watchdog");
+        lastData = d;
+        const dot = btn.querySelector("#wd-dot");
+        const lbl = btn.querySelector("#wd-label");
+        if (d.status === "error") {
+          dot.style.background = "#f43f5e";
+          lbl.textContent = `Warnung (${d.ok_count}/${d.total_count})`;
+        } else if (d.status === "warn") {
+          dot.style.background = "#f59e0b";
+          lbl.textContent = `Hinweis (${d.ok_count}/${d.total_count})`;
+        } else {
+          dot.style.background = "#22c55e";
+          lbl.textContent = `OK (${d.ok_count}/${d.total_count})`;
+        }
+        btn.title = (d.checks || []).map((c) => `${c.name}: ${c.detail}`).join("\n");
+      } catch (_) {}
+    };
+
+    btn.addEventListener("click", async () => {
+      await refresh();
+      if (!lastData) return;
+      const lines = (lastData.checks || []).map((c) => {
+        const ic = c.status === "ok" ? "✅" : (c.status === "error" ? "❌" : "⚠️");
+        return `${ic} ${c.name}: ${c.detail}`;
+      });
+      alert("LocalDNS Health-Watchdog\n\n" + lines.join("\n"));
+    });
+
+    refresh();
+    setInterval(refresh, 5 * 60 * 1000);
   }
 
   function mountBlockpageCACard() {
