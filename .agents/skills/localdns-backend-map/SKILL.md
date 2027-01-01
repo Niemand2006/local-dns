@@ -61,7 +61,7 @@ Alle Pfade relativ zu `C:\Users\Christian\antigravity\DNS\local-dns\`.
 - `arp.go` (~220 Z.): Plattformabhängiger ARP-Tabellen-Parser (Windows/Linux)
 - `oui.go` (~440 Z.): Offline-MAC-Hersteller-Lookup (OUI-Tabelle) & IEEE-802.3-LAA-Zufalls-MAC-Erkennung (exkl. Docker/Proxmox/KVM/VirtualBox)
 - `fingerprint.go` (~165 Z.): Regelbasiertes DNS-Geräte-Fingerprinting (`GuessDeviceFromDomains`)
-- `services.go` (~189 Z.): Vorkonfigurierte 1-Klick-Dienstsperren (YouTube, TikTok, Instagram, WhatsApp, Roblox, Netflix, KI-Tools usw.)
+- `services.go`: Vorkonfigurierte & benutzerdefinierte 1-Klick-Dienstsperren (`SetCustomServices`, `Catalog`, `ServiceByID`)
 - `safesearch.go` (~72 Z.): SafeSearch- & YouTube-Restrict-CNAME/IP-Rewrites
 
 ### `internal/proxy/` (reiner IP-Schutz für DoH/DoT, kein Reverse Proxy mehr)

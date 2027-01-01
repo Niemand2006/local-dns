@@ -3349,6 +3349,127 @@
     </div>
   </div>
 
+  <!-- Pro Upgrade Modal (shown automatically on HTTP 402 or from Settings) -->
+  <div class="login-overlay hidden" id="pro-upgrade-modal" role="dialog" aria-modal="true" aria-labelledby="pro-modal-title">
+    <div class="login-card" style="max-width:520px;width:95vw">
+      <div class="card-header" style="margin-bottom:10px">
+        <h2 id="pro-modal-title">✨ LocalDNS Pro freischalten</h2>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-pro-modal-close">Schließen</button>
+      </div>
+      <div id="pro-modal-reason" class="badge badge-warn" style="display:block;white-space:normal;padding:8px 12px;margin-bottom:12px;font-size:12.5px"></div>
+      <div style="font-size:13px;line-height:1.6;margin-bottom:14px">
+        <strong>Mit einem Offline-Lizenzkey (<code>LDNS1.*</code>) dauerhaft freigeschaltet:</strong>
+        <ul style="margin:6px 0 0;padding-left:20px">
+          <li>Unbegrenzte Gerätegruppen, Zertifikate, Deploy-Ziele &amp; Uptime-Hosts</li>
+          <li>Multi-Site-Cluster-Sync &amp; Home Assistant MQTT</li>
+          <li>Eigene Gruppen-Upstreams, Fokus-/Lernmodus &amp; Threat Auto-Block</li>
+          <li>100 % offline — kein Abo-Zwang, kein Lizenz-Server</li>
+        </ul>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+        <a id="pro-modal-checkout-link" href="#" target="_blank" rel="noopener" class="btn btn-primary hidden">Lizenzschlüssel holen</a>
+        <button type="button" class="btn btn-secondary" id="btn-pro-modal-settings">Zu Lizenz-Einstellungen</button>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:12px">
+        <label for="pro-modal-key-input" style="font-size:12.5px;font-weight:600;display:block;margin-bottom:6px">Lizenzkey direkt eingeben:</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" id="pro-modal-key-input" placeholder="LDNS1...." style="flex:1;font-family:monospace;font-size:12px">
+          <button type="button" class="btn btn-primary" id="btn-pro-modal-activate">Aktivieren</button>
+        </div>
+        <div id="pro-modal-msg" class="muted" style="font-size:12px;margin-top:6px"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Run Onboarding Wizard (4 steps) -->
+  <div class="login-overlay hidden" id="onboarding-wizard-modal" role="dialog" aria-modal="true" aria-labelledby="ob-title">
+    <div class="login-card" style="max-width:600px;width:95vw;max-height:90vh;overflow-y:auto">
+      <div class="card-header" style="margin-bottom:10px">
+        <div>
+          <h2 id="ob-title">🧙 Willkommen bei LocalDNS</h2>
+          <span class="muted" id="ob-step-label">Schritt 1 von 4 · Sicherheit</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-ob-skip">Überspringen</button>
+      </div>
+      <div class="pill-group" id="ob-step-pills" style="margin-bottom:14px">
+        <span class="pill active" data-ob-pill="1">1. Login</span>
+        <span class="pill" data-ob-pill="2">2. Router</span>
+        <span class="pill" data-ob-pill="3">3. Schutz</span>
+        <span class="pill" data-ob-pill="4">4. Familie</span>
+      </div>
+
+      <div data-ob-step="1" class="stack-form">
+        <p class="muted" style="margin:0">Schütze dein Admin-Interface optional mit einem Passwort und lege direkt ein zweites Eltern-Konto für <code>/parent</code> an.</p>
+        <div class="field"><label>Admin-Passwort (optional, min. 8 Zeichen)</label><input type="password" id="ob-admin-pw" placeholder="Leer lassen = unverändert"></div>
+        <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:10px">
+          <div class="field"><label>2. Eltern-Konto Name (optional)</label><input type="text" id="ob-parent-user" placeholder="z. B. mama"></div>
+          <div class="field"><label>2. Eltern-Konto Passwort</label><input type="password" id="ob-parent-pw" placeholder="min. 8 Zeichen"></div>
+        </div>
+      </div>
+
+      <div data-ob-step="2" class="stack-form hidden">
+        <p class="muted" style="margin:0">Verbinde deinen Router für automatische Gerätenamen (optional).</p>
+        <div class="pill-group" id="ob-router-pills">
+          <button type="button" class="pill active" data-ob-router="fritzbox">FRITZ!Box (TR-064)</button>
+          <button type="button" class="pill" data-ob-router="mikrotik">MikroTik (v7)</button>
+          <button type="button" class="pill" data-ob-router="none">Später / Anderer</button>
+        </div>
+        <div id="ob-router-fritzbox" class="stack-form" style="margin-top:8px">
+          <div class="field"><label>Adresse</label><input type="text" id="ob-fb-host" value="fritz.box"></div>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:10px">
+            <div class="field"><label>Benutzername</label><input type="text" id="ob-fb-user" placeholder="localdns"></div>
+            <div class="field"><label>Passwort</label><input type="password" id="ob-fb-pw" placeholder="FRITZ!Box Passwort"></div>
+          </div>
+          <label class="checkbox-label"><input type="checkbox" id="ob-fb-hardto" checked><span>Harte Auszeit per Router-WAN-Sperre aktivieren</span></label>
+        </div>
+        <div id="ob-router-mikrotik" class="stack-form hidden" style="margin-top:8px">
+          <div class="field"><label>RouterOS URL</label><input type="text" id="ob-mt-url" placeholder="https://192.168.88.1"></div>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:10px">
+            <div class="field"><label>Benutzername</label><input type="text" id="ob-mt-user" placeholder="localdns"></div>
+            <div class="field"><label>Passwort</label><input type="password" id="ob-mt-pw"></div>
+          </div>
+        </div>
+        <p id="ob-router-none" class="muted hidden" style="margin:8px 0 0">Trage einfach die IP dieses Servers als lokalen DNS-Server in deinem Router ein.</p>
+      </div>
+
+      <div data-ob-step="3" class="stack-form hidden">
+        <p class="muted" style="margin:0">Wähle dein gewünschtes Blocklisten-Profil:</p>
+        <label class="checkbox-label" style="padding:10px;border:1px solid var(--border);border-radius:10px">
+          <input type="radio" name="ob-preset" value="gentle">
+          <span><strong>Sanft</strong> — Basis-Werbung/Tracking + DoH-Bypass (minimales Risiko für Fehlsperrungen)</span>
+        </label>
+        <label class="checkbox-label" style="padding:10px;border:1px solid var(--border);border-radius:10px">
+          <input type="radio" name="ob-preset" value="recommended" checked>
+          <span><strong>Empfohlen</strong> — Ausgewogener Werbe-, Tracker-, Malware- &amp; DoH-Bypass-Schutz</span>
+        </label>
+        <label class="checkbox-label" style="padding:10px;border:1px solid var(--border);border-radius:10px">
+          <input type="radio" name="ob-preset" value="strict">
+          <span><strong>Streng</strong> — Alle eingebauten Blocklisten aktiv (maximaler Schutz)</span>
+        </label>
+      </div>
+
+      <div data-ob-step="4" class="stack-form hidden">
+        <label class="checkbox-label"><input type="checkbox" id="ob-kids-create" checked><span><strong>Erstes Kinder-Profil anlegen</strong> (YouTube normal/TikTok/Snapchat aus, YouTube Kids frei, SafeSearch aktiv)</span></label>
+        <div class="field"><label>Gruppenname</label><input type="text" id="ob-kids-name" value="Kinder"></div>
+        <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;gap:10px">
+          <div class="field"><label>Schlafenszeit ab</label><input type="time" id="ob-kids-start" value="20:00"></div>
+          <div class="field"><label>bis</label><input type="time" id="ob-kids-end" value="07:00"></div>
+          <div class="field"><label>Tagesbudget (Min.)</label><input type="number" id="ob-kids-budget" min="0" max="1440" value="60"></div>
+        </div>
+        <label class="checkbox-label"><input type="checkbox" id="ob-seed-chores" checked><span>Standard-Aufgaben fürs Medienzeit-Sparkonto anlegen</span></label>
+      </div>
+
+      <div id="ob-error" class="login-error hidden" style="margin-top:10px"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
+        <button type="button" class="btn btn-secondary hidden" id="btn-ob-back">← Zurück</button>
+        <div style="margin-left:auto;display:flex;gap:8px">
+          <button type="button" class="btn btn-primary" id="btn-ob-next">Weiter →</button>
+          <button type="button" class="btn btn-primary hidden" id="btn-ob-finish">✓ Fertig &amp; starten</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- QR Code & Mobile Setup Modal -->
   <div class="login-overlay hidden" id="qr-modal" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
     <div class="login-card qr-modal-card">

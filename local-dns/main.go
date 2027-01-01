@@ -177,6 +177,7 @@ func main() {
 		if !store.Snapshot().Notify.OnNewDevice {
 			return
 		}
+		mi := devices.LookupMACInfo(mac)
 		label := hostname
 		if label == "" {
 			label = ip
@@ -184,11 +185,19 @@ func main() {
 		if vendor != "" {
 			label += " (" + vendor + ")"
 		}
+		title := "Neues Gerät im Netzwerk erkannt"
+		level := notify.LevelInfo
+		body := fmt.Sprintf("%s — MAC %s", label, mac)
+		if mi.RandomMAC {
+			title = "⚠️ Zufalls-MAC im WLAN erkannt"
+			level = notify.LevelWarning
+			body = fmt.Sprintf("%s — MAC %s (Private WLAN-Adresse könnte Gruppenregeln umgehen — unter Familie & Portal zuordnen)", label, mac)
+		}
 		notifier.NotifyRateLimited("newdev:"+mac, 30*time.Minute, notify.Message{
 			Event: notify.EventNewDevice,
-			Level: notify.LevelInfo,
-			Title: "Neues Gerät im Netzwerk erkannt",
-			Body:  fmt.Sprintf("%s — MAC %s", label, mac),
+			Level: level,
+			Title: title,
+			Body:  body,
 		})
 	})
 	go func() {

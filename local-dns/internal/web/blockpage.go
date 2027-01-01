@@ -1239,7 +1239,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 		if isPortalMode {
 			if len(activeTarget.GroupIDs) > 0 {
 				for _, g := range cfg.Groups {
-					if !containsStringFold(activeTarget.GroupIDs, g.ID) || g.BankMinutes <= 0 {
+					if !containsStringFold(activeTarget.GroupIDs, g.ID) || (g.BankMinutes <= 0 && len(g.BankHistory) == 0) {
 						continue
 					}
 					var targetOpts strings.Builder
@@ -1252,7 +1252,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 						}
 					}
 					selHTML := ""
-					if targetOpts.Len() > 0 {
+					if targetOpts.Len() > 0 && g.BankMinutes >= 5 {
 						selHTML = fmt.Sprintf(`<select class="bank-target" style="padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--sub);color:var(--text);font-size:13px;width:100%%;margin-bottom:8px">%s</select>`, targetOpts.String())
 					}
 					var btns strings.Builder
@@ -1266,13 +1266,39 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 						fmt.Fprintf(&btns, `<button type="button" class="btn-sm btn-sm-ok bank-redeem-btn" data-group-id="%s" data-minutes="%d" data-target-mac="%s">%d Min. einlösen</button>`,
 							html.EscapeString(g.ID), g.BankMinutes, html.EscapeString(targetMACPayload), g.BankMinutes)
 					}
+					histHTML := ""
+					if len(g.BankHistory) > 0 {
+						var hb strings.Builder
+						shown := 0
+						for i := len(g.BankHistory) - 1; i >= 0 && shown < 8; i-- {
+							tx := g.BankHistory[i]
+							tsFmt := ""
+							if t, terr := time.Parse(time.RFC3339, tx.Timestamp); terr == nil {
+								tsFmt = t.Local().Format("02.01. 15:04")
+							}
+							sign := fmt.Sprintf("+%dm", tx.DeltaMinutes)
+							color := "#10b981"
+							if tx.DeltaMinutes < 0 {
+								sign = fmt.Sprintf("%dm", tx.DeltaMinutes)
+								color = "#f43f5e"
+							}
+							actor := ""
+							if tx.Actor != "" {
+								actor = " · " + html.EscapeString(tx.Actor)
+							}
+							fmt.Fprintf(&hb, `<div style="display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.18);font-size:12px"><span><strong style="color:%s">%s</strong> %s%s</span><span class="muted" style="white-space:nowrap">%s</span></div>`,
+								color, sign, html.EscapeString(tx.Reason), actor, html.EscapeString(tsFmt))
+							shown++
+						}
+						histHTML = fmt.Sprintf(`<details style="margin-top:10px"><summary class="muted" style="cursor:pointer;font-size:12.5px">📜 Kontoauszug (letzte Buchungen)</summary><div style="margin-top:6px">%s</div></details>`, hb.String())
+					}
 					fmt.Fprintf(&portalSections, `<section class="card bank-card" style="border-color:rgba(16,185,129,.45)">
 <h2>🏦 Medienzeit-Sparkonto · %s</h2>
 <p class="sub" style="margin:0 0 10px">Guthaben: <span class="badge badge-ok">%d Min.</span></p>
 %s
 <div class="pill-row">%s</div>
-<div class="row-msg"></div>
-</section>`, html.EscapeString(g.Name), g.BankMinutes, selHTML, btns.String())
+<div class="row-msg"></div>%s
+</section>`, html.EscapeString(g.Name), g.BankMinutes, selHTML, btns.String(), histHTML)
 				}
 
 				// Section 4b: Aufgaben fürs Sparkonto (Chores for Media Time)

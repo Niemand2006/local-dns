@@ -318,12 +318,13 @@ a.link{color:#94a3b8;text-decoration:none;font-size:12.5px;border:1px solid #334
     <button class="bad" data-hol="0" data-hl="">Aus</button>
   </div>
   <div class="muted" style="margin-bottom:6px">🏦 Medienzeit-Sparkonto:</div>
-  <div class="row" style="margin-bottom:10px">
+  <div class="row" style="margin-bottom:6px">
     <span class="badge ok" id="bankBal">0 / 240 Min.</span>
     <button class="ok" data-bd="15">+15m</button>
     <button class="ok" data-bd="30">+30m</button>
     <button class="sec" data-bd="-15">-15m</button>
   </div>
+  <details style="margin-bottom:10px"><summary class="muted" style="cursor:pointer">📜 Sparkonto-Verlauf</summary><div id="bankHist" class="muted" style="margin-top:6px"></div></details>
   <div class="muted" style="margin-bottom:6px">⏱ Zeitkontingente (Tag / Woche / Monat):</div>
   <div id="pBudgets" class="muted">Lade…</div>
 </section>
@@ -389,7 +390,7 @@ async function loadChoreClaims(){
         loadChoreClaims();
         if(btn.dataset.ca==="approve"){
           const g=groupsCache.find((x)=>x.id===(res.claim&&res.claim.group_id));
-          if(g&&typeof res.bank_minutes==="number"){g.bank_minutes=res.bank_minutes;g.bank_max_minutes=res.bank_max_minutes;renderBankStatus();}
+          if(g&&typeof res.bank_minutes==="number"){g.bank_minutes=res.bank_minutes;g.bank_max_minutes=res.bank_max_minutes;load().catch(()=>{});}
         }
       }catch(e){toast(e.message,true);}
     }));
@@ -418,6 +419,27 @@ function renderBankStatus(){
   const max=g?g.bank_max_minutes||240:240;
   el.textContent=bal+" / "+max+" Min.";
   el.className="badge "+(bal>0?"ok":"");
+  const bh=document.getElementById("bankHist");
+  if(bh){
+    const hist=(g&&Array.isArray(g.bank_history))?g.bank_history.slice(-6).reverse():[];
+    if(!hist.length){bh.textContent="Noch keine Buchungen.";}
+    else{bh.innerHTML=hist.map((tx)=>{
+      const sign=tx.delta_minutes>0?("+"+tx.delta_minutes+"m"):(tx.delta_minutes+"m");
+      const col=tx.delta_minutes>0?"#34d399":"#fb7185";
+      const dt=tx.timestamp?new Date(tx.timestamp).toLocaleString("de-DE",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"";
+      return "<div style='display:flex;justify-content:space-between;gap:8px;padding:3px 0;font-size:12px'><span><strong style='color:"+col+"'>"+sign+"</strong> "+esc(tx.reason||"")+(tx.actor?" · "+esc(tx.actor):"")+"</span><span>"+esc(dt)+"</span></div>";
+    }).join("");}
+  }
+}
+async function loadServices(){
+  try{
+    const d=await api("/api/services");
+    const sel=document.getElementById("vSvc");
+    if(!sel||!Array.isArray(d.services)||!d.services.length)return;
+    const prev=sel.value||"youtube_main";
+    sel.innerHTML=d.services.map((s)=>"<option value='"+esc(s.id)+"'>"+esc((s.icon?s.icon+" ":"")+s.name)+"</option>").join("");
+    if(prev&&d.services.some((s)=>s.id===prev))sel.value=prev;
+  }catch(_){}
 }
 async function load(){
   try{
@@ -434,7 +456,7 @@ async function load(){
     renderToStatus();
     renderBankStatus();
   }catch(_){}
-  loadPending();loadChoreClaims();loadBudgets();loadVouchers();loadProfiles();
+  loadServices();loadPending();loadChoreClaims();loadBudgets();loadVouchers();loadProfiles();
 }
 document.getElementById("grpSel").addEventListener("change",()=>{renderToStatus();renderBankStatus();renderBudgetsSummary();});
 async function loadPending(){
@@ -505,7 +527,7 @@ document.querySelectorAll("[data-bd]").forEach((b)=>b.addEventListener("click",a
   try{
     const res=await api("/api/groups/"+encodeURIComponent(gid)+"/bank",{method:"POST",body:JSON.stringify({delta_minutes:parseInt(b.dataset.bd,10)||0})});
     const g=groupsCache.find((x)=>x.id===gid);
-    if(g){g.bank_minutes=res.bank_minutes;g.bank_max_minutes=res.bank_max_minutes;}
+    if(g){g.bank_minutes=res.bank_minutes;g.bank_max_minutes=res.bank_max_minutes;if(res.bank_history)g.bank_history=res.bank_history;}
     renderBankStatus();
     toast("Sparkonto: "+res.bank_minutes+" Min.");
   }catch(e){toast(e.message,true);}

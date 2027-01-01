@@ -466,11 +466,15 @@ func (s *Server) handleDecideChoreClaim(w http.ResponseWriter, r *http.Request) 
 					if maxMin <= 0 {
 						maxMin = 240
 					}
-					bal := c.Groups[i].BankMinutes + claim.Minutes
+					prevBal := c.Groups[i].BankMinutes
+					bal := prevBal + claim.Minutes
 					if bal > maxMin {
 						bal = maxMin
 					}
 					c.Groups[i].BankMinutes = bal
+					if added := bal - prevBal; added > 0 {
+						appendBankTx(&c.Groups[i], added, strings.TrimSpace(claim.TaskIcon+" "+claim.TaskTitle), actor)
+					}
 					outBal = bal
 					outMax = maxMin
 					break

@@ -640,6 +640,25 @@ type ChoreClaim struct {
 	ParentReply string `json:"parent_reply,omitempty"`
 }
 
+// BankTransaction records one credit or withdrawal on a group's Medienzeit-Sparkonto.
+type BankTransaction struct {
+	ID           string `json:"id"`
+	Timestamp    string `json:"timestamp"`
+	DeltaMinutes int    `json:"delta_minutes"`
+	BalanceAfter int    `json:"balance_after"`
+	Reason       string `json:"reason"`
+	Actor        string `json:"actor,omitempty"`
+}
+
+// CustomService defines a user-created 1-click blockable service usable in groups, budgets, vouchers, and portals.
+type CustomService struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Category string   `json:"category,omitempty"`
+	Icon     string   `json:"icon,omitempty"`
+	Domains  []string `json:"domains"`
+}
+
 // Group defines a device group with per-group blocked services, custom domains,
 // SafeSearch / YouTube Restricted Mode, optional schedule, and daily time budgets.
 type Group struct {
@@ -657,6 +676,7 @@ type Group struct {
 	ScheduleOverrideUntil string            `json:"schedule_override_until,omitempty"` // RFC3339 one-time bedtime/schedule extension timestamp
 	BankMinutes           int               `json:"bank_minutes,omitempty"`            // Saved Medienzeit-Sparkonto balance in minutes
 	BankMaxMinutes        int               `json:"bank_max_minutes,omitempty"`        // Optional cap for Sparkonto (default 240)
+	BankHistory           []BankTransaction `json:"bank_history,omitempty"`            // Recent Sparkonto transactions (newest kept, max 40)
 	SafeSearch        bool              `json:"safe_search"`
 	YouTubeRestricted string            `json:"youtube_restricted,omitempty"` // "", "moderate", "strict"
 	Upstreams           []string          `json:"upstreams,omitempty"`          // Optional per-group custom upstream DNS resolvers
@@ -831,6 +851,9 @@ type Config struct {
 	VoucherTemplates         []VoucherTemplate    `json:"voucher_templates,omitempty"`          // Reusable task/reward voucher templates
 	ChoreTasks               []ChoreTask          `json:"chore_tasks,omitempty"`                // Reusable chores rewarded with Sparkonto minutes
 	ChoreClaims              []ChoreClaim         `json:"chore_claims,omitempty"`               // Child chore completion claims awaiting parent decision
+	CustomServices           []CustomService      `json:"custom_services,omitempty"`            // User-defined 1-click blockable services
+	DismissedMACs            []string             `json:"dismissed_macs,omitempty"`             // Known MACs dismissed from the unknown-device guard banner
+	OnboardingCompleted      bool                 `json:"onboarding_completed,omitempty"`       // Whether the first-run setup wizard was completed or skipped
 	HolidayModeUntil         string               `json:"holiday_mode_until,omitempty"`         // RFC3339 global weekend/holiday mode relaxing daily time budgets
 	HolidayModeLabel         string               `json:"holiday_mode_label,omitempty"`         // Optional label (e.g. "Wochenende", "Osterferien")
 	ThreatDetectionEnabled   bool                 `json:"threat_detection_enabled"`
@@ -2762,6 +2785,89 @@ func ValidateFritzBoxConfig(f *FritzBoxConfig) error {
 	return nil
 }
 
+// ValidateCustomService normalizes and validates a user-defined 1-click blockable service.
+// All custom service IDs use the "custom_" prefix so built-in service IDs can never be shadowed.
+func ValidateCustomService(cs *CustomService) error {
+	cs.Name = strings.TrimSpace(cs.Name)
+	if cs.Name == "" {
+		return errors.New("Name für eigenen Dienst darf nicht leer sein")
+	}
+	if len([]rune(cs.Name)) > 60 {
+		cs.Name = string([]rune(cs.Name)[:60])
+	}
+	cs.Category = strings.TrimSpace(cs.Category)
+	if cs.Category == "" {
+		cs.Category = "Eigene Dienste"
+	} else if len([]rune(cs.Category)) > 40 {
+		cs.Category = string([]rune(cs.Category)[:40])
+	}
+	cs.Icon = strings.TrimSpace(cs.Icon)
+	if cs.Icon == "" {
+		cs.Icon = "🧩"
+	} else if len([]rune(cs.Icon)) > 8 {
+		cs.Icon = string([]rune(cs.Icon)[:8])
+	}
+
+	rawID := strings.ToLower(strings.TrimSpace(cs.ID))
+	if rawID == "" {
+		rawID = "custom_" + slugifyServiceID(cs.Name)
+	}
+	if !strings.HasPrefix(rawID, "custom_") {
+		return errors.New("Eigene Dienst-ID muss mit 'custom_' beginnen")
+	}
+	slug := slugifyServiceID(strings.TrimPrefix(rawID, "custom_"))
+	if slug == "" {
+		slug = "service"
+	}
+	cs.ID = "custom_" + slug
+
+	seen := make(map[string]struct{}, len(cs.Domains))
+	cleaned := make([]string, 0, len(cs.Domains))
+	for _, raw := range cs.Domains {
+		d := NormalizeDomain(raw)
+		if d == "" {
+			continue
+		}
+		if err := ValidateDomain(d); err != nil {
+			return fmt.Errorf("ungültige Domain %q: %w", raw, err)
+		}
+		if _, dup := seen[d]; dup {
+			continue
+		}
+		seen[d] = struct{}{}
+		cleaned = append(cleaned, d)
+	}
+	if len(cleaned) == 0 {
+		return errors.New("mindestens eine gültige Domain für den eigenen Dienst erforderlich")
+	}
+	if len(cleaned) > 100 {
+		return errors.New("maximal 100 Domains pro eigenem Dienst erlaubt")
+	}
+	sort.Strings(cleaned)
+	cs.Domains = cleaned
+	return nil
+}
+
+func slugifyServiceID(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastUnderscore = false
+		} else if b.Len() > 0 && !lastUnderscore {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if len(out) > 40 {
+		out = strings.TrimRight(out[:40], "_")
+	}
+	return out
+}
+
 // ValidateRegex verifies that a regex pattern compiles cleanly.
 func ValidateRegex(pattern string) (string, error) {
 	p := strings.TrimSpace(pattern)
@@ -3276,6 +3382,56 @@ func normalizeConfig(cfg *Config) {
 	if len(cfg.ChoreClaims) > 100 {
 		cfg.ChoreClaims = cfg.ChoreClaims[len(cfg.ChoreClaims)-100:]
 	}
+	for i := range cfg.Groups {
+		if len(cfg.Groups[i].BankHistory) > 40 {
+			cfg.Groups[i].BankHistory = cfg.Groups[i].BankHistory[len(cfg.Groups[i].BankHistory)-40:]
+		}
+	}
+	if len(cfg.CustomServices) > 0 {
+		seenCS := make(map[string]struct{}, len(cfg.CustomServices))
+		cleanedCS := make([]CustomService, 0, len(cfg.CustomServices))
+		for _, rawCS := range cfg.CustomServices {
+			if len(cleanedCS) >= 64 {
+				break
+			}
+			cs := rawCS
+			if ValidateCustomService(&cs) != nil {
+				continue
+			}
+			if _, dup := seenCS[cs.ID]; dup {
+				continue
+			}
+			seenCS[cs.ID] = struct{}{}
+			cleanedCS = append(cleanedCS, cs)
+		}
+		if len(cleanedCS) > 0 {
+			cfg.CustomServices = cleanedCS
+		} else {
+			cfg.CustomServices = nil
+		}
+	}
+	if len(cfg.DismissedMACs) > 0 {
+		seenMAC := make(map[string]struct{}, len(cfg.DismissedMACs))
+		cleanedMACs := make([]string, 0, len(cfg.DismissedMACs))
+		for _, raw := range cfg.DismissedMACs {
+			norm, err := NormalizeMAC(raw)
+			if err != nil {
+				continue
+			}
+			if _, dup := seenMAC[norm]; dup {
+				continue
+			}
+			seenMAC[norm] = struct{}{}
+			cleanedMACs = append(cleanedMACs, norm)
+		}
+		sort.Strings(cleanedMACs)
+		cfg.DismissedMACs = cleanedMACs
+	} else {
+		cfg.DismissedMACs = nil
+	}
+	if !cfg.OnboardingCompleted && (cfg.Auth.Enabled || len(cfg.Devices) > 0 || cfg.MikroTik.Enabled || cfg.FritzBox.Enabled || cfg.TLS.Enabled || strings.TrimSpace(cfg.LicenseKey) != "") {
+		cfg.OnboardingCompleted = true
+	}
 	if strings.TrimSpace(cfg.Auth.Username) == "" {
 		cfg.Auth.Username = "admin"
 	}
@@ -3529,6 +3685,7 @@ func cloneConfig(src Config) Config {
 			ScheduleOverrideUntil: g.ScheduleOverrideUntil,
 			BankMinutes:           g.BankMinutes,
 			BankMaxMinutes:        g.BankMaxMinutes,
+			BankHistory:           append([]BankTransaction(nil), g.BankHistory...),
 			SafeSearch:        g.SafeSearch,
 			YouTubeRestricted: g.YouTubeRestricted,
 			Upstreams:           append([]string(nil), g.Upstreams...),
@@ -3558,6 +3715,21 @@ func cloneConfig(src Config) Config {
 	}
 	if len(src.ChoreClaims) > 0 {
 		dst.ChoreClaims = append([]ChoreClaim(nil), src.ChoreClaims...)
+	}
+	if len(src.CustomServices) > 0 {
+		dst.CustomServices = make([]CustomService, len(src.CustomServices))
+		for i, cs := range src.CustomServices {
+			dst.CustomServices[i] = CustomService{
+				ID:       cs.ID,
+				Name:     cs.Name,
+				Category: cs.Category,
+				Icon:     cs.Icon,
+				Domains:  append([]string(nil), cs.Domains...),
+			}
+		}
+	}
+	if len(src.DismissedMACs) > 0 {
+		dst.DismissedMACs = append([]string(nil), src.DismissedMACs...)
 	}
 	return dst
 }

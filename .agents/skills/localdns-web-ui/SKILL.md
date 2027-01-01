@@ -24,6 +24,7 @@ Das Frontend unter `static/` wird über `//go:embed` direkt in die Go-Binary ein
 - **`mikrotik.go`** (~95 Z.) — `/api/mikrotik` & `/api/mikrotik/sync` für RouterOS v7 DHCP-/DNS-Sync.
 - **`fritzbox.go`** — `/api/fritzbox`, `/api/fritzbox/sync` & `/api/fritzbox/wan-access` für TR-064 Host-Sync & WAN-Sperre.
 - **`chores.go`** — `/api/chores`, `/api/chores/presets`, `/api/chores/claim` (LAN-Kinder-Portal) & `/api/chores/claims/{id}/decide` (Sparkonto-Gutschrift, First-Decider-Wins).
+- **`v161_features.go`** — Sparkonto-Kontoauszug (`/api/groups/{id}/bank/history`), Zufalls-MAC-Wächter (`/api/devices/unknown*`), eigene 1-Klick-Dienste (`/api/services/custom*`) & 4-Schritt-Einrichtungs-Assistent (`/api/onboarding/*`).
 - **`tls_certs.go`** (~310 Z.) — `/api/tls/certificates` CRUD, `/obtain` & `/default` für die einheitliche Zertifikatsverwaltung sowie `buildCertOptions` für HTTPS-/Deploy-Dropdowns.
 - **`systemlog.go`** (~68 Z.) — `/api/logs`, `/api/logs/download` & `/api/logs/clear` für den System-Log-Viewer.
 - **`query_features.go`** (~400 Z.) — `/api/temp-allows*` (temporäre Freigaben), `/api/clients/stats` (Geräte-Detailansicht), Query-Filter-Parser & `/api/queries/stream` (SSE-Live-Stream mit `ResponseController`-Deadlines, Per-IP-Limit & Reset bei Reload/Shutdown).

@@ -133,6 +133,7 @@ func (m *Manager) SetOnNewDevice(fn func(mac, ip, vendor, hostname string)) {
 
 // NewManager creates a new thread-safe device & group policy manager.
 func NewManager(store *config.Store) *Manager {
+	SetCustomServices(store.Snapshot().CustomServices)
 	return &Manager{
 		store:          store,
 		ipToMAC:        make(map[string]string),
@@ -167,6 +168,7 @@ func (m *Manager) Start(ctx context.Context) {
 // Rebuild recompiles per-group and per-MAC blocking policies from the current config store.
 func (m *Manager) Rebuild() {
 	cfg := m.store.Snapshot()
+	SetCustomServices(cfg.CustomServices)
 	var holidayUntil time.Time
 	if raw := strings.TrimSpace(cfg.HolidayModeUntil); raw != "" {
 		if t, err := time.Parse(time.RFC3339, raw); err == nil {

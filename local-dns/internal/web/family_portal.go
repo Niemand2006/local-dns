@@ -1043,7 +1043,9 @@ func (s *Server) handleUpdateGroupBank(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	actor := s.currentActorName(r)
 	var outBal, outMax int
+	var outHist []config.BankTransaction
 	err := s.store.Update(func(c *config.Config) error {
 		for i := range c.Groups {
 			if c.Groups[i].ID != id {
@@ -1064,7 +1066,8 @@ func (s *Server) handleUpdateGroupBank(w http.ResponseWriter, r *http.Request) {
 				maxMin = m
 				c.Groups[i].BankMaxMinutes = maxMin
 			}
-			bal := c.Groups[i].BankMinutes
+			oldBal := c.Groups[i].BankMinutes
+			bal := oldBal
 			if body.SetMinutes != nil {
 				bal = *body.SetMinutes
 			} else {
@@ -1077,8 +1080,16 @@ func (s *Server) handleUpdateGroupBank(w http.ResponseWriter, r *http.Request) {
 				bal = maxMin
 			}
 			c.Groups[i].BankMinutes = bal
+			if delta := bal - oldBal; delta != 0 {
+				rsn := "Manuelle Anpassung"
+				if body.SetMinutes != nil && *body.SetMinutes == 0 {
+					rsn = "Sparkonto geleert"
+				}
+				appendBankTx(&c.Groups[i], delta, rsn, actor)
+			}
 			outBal = bal
 			outMax = maxMin
+			outHist = append([]config.BankTransaction(nil), c.Groups[i].BankHistory...)
 			return nil
 		}
 		return fmt.Errorf("Gruppe %q nicht gefunden", id)
@@ -1092,6 +1103,7 @@ func (s *Server) handleUpdateGroupBank(w http.ResponseWriter, r *http.Request) {
 		"group_id":         id,
 		"bank_minutes":     outBal,
 		"bank_max_minutes": outMax,
+		"bank_history":     outHist,
 	})
 }
 
@@ -1158,6 +1170,20 @@ func (s *Server) handleRedeemBank(w http.ResponseWriter, r *http.Request) {
 	var remaining int
 	var groupName string
 	var firstBudgetID string
+	budgetID := strings.TrimSpace(body.BudgetID)
+	serviceID := strings.ToLower(strings.TrimSpace(body.ServiceID))
+	redeemLabel := "Medienzeit"
+	if serviceID != "" {
+		if svc, ok := devices.ServiceByID(serviceID); ok {
+			redeemLabel = svc.Name
+		} else {
+			redeemLabel = serviceID
+		}
+	}
+	redeemActor := "Kind"
+	if s.isAuthenticatedAdmin(r) {
+		redeemActor = s.currentActorName(r)
+	}
 	err := s.store.Update(func(c *config.Config) error {
 		for i := range c.Groups {
 			if c.Groups[i].ID != gid {
@@ -1166,12 +1192,21 @@ func (s *Server) handleRedeemBank(w http.ResponseWriter, r *http.Request) {
 			if c.Groups[i].BankMinutes < minutes {
 				return fmt.Errorf("Nicht genug Guthaben im Sparkonto (verfügbar: %d Min.)", c.Groups[i].BankMinutes)
 			}
+			if budgetID != "" {
+				for _, b := range c.Groups[i].TimeBudgets {
+					if b.ID == budgetID {
+						redeemLabel = b.Name
+						break
+					}
+				}
+			} else if serviceID == "" && len(c.Groups[i].TimeBudgets) > 0 {
+				firstBudgetID = c.Groups[i].TimeBudgets[0].ID
+				redeemLabel = c.Groups[i].TimeBudgets[0].Name
+			}
 			c.Groups[i].BankMinutes -= minutes
 			remaining = c.Groups[i].BankMinutes
 			groupName = c.Groups[i].Name
-			if len(c.Groups[i].TimeBudgets) > 0 {
-				firstBudgetID = c.Groups[i].TimeBudgets[0].ID
-			}
+			appendBankTx(&c.Groups[i], -minutes, "Eingelöst: "+redeemLabel, redeemActor)
 			return nil
 		}
 		return fmt.Errorf("Gruppe %q nicht gefunden", gid)
@@ -1182,8 +1217,6 @@ func (s *Server) handleRedeemBank(w http.ResponseWriter, r *http.Request) {
 	}
 
 	durLbl := formatDurationDE(minutes)
-	budgetID := strings.TrimSpace(body.BudgetID)
-	serviceID := strings.ToLower(strings.TrimSpace(body.ServiceID))
 	var msg string
 	switch {
 	case budgetID != "":

@@ -36,6 +36,9 @@
     const resp = await fetch(url, o);
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
+      if (resp.status === 402 && typeof window.openProUpgradeModal === "function") {
+        window.openProUpgradeModal(data.error || "Diese Funktion erfordert einen LocalDNS Pro- oder Owner-Lizenzkey.");
+      }
       throw new Error(data.error || "HTTP " + resp.status);
     }
     return data;
@@ -154,6 +157,8 @@
     { group: "Navigation", label: "Geräte & Gruppen", view: "devices" },
     { group: "Navigation", label: "Familie & Portal", view: "family" },
     { group: "Navigation", label: "FRITZ!Box (TR-064)", view: "fritzbox" },
+    { group: "Aktion", label: "🧙 Einrichtungs-Assistent starten", run: () => { if (window.openOnboardingWizard) window.openOnboardingWizard(); } },
+    { group: "Aktion", label: "✨ LocalDNS Pro freischalten", run: () => { if (window.openProUpgradeModal) window.openProUpgradeModal("Gib deinen Offline-Lizenzkey (LDNS1.*) ein, um alle Pro-Features dauerhaft freizuschalten."); } },
     { group: "Navigation", label: "Query-Log (Live)", view: "querylog" },
     { group: "Navigation", label: "Whitelist & Sperrlisten", view: "domains" },
     { group: "Navigation", label: "Lokale DNS-Einträge", view: "localrecords" },
@@ -1587,6 +1592,7 @@
       '      <button type="button" class="btn btn-sm btn-secondary" data-bank-delta="-15">-15m</button>',
       '      <button type="button" class="btn btn-sm btn-ghost" data-bank-set="0">Leeren</button>',
       '    </div>',
+      '    <details style="margin-top:8px"><summary class="muted" style="cursor:pointer;font-size:12px">📜 Sparkonto-Kontoauszug</summary><div id="fam-bank-history" class="muted" style="margin-top:6px;font-size:12px"></div></details>',
       '  </div>',
       '</div>',
       '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px">',
@@ -1685,6 +1691,20 @@
         bankEl.textContent = `${bal} / ${max} Min.`;
         bankEl.className = bal > 0 ? "badge badge-ok" : "badge badge-muted";
       }
+      const histEl = card.querySelector("#fam-bank-history");
+      if (histEl) {
+        const hist = Array.isArray(selGrp?.bank_history) ? selGrp.bank_history.slice(-6).reverse() : [];
+        if (!hist.length) {
+          histEl.textContent = "Noch keine Buchungen für diese Gruppe.";
+        } else {
+          histEl.innerHTML = hist.map((tx) => {
+            const sign = tx.delta_minutes > 0 ? `+${tx.delta_minutes}m` : `${tx.delta_minutes}m`;
+            const col = tx.delta_minutes > 0 ? "#10b981" : "#f43f5e";
+            const dt = tx.timestamp ? new Date(tx.timestamp).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+            return `<div style="display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px solid var(--border,#2a354d)"><span><strong style="color:${col}">${sign}</strong> ${esc(tx.reason || "")}${tx.actor ? ` · ${esc(tx.actor)}` : ""}</span><span class="muted">${esc(dt)}</span></div>`;
+          }).join("");
+        }
+      }
     };
 
     const loadGroups = async () => {
@@ -1755,6 +1775,7 @@
           if (target) {
             target.bank_minutes = res.bank_minutes;
             target.bank_max_minutes = res.bank_max_minutes;
+            if (Array.isArray(res.bank_history)) target.bank_history = res.bank_history;
           }
           renderTimeoutStatus();
           notify(`Sparkonto: ${res.bank_minutes} / ${res.bank_max_minutes} Min.`, "success");
@@ -1817,7 +1838,175 @@
       renderTimeoutStatus();
     }, 10000);
     mountChoresCard();
+    mountUnknownDevicesCard();
+    mountCustomServicesCard();
     mountFamilySuiteCard();
+    syncVoucherServiceSelect();
+  }
+
+  async function syncVoucherServiceSelect() {
+    const sel = document.getElementById("fam-voucher-svc");
+    if (!sel) return;
+    try {
+      const d = await apiFetch("/api/services");
+      if (!Array.isArray(d.services) || !d.services.length) return;
+      const prev = sel.value || "youtube_main";
+      sel.innerHTML = d.services.map((s) => `<option value="${esc(s.id)}">${esc((s.icon ? s.icon + " " : "") + s.name)}</option>`).join("");
+      if (prev && d.services.some((s) => s.id === prev)) sel.value = prev;
+    } catch (_) {}
+  }
+
+  function mountUnknownDevicesCard() {
+    const famHost = document.getElementById("family-view-grid") || document.getElementById("view-family");
+    if (!famHost || document.getElementById("family-unknown-card")) return;
+    const card = document.createElement("article");
+    card.className = "card";
+    card.id = "family-unknown-card";
+    card.innerHTML = [
+      '<div class="card-header"><h3>🛡️ Zufalls-MAC-Wächter &amp; Neue Geräte</h3><span class="badge badge-muted" id="unk-count-badge">0 neu</span></div>',
+      '<p class="muted" style="font-size:12.5px;margin:0 0 10px">Unbekannte Geräte (Zufalls-MACs zuerst) — verhindert, dass Kinder Gruppenregeln per „Privater WLAN-Adresse“ umgehen.</p>',
+      '<div id="unk-devices-list" class="muted" style="font-size:13px">Prüfe Netzwerk…</div>',
+    ].join("\n");
+    famHost.appendChild(card);
+
+    const loadUnknown = async () => {
+      try {
+        const d = await apiFetch("/api/devices/unknown");
+        const items = Array.isArray(d.items) ? d.items : [];
+        const groups = Array.isArray(d.groups) ? d.groups : [];
+        const randCnt = d.random_mac_count || 0;
+        const badge = card.querySelector("#unk-count-badge");
+        if (badge) {
+          badge.textContent = randCnt > 0 ? `${items.length} neu · ${randCnt} Zufalls-MAC!` : `${items.length} neu`;
+          badge.className = randCnt > 0 ? "badge badge-danger" : (items.length > 0 ? "badge badge-warn" : "badge badge-ok");
+        }
+        const el = card.querySelector("#unk-devices-list");
+        if (!items.length) {
+          el.innerHTML = '<span class="muted">Alles sauber — keine neuen oder unbekannten Geräte offen.</span>';
+          return;
+        }
+        const grpOpts = '<option value="">— Gruppe wählen —</option>' + groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
+        el.innerHTML = items.slice(0, 12).map((u) => {
+          const name = u.hostname || u.device_hint || u.ip || u.mac;
+          const randBadge = u.random_mac ? '<span class="badge badge-danger">⚠ Zufalls-MAC</span>' : '<span class="badge badge-type">Neu</span>';
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--border,#2a354d)">
+            <div><strong>${esc(name)}</strong> ${randBadge}<div class="muted" style="font-size:11.5px">${esc(u.ip || "—")} · <code>${esc(u.mac)}</code>${u.vendor ? ` · ${esc(u.vendor)}` : ""}</div></div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <select data-unk-grp="${esc(u.mac)}" style="min-width:120px">${grpOpts}</select>
+              <button type="button" class="btn btn-sm btn-primary" data-unk-assign="${esc(u.mac)}" data-unk-name="${esc(name)}" data-unk-ip="${esc(u.ip || "")}">Zuordnen</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-unk-dismiss="${esc(u.mac)}">Abhaken</button>
+            </div>
+          </div>`;
+        }).join("");
+        el.querySelectorAll("[data-unk-assign]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const mac = btn.dataset.unkAssign;
+            const gid = card.querySelector(`[data-unk-grp="${CSS.escape(mac)}"]`)?.value || "";
+            if (!gid) return notify("Bitte zuerst eine Gruppe auswählen", "error");
+            try {
+              await apiFetch("/api/devices", { method: "POST", body: { mac, name: btn.dataset.unkName || mac, last_ip: btn.dataset.unkIp || "", group_ids: [gid] } });
+              notify("Gerät der Gruppe zugeordnet", "success");
+              loadUnknown();
+            } catch (err) {
+              notify("Fehler: " + err.message, "error");
+            }
+          });
+        });
+        el.querySelectorAll("[data-unk-dismiss]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            try {
+              await apiFetch("/api/devices/unknown/dismiss", { method: "POST", body: { mac: btn.dataset.unkDismiss } });
+              notify("Gerät als bekannt abgehakt", "success");
+              loadUnknown();
+            } catch (err) {
+              notify("Fehler: " + err.message, "error");
+            }
+          });
+        });
+      } catch (_) {}
+    };
+
+    loadUnknown();
+    document.querySelector('[data-view="family"]')?.addEventListener("click", loadUnknown);
+    setInterval(loadUnknown, 15000);
+  }
+
+  function mountCustomServicesCard() {
+    const devView = document.getElementById("view-devices");
+    if (!devView || document.getElementById("custom-services-card")) return;
+    const card = document.createElement("article");
+    card.className = "card";
+    card.id = "custom-services-card";
+    card.style.marginTop = "14px";
+    card.innerHTML = [
+      '<div class="card-header"><div><h3>🧩 Eigene 1-Klick-Dienste</h3><p class="muted" style="margin:3px 0 0;font-size:12.5px">Eigene Kacheln (z. B. Brawl Stars, Disney+, EA) erscheinen automatisch in Gruppen, Zeitbudgets, Gutscheinen, /blocked &amp; /parent.</p></div></div>',
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">',
+      '  <select id="cs-icon" style="width:62px"><option>🎮</option><option>📺</option><option>⚽</option><option>🎧</option><option>💬</option><option>🛒</option><option>🧩</option><option>📱</option></select>',
+      '  <input type="text" id="cs-name" placeholder="Dienstname (z. B. Brawl Stars)" style="min-width:170px">',
+      '  <input type="text" id="cs-category" placeholder="Kategorie (optional)" style="min-width:130px">',
+      '  <input type="text" id="cs-domains" placeholder="Domains kommagetrennt (z. B. supercell.com, brawlstars.com)" style="flex:1;min-width:220px">',
+      '  <button type="button" class="btn btn-sm btn-primary" id="btn-cs-add">+ Dienst anlegen</button>',
+      '</div>',
+      '<div id="cs-list" class="muted" style="font-size:12.5px">Lade eigene Dienste…</div>',
+    ].join("\n");
+    devView.appendChild(card);
+
+    const loadCustom = async () => {
+      try {
+        const d = await apiFetch("/api/services/custom");
+        const list = Array.isArray(d.custom_services) ? d.custom_services : [];
+        const el = card.querySelector("#cs-list");
+        if (!list.length) {
+          el.textContent = "Noch keine eigenen 1-Klick-Dienste angelegt.";
+          return;
+        }
+        el.innerHTML = list.map((s) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#2a354d)"><div><strong>${esc(s.icon || "🧩")} ${esc(s.name)}</strong> <span class="badge badge-type">${esc(s.category || "Eigene Dienste")}</span><div class="muted" style="font-size:11.5px">${esc((s.domains || []).join(", "))}</div></div><button type="button" class="btn btn-sm btn-danger-ghost" data-cs-del="${esc(s.id)}">Löschen</button></div>`).join("");
+        el.querySelectorAll("[data-cs-del]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            if (!confirm("Eigenen Dienst wirklich löschen?")) return;
+            try {
+              await apiFetch("/api/services/custom/" + encodeURIComponent(btn.dataset.csDel), { method: "DELETE" });
+              notify("Eigener Dienst gelöscht", "success");
+              loadCustom();
+              syncVoucherServiceSelect();
+              window.dispatchEvent(new Event("localdns:services-changed"));
+            } catch (err) {
+              notify("Fehler: " + err.message, "error");
+            }
+          });
+        });
+      } catch (_) {}
+    };
+
+    card.querySelector("#btn-cs-add")?.addEventListener("click", async () => {
+      const name = (card.querySelector("#cs-name")?.value || "").trim();
+      const rawDoms = (card.querySelector("#cs-domains")?.value || "").trim();
+      const domains = rawDoms.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+      if (!name || !domains.length) return notify("Bitte Name und mindestens eine Domain angeben", "error");
+      try {
+        await apiFetch("/api/services/custom", {
+          method: "POST",
+          body: {
+            icon: card.querySelector("#cs-icon")?.value || "🧩",
+            name,
+            category: (card.querySelector("#cs-category")?.value || "").trim(),
+            domains,
+          },
+        });
+        card.querySelector("#cs-name").value = "";
+        card.querySelector("#cs-category").value = "";
+        card.querySelector("#cs-domains").value = "";
+        notify(`Dienst „${name}“ angelegt`, "success");
+        loadCustom();
+        syncVoucherServiceSelect();
+        window.dispatchEvent(new Event("localdns:services-changed"));
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+
+    loadCustom();
+    document.querySelector('[data-view="devices"]')?.addEventListener("click", loadCustom);
   }
 
   function mountChoresCard() {
@@ -2652,6 +2841,154 @@
     }
 
     loadStatus();
+    initProUpgradeModal();
+    initOnboardingWizard();
+  }
+
+  function initProUpgradeModal() {
+    const modal = document.getElementById("pro-upgrade-modal");
+    if (!modal) return;
+    const reasonEl = document.getElementById("pro-modal-reason");
+    const checkoutEl = document.getElementById("pro-modal-checkout-link");
+    const keyInp = document.getElementById("pro-modal-key-input");
+    const msgEl = document.getElementById("pro-modal-msg");
+
+    window.openProUpgradeModal = async (reason) => {
+      if (reasonEl) reasonEl.textContent = reason || "Diese Funktion erfordert einen LocalDNS Pro- oder Owner-Lizenzkey.";
+      if (msgEl) msgEl.textContent = "";
+      modal.classList.remove("hidden");
+      try {
+        const res = await fetch("/api/license", { headers: CSRF });
+        const d = await res.json().catch(() => ({}));
+        const url = (d.checkout_url || "").trim();
+        if (checkoutEl) {
+          if (url) {
+            checkoutEl.href = url;
+            checkoutEl.classList.remove("hidden");
+          } else {
+            checkoutEl.classList.add("hidden");
+          }
+        }
+      } catch (_) {}
+    };
+
+    document.getElementById("btn-pro-modal-close")?.addEventListener("click", () => modal.classList.add("hidden"));
+    modal.addEventListener("click", (e) => { if (e.target === modal) modal.classList.add("hidden"); });
+    document.getElementById("btn-pro-modal-settings")?.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      switchToView("settings");
+    });
+    document.getElementById("btn-pro-modal-activate")?.addEventListener("click", async () => {
+      const k = (keyInp?.value || "").trim();
+      if (!k) { if (msgEl) msgEl.textContent = "Bitte einen gültigen LDNS1.* Key einfügen."; return; }
+      if (msgEl) msgEl.textContent = "Prüfe Lizenzkey…";
+      try {
+        const resp = await fetch("/api/license", {
+          method: "PUT",
+          headers: Object.assign({ "Content-Type": "application/json" }, CSRF),
+          body: JSON.stringify({ license_key: k }),
+        });
+        const d = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(d.error || "Ungültiger Lizenzkey");
+        notify("Lizenz aktiviert: " + (d.status?.tier || "pro").toUpperCase(), "success");
+        modal.classList.add("hidden");
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        if (msgEl) msgEl.innerHTML = `<span style="color:#f43f5e">${esc(err.message)}</span>`;
+      }
+    });
+  }
+
+  function initOnboardingWizard() {
+    const modal = document.getElementById("onboarding-wizard-modal");
+    if (!modal) return;
+    const stepLabels = { 1: "Sicherheit", 2: "Router", 3: "Blocklisten", 4: "Familie & Kinder" };
+    let curStep = 1;
+    let routerType = "fritzbox";
+
+    const renderStep = () => {
+      const lbl = document.getElementById("ob-step-label");
+      if (lbl) lbl.textContent = `Schritt ${curStep} von 4 · ${stepLabels[curStep] || ""}`;
+      modal.querySelectorAll("[data-ob-pill]").forEach((p) => p.classList.toggle("active", parseInt(p.dataset.obPill, 10) === curStep));
+      modal.querySelectorAll("[data-ob-step]").forEach((s) => s.classList.toggle("hidden", parseInt(s.dataset.obStep, 10) !== curStep));
+      document.getElementById("btn-ob-back")?.classList.toggle("hidden", curStep <= 1);
+      document.getElementById("btn-ob-next")?.classList.toggle("hidden", curStep >= 4);
+      document.getElementById("btn-ob-finish")?.classList.toggle("hidden", curStep < 4);
+      document.getElementById("ob-error")?.classList.add("hidden");
+    };
+
+    const setRouter = (rt) => {
+      routerType = rt;
+      modal.querySelectorAll("[data-ob-router]").forEach((b) => b.classList.toggle("active", b.dataset.obRouter === rt));
+      document.getElementById("ob-router-fritzbox")?.classList.toggle("hidden", rt !== "fritzbox");
+      document.getElementById("ob-router-mikrotik")?.classList.toggle("hidden", rt !== "mikrotik");
+      document.getElementById("ob-router-none")?.classList.toggle("hidden", rt !== "none");
+    };
+
+    window.openOnboardingWizard = () => {
+      curStep = 1;
+      setRouter(routerType);
+      renderStep();
+      modal.classList.remove("hidden");
+    };
+
+    modal.querySelectorAll("[data-ob-router]").forEach((b) => b.addEventListener("click", () => setRouter(b.dataset.obRouter)));
+    document.getElementById("btn-ob-back")?.addEventListener("click", () => { if (curStep > 1) { curStep--; renderStep(); } });
+    document.getElementById("btn-ob-next")?.addEventListener("click", () => { if (curStep < 4) { curStep++; renderStep(); } });
+    document.getElementById("btn-ob-skip")?.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/onboarding/apply", { method: "POST", body: { skip: true } });
+      } catch (_) {}
+      modal.classList.add("hidden");
+    });
+    document.getElementById("btn-ob-finish")?.addEventListener("click", async () => {
+      const errEl = document.getElementById("ob-error");
+      const preset = modal.querySelector('input[name="ob-preset"]:checked')?.value || "recommended";
+      const payload = {
+        admin_password: (document.getElementById("ob-admin-pw")?.value || "").trim(),
+        parent_username: (document.getElementById("ob-parent-user")?.value || "").trim(),
+        parent_password: (document.getElementById("ob-parent-pw")?.value || "").trim(),
+        router_type: routerType,
+        fritzbox_host: (document.getElementById("ob-fb-host")?.value || "").trim(),
+        fritzbox_username: (document.getElementById("ob-fb-user")?.value || "").trim(),
+        fritzbox_password: document.getElementById("ob-fb-pw")?.value || "",
+        fritzbox_hard_timeout: Boolean(document.getElementById("ob-fb-hardto")?.checked),
+        mikrotik_url: (document.getElementById("ob-mt-url")?.value || "").trim(),
+        mikrotik_username: (document.getElementById("ob-mt-user")?.value || "").trim(),
+        mikrotik_password: document.getElementById("ob-mt-pw")?.value || "",
+        blocklist_preset: preset,
+        create_kids_group: Boolean(document.getElementById("ob-kids-create")?.checked),
+        kids_group_name: (document.getElementById("ob-kids-name")?.value || "Kinder").trim(),
+        kids_bedtime_start: document.getElementById("ob-kids-start")?.value || "",
+        kids_bedtime_end: document.getElementById("ob-kids-end")?.value || "",
+        kids_daily_budget: parseInt(document.getElementById("ob-kids-budget")?.value || "0", 10) || 0,
+        seed_chores: Boolean(document.getElementById("ob-seed-chores")?.checked),
+      };
+      try {
+        await apiFetch("/api/onboarding/apply", { method: "POST", body: payload });
+        notify("Einrichtung abgeschlossen — LocalDNS ist startklar!", "success");
+        modal.classList.add("hidden");
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        if (errEl) { errEl.textContent = err.message; errEl.classList.remove("hidden"); }
+      }
+    });
+
+    // Add a launcher button inside Settings view.
+    const settingsView = document.getElementById("view-settings");
+    if (settingsView && !document.getElementById("btn-launch-onboarding")) {
+      const box = document.createElement("article");
+      box.className = "card";
+      box.style.marginTop = "14px";
+      box.innerHTML = '<div class="card-header"><div><h3>🧙 Einrichtungs-Assistent</h3><p class="muted" style="margin:3px 0 0;font-size:12.5px">Geführte 4-Schritt-Einrichtung für Login, Router (FRITZ!Box / MikroTik), Blocklisten-Profil &amp; Kinder-Gruppe erneut starten.</p></div><button type="button" class="btn btn-secondary" id="btn-launch-onboarding">Assistent starten</button></div>';
+      settingsView.appendChild(box);
+      box.querySelector("#btn-launch-onboarding")?.addEventListener("click", () => window.openOnboardingWizard());
+    }
+
+    // Auto-open only on fresh installs where onboarding has not been completed or skipped.
+    apiFetch("/api/onboarding/status").then((st) => {
+      if (st && st.should_show) window.openOnboardingWizard();
+    }).catch(() => {});
   }
 
   if (document.readyState === "loading") {

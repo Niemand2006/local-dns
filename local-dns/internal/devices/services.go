@@ -1,10 +1,18 @@
 package devices
 
+import (
+	"sync"
+
+	"local-dns/internal/config"
+)
+
 // Service represents a one-click blockable online service (AdGuard Home style).
 type Service struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Category string   `json:"category"`
+	Icon     string   `json:"icon,omitempty"`
+	Custom   bool     `json:"custom,omitempty"`
 	Domains  []string `json:"domains"`
 }
 
@@ -190,22 +198,82 @@ var serviceByID = func() map[string]Service {
 	return m
 }()
 
-// Catalog returns a copy of all available one-click blockable services.
+var (
+	customServiceMu      sync.RWMutex
+	customServiceCatalog []Service
+	customServiceByID    = map[string]Service{}
+)
+
+// SetCustomServices updates the active user-defined 1-click services in memory.
+// Built-in service IDs can never be shadowed.
+func SetCustomServices(raw []config.CustomService) {
+	cat := make([]Service, 0, len(raw))
+	byID := make(map[string]Service, len(raw))
+	for _, cs := range raw {
+		if _, isBuiltin := serviceByID[cs.ID]; isBuiltin {
+			continue
+		}
+		if cs.ID == "" || cs.Name == "" || len(cs.Domains) == 0 {
+			continue
+		}
+		svc := Service{
+			ID:       cs.ID,
+			Name:     cs.Name,
+			Category: cs.Category,
+			Icon:     cs.Icon,
+			Custom:   true,
+			Domains:  append([]string(nil), cs.Domains...),
+		}
+		if svc.Category == "" {
+			svc.Category = "Eigene Dienste"
+		}
+		if svc.Icon == "" {
+			svc.Icon = "🧩"
+		}
+		cat = append(cat, svc)
+		byID[svc.ID] = svc
+	}
+	customServiceMu.Lock()
+	customServiceCatalog = cat
+	customServiceByID = byID
+	customServiceMu.Unlock()
+}
+
+// Catalog returns a copy of all available built-in and custom one-click blockable services.
 func Catalog() []Service {
-	out := make([]Service, len(serviceCatalog))
-	for i, s := range serviceCatalog {
-		out[i] = Service{
+	customServiceMu.RLock()
+	extra := customServiceCatalog
+	out := make([]Service, 0, len(serviceCatalog)+len(extra))
+	for _, s := range serviceCatalog {
+		out = append(out, Service{
 			ID:       s.ID,
 			Name:     s.Name,
 			Category: s.Category,
+			Icon:     s.Icon,
 			Domains:  append([]string(nil), s.Domains...),
-		}
+		})
 	}
+	for _, s := range extra {
+		out = append(out, Service{
+			ID:       s.ID,
+			Name:     s.Name,
+			Category: s.Category,
+			Icon:     s.Icon,
+			Custom:   true,
+			Domains:  append([]string(nil), s.Domains...),
+		})
+	}
+	customServiceMu.RUnlock()
 	return out
 }
 
-// ServiceByID looks up a service definition by its ID.
+// ServiceByID looks up a built-in or custom service definition by its ID.
 func ServiceByID(id string) (Service, bool) {
-	s, ok := serviceByID[id]
+	if s, ok := serviceByID[id]; ok {
+		return s, true
+	}
+	customServiceMu.RLock()
+	s, ok := customServiceByID[id]
+	customServiceMu.RUnlock()
 	return s, ok
 }

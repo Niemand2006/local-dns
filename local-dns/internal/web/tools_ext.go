@@ -35,6 +35,7 @@ func isRoleAllowed(role, method, path string) bool {
 			"/api/unlock/",
 			"/api/vouchers",
 			"/api/chores",
+			"/api/services/custom",
 			"/api/holiday-mode",
 			"/api/reports/family",
 			"/api/temp-allows",

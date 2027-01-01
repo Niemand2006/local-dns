@@ -118,6 +118,9 @@
       syncAuthUI();
     }
     if (!res.ok) {
+      if (res.status === 402 && typeof window.openProUpgradeModal === "function") {
+        window.openProUpgradeModal(data.error || "Diese Funktion erfordert einen LocalDNS Pro- oder Owner-Lizenzkey.");
+      }
       throw new Error(data.error || `HTTP ${res.status}`);
     }
     return data;
@@ -1262,7 +1265,7 @@
                 data-grp-id="${escapeHtml(grp.id)}"
                 title="${isBlocked ? "Klicken zum Freigeben" : "Klicken zum Sperren"} (${escapeHtml(svc.category)})">
                 <span class="service-chip-dot"></span>
-                <span>${escapeHtml(svc.name)}</span>
+                <span>${escapeHtml((svc.icon ? svc.icon + " " : "") + svc.name)}</span>
               </button>`;
           })
           .join("");
@@ -1357,7 +1360,7 @@
                 data-budget-svc-pick="${escapeHtml(svc.id)}"
                 data-grp-id="${escapeHtml(grp.id)}">
                 <span class="service-chip-dot"></span>
-                <span>${escapeHtml(svc.name)}</span>
+                <span>${escapeHtml((svc.icon ? svc.icon + " " : "") + svc.name)}</span>
               </button>`
           )
           .join("");
@@ -8385,4 +8388,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", init);
+  window.addEventListener("localdns:services-changed", () => {
+    if (typeof loadDevicesAndGroups === "function") loadDevicesAndGroups();
+  });
 })();
