@@ -281,13 +281,18 @@ func (s *Server) handleSetGroupTimeout(w http.ResponseWriter, r *http.Request) {
 	if s.dns != nil {
 		s.dns.ClearCache()
 	}
+	if s.fritzbox != nil {
+		s.fritzbox.SyncHardTimeoutsAsync()
+	}
 	cs := s.syncPauseToCluster(r.Context())
+	snap := s.store.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"group_id":       id,
-		"timeout_until":  untilStr,
-		"timeout_reason": reason,
-		"cluster_sync":   cs,
+		"ok":                   true,
+		"group_id":             id,
+		"timeout_until":        untilStr,
+		"timeout_reason":       reason,
+		"hard_timeout_enabled": snap.FritzBox.Enabled && snap.FritzBox.HardTimeoutEnabled,
+		"cluster_sync":         cs,
 	})
 }
 

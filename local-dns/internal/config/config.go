@@ -137,6 +137,22 @@ type MikroTikConfig struct {
 	AllowedCIDRs       []string `json:"allowed_cidrs,omitempty"`   // Optional whitelist of IPs or CIDR subnets (e.g. 192.168.10.0/24)
 }
 
+// FritzBoxConfig configures TR-064 host synchronization and optional router-level WAN timeouts
+// against a local AVM FRITZ!Box router.
+type FritzBoxConfig struct {
+	Enabled            bool   `json:"enabled"`
+	Host               string `json:"host,omitempty"`           // e.g. "fritz.box" or "192.168.178.1" or full URL
+	Username           string `json:"username,omitempty"`       // FRITZ!Box TR-064 user
+	Password           string `json:"password,omitempty"`
+	UseHTTPS           bool   `json:"use_https"`                // default true (:49443); false -> :49000
+	InsecureSkipVerify bool   `json:"insecure_skip_verify"`     // default true for LAN self-signed cert
+	IntervalSeconds    int    `json:"interval_seconds"`         // default 60 (10..3600)
+	DomainSuffix       string `json:"domain_suffix,omitempty"`  // optional e.g. "fritz.box" or "lan"
+	RegisterDNS        bool   `json:"register_dns"`             // serve synced hosts as local A & PTR records
+	IncludeInactive    bool   `json:"include_inactive"`         // include offline known devices
+	HardTimeoutEnabled bool   `json:"hard_timeout_enabled"`     // enforce group timeouts via X_AVM-DE_HostFilter:1
+}
+
 // DynDNSConfig configures the built-in dynamic DNS updater (IPv64, Hetzner Cloud, Cloudflare, DuckDNS, Custom).
 type DynDNSConfig struct {
 	Enabled         bool   `json:"enabled"`
@@ -549,13 +565,15 @@ func parseClockMinutes(hhmm string) (int, bool) {
 	return h*60 + m, true
 }
 
-// GroupTimeBudget defines a daily usage quota (in minutes) for one or more services/domains in a group.
+// GroupTimeBudget defines a daily, weekly, and/or monthly usage quota (in minutes) for services/domains in a group.
 type GroupTimeBudget struct {
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
 	Services          []string `json:"services,omitempty"`
 	CustomDomains     []string `json:"custom_domains,omitempty"`
 	DailyMinutes      int      `json:"daily_minutes"`
+	WeeklyMinutes     int      `json:"weekly_minutes,omitempty"`  // 0 = off, 1..10080 (7*1440)
+	MonthlyMinutes    int      `json:"monthly_minutes,omitempty"` // 0 = off, 1..44640 (31*1440)
 	Enabled           bool     `json:"enabled"`
 	BonusDate         string   `json:"bonus_date,omitempty"`         // YYYY-MM-DD (server local time)
 	BonusMinutes      int      `json:"bonus_minutes,omitempty"`      // Extra minutes granted for BonusDate
@@ -590,6 +608,36 @@ type VoucherTemplate struct {
 	Domain        string `json:"domain,omitempty"`
 	Minutes       int    `json:"minutes"`
 	ExpiresInDays int    `json:"expires_in_days,omitempty"`
+}
+
+// ChoreTask defines a reusable household/school task children can mark done to earn Sparkonto minutes.
+type ChoreTask struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Icon      string `json:"icon,omitempty"`
+	Minutes   int    `json:"minutes"`
+	GroupID   string `json:"group_id,omitempty"`
+	MaxPerDay int    `json:"max_per_day,omitempty"` // default 1
+	Enabled   bool   `json:"enabled"`
+}
+
+// ChoreClaim records a child's completion claim for a ChoreTask awaiting parent confirmation.
+type ChoreClaim struct {
+	ID          string `json:"id"`
+	TaskID      string `json:"task_id"`
+	TaskTitle   string `json:"task_title"`
+	TaskIcon    string `json:"task_icon,omitempty"`
+	GroupID     string `json:"group_id"`
+	GroupName   string `json:"group_name,omitempty"`
+	Minutes     int    `json:"minutes"`
+	ClaimedBy   string `json:"claimed_by,omitempty"`
+	ClientIP    string `json:"client_ip,omitempty"`
+	Note        string `json:"note,omitempty"`
+	Status      string `json:"status"` // "pending", "approved", "denied"
+	CreatedAt   string `json:"created_at"`
+	DecidedAt   string `json:"decided_at,omitempty"`
+	DecidedBy   string `json:"decided_by,omitempty"`
+	ParentReply string `json:"parent_reply,omitempty"`
 }
 
 // Group defines a device group with per-group blocked services, custom domains,
@@ -781,6 +829,8 @@ type Config struct {
 	BlockPageParentPINHash   string               `json:"block_page_parent_pin_hash,omitempty"` // Optional bcrypt hash for 4-8 digit Parent PIN on /blocked
 	Vouchers                 []TimeVoucher        `json:"vouchers,omitempty"`                   // Redeemable one-time bonus/unlock codes for /blocked
 	VoucherTemplates         []VoucherTemplate    `json:"voucher_templates,omitempty"`          // Reusable task/reward voucher templates
+	ChoreTasks               []ChoreTask          `json:"chore_tasks,omitempty"`                // Reusable chores rewarded with Sparkonto minutes
+	ChoreClaims              []ChoreClaim         `json:"chore_claims,omitempty"`               // Child chore completion claims awaiting parent decision
 	HolidayModeUntil         string               `json:"holiday_mode_until,omitempty"`         // RFC3339 global weekend/holiday mode relaxing daily time budgets
 	HolidayModeLabel         string               `json:"holiday_mode_label,omitempty"`         // Optional label (e.g. "Wochenende", "Osterferien")
 	ThreatDetectionEnabled   bool                 `json:"threat_detection_enabled"`
@@ -817,6 +867,7 @@ type Config struct {
 	DynDNS                   DynDNSConfig         `json:"dyndns"`
 	HetznerDNS               HetznerDNSConfig     `json:"hetzner_dns"`
 	MikroTik                 MikroTikConfig       `json:"mikrotik"`
+	FritzBox                 FritzBoxConfig       `json:"fritzbox"`
 	Cluster                  ClusterConfig        `json:"cluster"`
 	Notify                   NotifyConfig         `json:"notify"`
 	UptimeTargets            []UptimeTarget       `json:"uptime_targets,omitempty"`
@@ -1005,6 +1056,15 @@ func DefaultConfig() Config {
 			UseCommentAsName:   false,
 			IncludeBoundOnly:   true,
 			RegisterDNS:        true,
+		},
+		FritzBox: FritzBoxConfig{
+			Enabled:            false,
+			Host:               "fritz.box",
+			UseHTTPS:           true,
+			InsecureSkipVerify: true,
+			IntervalSeconds:    60,
+			RegisterDNS:        true,
+			IncludeInactive:    true,
 		},
 		Notify: NotifyConfig{
 			Enabled:       false,
@@ -1654,8 +1714,17 @@ func ValidateTimeBudgets(budgets []GroupTimeBudget) error {
 		if len(b.Name) > 80 {
 			b.Name = b.Name[:80]
 		}
-		if b.DailyMinutes < 1 || b.DailyMinutes > 1440 {
-			return fmt.Errorf("Zeitbudget %q: Tageslimit muss zwischen 1 und 1440 Minuten liegen", b.Name)
+		if b.DailyMinutes < 0 || b.DailyMinutes > 1440 {
+			return fmt.Errorf("Zeitbudget %q: Tageslimit muss zwischen 0 und 1440 Minuten liegen", b.Name)
+		}
+		if b.WeeklyMinutes < 0 || b.WeeklyMinutes > 10080 {
+			return fmt.Errorf("Zeitbudget %q: Wochenlimit muss zwischen 0 und 10080 Minuten liegen", b.Name)
+		}
+		if b.MonthlyMinutes < 0 || b.MonthlyMinutes > 44640 {
+			return fmt.Errorf("Zeitbudget %q: Monatslimit muss zwischen 0 und 44640 Minuten liegen", b.Name)
+		}
+		if b.DailyMinutes == 0 && b.WeeklyMinutes == 0 && b.MonthlyMinutes == 0 {
+			return fmt.Errorf("Zeitbudget %q: mindestens ein Tages-, Wochen- oder Monatslimit (> 0 Minuten) erforderlich", b.Name)
 		}
 		if b.BonusMinutes < 0 {
 			b.BonusMinutes = 0
@@ -2660,6 +2729,39 @@ func ValidateMikroTikConfig(m *MikroTikConfig) error {
 	return nil
 }
 
+// ValidateFritzBoxConfig normalizes and validates FRITZ!Box TR-064 sync settings.
+func ValidateFritzBoxConfig(f *FritzBoxConfig) error {
+	f.Host = strings.TrimRight(strings.TrimSpace(f.Host), "/")
+	f.Username = strings.TrimSpace(f.Username)
+	f.DomainSuffix = strings.Trim(NormalizeDomain(f.DomainSuffix), ".")
+	if f.IntervalSeconds < 10 {
+		f.IntervalSeconds = 60
+	} else if f.IntervalSeconds > 3600 {
+		f.IntervalSeconds = 3600
+	}
+	if f.DomainSuffix != "" {
+		if err := ValidateDomain("host." + f.DomainSuffix); err != nil {
+			return fmt.Errorf("FRITZ!Box Domain-Endung ungültig: %w", err)
+		}
+	}
+	if f.Host != "" && strings.Contains(f.Host, "://") {
+		u, err := url.ParseRequestURI(f.Host)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errors.New("FRITZ!Box URL muss mit http:// oder https:// beginnen (z. B. https://192.168.178.1:49443)")
+		}
+	}
+	if !f.Enabled {
+		return nil
+	}
+	if f.Host == "" {
+		return errors.New("FRITZ!Box Adresse darf nicht leer sein (z. B. fritz.box oder 192.168.178.1)")
+	}
+	if f.Password == "" {
+		return errors.New("FRITZ!Box Passwort darf nicht leer sein")
+	}
+	return nil
+}
+
 // ValidateRegex verifies that a regex pattern compiles cleanly.
 func ValidateRegex(pattern string) (string, error) {
 	p := strings.TrimSpace(pattern)
@@ -3136,6 +3238,44 @@ func normalizeConfig(cfg *Config) {
 		cfg.MikroTik.IncludeBoundOnly = true
 		cfg.MikroTik.RegisterDNS = true
 	}
+	cfg.FritzBox.Host = strings.TrimRight(strings.TrimSpace(cfg.FritzBox.Host), "/")
+	cfg.FritzBox.Username = strings.TrimSpace(cfg.FritzBox.Username)
+	cfg.FritzBox.DomainSuffix = strings.Trim(NormalizeDomain(cfg.FritzBox.DomainSuffix), ".")
+	if cfg.FritzBox.IntervalSeconds < 10 {
+		cfg.FritzBox.IntervalSeconds = 60
+	} else if cfg.FritzBox.IntervalSeconds > 3600 {
+		cfg.FritzBox.IntervalSeconds = 3600
+	}
+	if !cfg.FritzBox.Enabled && cfg.FritzBox.Host == "" && cfg.FritzBox.Username == "" && !cfg.FritzBox.UseHTTPS && !cfg.FritzBox.RegisterDNS && !cfg.FritzBox.IncludeInactive {
+		cfg.FritzBox.Host = "fritz.box"
+		cfg.FritzBox.UseHTTPS = true
+		cfg.FritzBox.InsecureSkipVerify = true
+		cfg.FritzBox.RegisterDNS = true
+		cfg.FritzBox.IncludeInactive = true
+	}
+	for i := range cfg.ChoreTasks {
+		t := &cfg.ChoreTasks[i]
+		t.ID = strings.TrimSpace(t.ID)
+		t.Title = strings.TrimSpace(t.Title)
+		t.Icon = strings.TrimSpace(t.Icon)
+		if t.Icon == "" {
+			t.Icon = "⭐"
+		}
+		if t.Minutes < 5 {
+			t.Minutes = 5
+		} else if t.Minutes > 120 {
+			t.Minutes = 120
+		}
+		if t.MaxPerDay < 1 {
+			t.MaxPerDay = 1
+		} else if t.MaxPerDay > 10 {
+			t.MaxPerDay = 10
+		}
+		t.GroupID = strings.TrimSpace(t.GroupID)
+	}
+	if len(cfg.ChoreClaims) > 100 {
+		cfg.ChoreClaims = cfg.ChoreClaims[len(cfg.ChoreClaims)-100:]
+	}
 	if strings.TrimSpace(cfg.Auth.Username) == "" {
 		cfg.Auth.Username = "admin"
 	}
@@ -3364,6 +3504,8 @@ func cloneConfig(src Config) Config {
 					Services:          append([]string(nil), b.Services...),
 					CustomDomains:     append([]string(nil), b.CustomDomains...),
 					DailyMinutes:      b.DailyMinutes,
+					WeeklyMinutes:     b.WeeklyMinutes,
+					MonthlyMinutes:    b.MonthlyMinutes,
 					Enabled:           b.Enabled,
 					BonusDate:         b.BonusDate,
 					BonusMinutes:      b.BonusMinutes,
@@ -3410,6 +3552,12 @@ func cloneConfig(src Config) Config {
 	}
 	if len(src.VoucherTemplates) > 0 {
 		dst.VoucherTemplates = append([]VoucherTemplate(nil), src.VoucherTemplates...)
+	}
+	if len(src.ChoreTasks) > 0 {
+		dst.ChoreTasks = append([]ChoreTask(nil), src.ChoreTasks...)
+	}
+	if len(src.ChoreClaims) > 0 {
+		dst.ChoreClaims = append([]ChoreClaim(nil), src.ChoreClaims...)
 	}
 	return dst
 }

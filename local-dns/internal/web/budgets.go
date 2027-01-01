@@ -174,7 +174,8 @@ func (s *Server) handleGroupBudgetReset(w http.ResponseWriter, r *http.Request) 
 	groupID := strings.TrimSpace(r.PathValue("id"))
 	budgetID := strings.TrimSpace(r.PathValue("budgetId"))
 	var body struct {
-		ClearBonus bool `json:"clear_bonus"`
+		ClearBonus bool   `json:"clear_bonus"`
+		Scope      string `json:"scope,omitempty"` // "day" | "week" | "month" | "all"
 	}
 	// Body is optional for reset calls.
 	if r.ContentLength > 0 {
@@ -211,7 +212,7 @@ func (s *Server) handleGroupBudgetReset(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	s.devices.ResetBudgetUsage(groupID, budgetID, resetAt)
+	s.devices.ResetBudgetUsageScope(groupID, budgetID, resetAt, body.Scope)
 	s.devices.Rebuild()
 	if s.dns != nil {
 		s.dns.ClearCache()

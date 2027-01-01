@@ -210,3 +210,105 @@ func TestTimeBudgetBypassWhitelistAndPersistence(t *testing.T) {
 		t.Fatalf("expected persisted 60s after reload, got %ds", got)
 	}
 }
+
+func TestTimeBudgetWeeklyMonthlyAndCombined(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.Load(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	mac := "AA:BB:CC:DD:EE:02"
+	normMAC, _ := config.NormalizeMAC(mac)
+	if err := store.Update(func(c *config.Config) error {
+		c.Groups = []config.Group{{
+			ID:   "teens",
+			Name: "Teenager",
+			TimeBudgets: []config.GroupTimeBudget{
+				{
+					ID:            "tb-week",
+					Name:          "Gaming-Woche",
+					Services:      []string{"roblox"},
+					DailyMinutes:  0,
+					WeeklyMinutes: 3, // 180s
+					Enabled:       true,
+				},
+				{
+					ID:             "tb-month",
+					Name:           "Video-Monat",
+					CustomDomains:  []string{"videos.example"},
+					DailyMinutes:   0,
+					MonthlyMinutes: 2, // 120s
+					Enabled:        true,
+				},
+				{
+					ID:            "tb-combo",
+					Name:          "YT-Kombi",
+					Services:      []string{"youtube"},
+					DailyMinutes:  2, // 120s/day
+					WeeklyMinutes: 3, // 180s/week
+					Enabled:       true,
+				},
+			},
+		}}
+		c.Devices = []config.Device{{MAC: mac, Name: "Switch", GroupIDs: []string{"teens"}}}
+		return nil
+	}); err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+	m := NewManager(store)
+	m.Rebuild()
+	m.mu.Lock()
+	m.ipToMAC["192.168.1.60"] = normMAC
+	m.mu.Unlock()
+
+	// Tuesday of ISO week 52 (2026-12-22)
+	day1 := time.Date(2026, 12, 22, 15, 0, 0, 0, time.Local)
+	// Use 2m on weekly-only budget (day1)
+	if dec := m.EvaluateAt("192.168.1.60", "roblox.com", day1); dec.Blocked {
+		t.Fatalf("expected allowed day1 start")
+	}
+	if dec := m.EvaluateAt("192.168.1.60", "roblox.com", day1.Add(1*time.Minute)); dec.Blocked {
+		t.Fatalf("expected allowed at 120/180s weekly")
+	}
+	// Next day (same ISO week, Wednesday): 120s carried over, +60s hits 180s weekly cap!
+	day2 := day1.Add(24 * time.Hour)
+	if dec := m.EvaluateAt("192.168.1.60", "roblox.com", day2); !dec.Blocked {
+		t.Fatalf("expected weekly budget blocked on day2 after hitting 180s")
+	}
+	// Next ISO week (Monday 2026-12-28): weekly counter resets.
+	nextWeek := time.Date(2026, 12, 28, 15, 0, 0, 0, time.Local)
+	if dec := m.EvaluateAt("192.168.1.60", "roblox.com", nextWeek); dec.Blocked {
+		t.Fatalf("expected weekly budget reset in new ISO week, got: %s", dec.Reason)
+	}
+
+	// Monthly-only budget: consume 120s across two days, blocked in same month, reset next month.
+	if dec := m.EvaluateAt("192.168.1.60", "videos.example", day1); dec.Blocked {
+		t.Fatalf("expected monthly allowed start")
+	}
+	if dec := m.EvaluateAt("192.168.1.60", "videos.example", day2); !dec.Blocked {
+		t.Fatalf("expected monthly blocked at 120/120s")
+	}
+	nextMonth := time.Date(2027, 1, 2, 12, 0, 0, 0, time.Local)
+	if dec := m.EvaluateAt("192.168.1.60", "videos.example", nextMonth); dec.Blocked {
+		t.Fatalf("expected monthly reset in new month, got: %s", dec.Reason)
+	}
+
+	// Combined daily + weekly: hit 120s daily on day1, day2 resets daily to 0 but keeps 120s weekly -> +60s hits weekly cap.
+	_ = m.EvaluateAt("192.168.1.60", "www.youtube.com", day1)
+	if dec := m.EvaluateAt("192.168.1.60", "www.youtube.com", day1.Add(1*time.Minute)); !dec.Blocked {
+		t.Fatalf("expected combo daily cap hit on day1")
+	}
+	if dec := m.EvaluateAt("192.168.1.60", "www.youtube.com", day2); !dec.Blocked {
+		t.Fatalf("expected combo weekly cap hit on day2")
+	}
+	// Bonus minutes lift the weekly cap for today.
+	_ = store.Update(func(c *config.Config) error {
+		c.Groups[0].TimeBudgets[2].BonusDate = day2.Format("2006-01-02")
+		c.Groups[0].TimeBudgets[2].BonusMinutes = 15
+		return nil
+	})
+	m.Rebuild()
+	if dec := m.EvaluateAt("192.168.1.60", "www.youtube.com", day2.Add(1*time.Minute)); dec.Blocked {
+		t.Fatalf("expected bonus minutes to unblock combo budget, got: %s", dec.Reason)
+	}
+}

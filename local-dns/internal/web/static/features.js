@@ -153,6 +153,7 @@
     { group: "Navigation", label: "Blocklisten", view: "blocklists" },
     { group: "Navigation", label: "Geräte & Gruppen", view: "devices" },
     { group: "Navigation", label: "Familie & Portal", view: "family" },
+    { group: "Navigation", label: "FRITZ!Box (TR-064)", view: "fritzbox" },
     { group: "Navigation", label: "Query-Log (Live)", view: "querylog" },
     { group: "Navigation", label: "Whitelist & Sperrlisten", view: "domains" },
     { group: "Navigation", label: "Lokale DNS-Einträge", view: "localrecords" },
@@ -1804,6 +1805,7 @@
     loadGroups();
     loadVouchers();
     window.addEventListener("localdns:vouchers-changed", loadVouchers);
+    window.addEventListener("localdns:bank-changed", loadGroups);
     document.querySelector('[data-view="family"]')?.addEventListener("click", () => {
       loadPending();
       loadVouchers();
@@ -1814,7 +1816,133 @@
       loadVouchers();
       renderTimeoutStatus();
     }, 10000);
+    mountChoresCard();
     mountFamilySuiteCard();
+  }
+
+  function mountChoresCard() {
+    const famHost = document.getElementById("family-view-grid") || document.getElementById("view-family");
+    if (!famHost || document.getElementById("family-chores-card")) return;
+    const card = document.createElement("article");
+    card.className = "card";
+    card.id = "family-chores-card";
+    card.innerHTML = [
+      '<div class="card-header"><h3>⭐ Aufgaben gegen Medienzeit (Sparkonto)</h3><span class="badge badge-muted" id="chore-pending-badge">0 offen</span></div>',
+      '<div id="chore-claims-list" class="muted" style="font-size:13px;margin-bottom:14px">Lade offene Meldungen…</div>',
+      '<div style="border-top:1px solid var(--border,#2a354d);padding-top:12px">',
+      '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">',
+      '    <strong style="font-size:13px">Aufgaben verwalten</strong>',
+      '    <button type="button" class="btn btn-sm btn-secondary" id="btn-chore-presets">Standard-Aufgaben laden</button>',
+      '  </div>',
+      '  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px">',
+      '    <select id="chore-icon" style="width:62px"><option>📚</option><option>🧹</option><option>🍽️</option><option>📖</option><option>🛏️</option><option>🐕</option><option>🗑️</option><option>⭐</option></select>',
+      '    <input type="text" id="chore-title" placeholder="z. B. Zimmer aufräumen" style="flex:1;min-width:150px">',
+      '    <input type="number" id="chore-minutes" min="5" max="120" value="15" style="width:76px" title="Bonusminuten fürs Sparkonto">',
+      '    <select id="chore-group" style="min-width:120px"><option value="">Alle Gruppen</option></select>',
+      '    <input type="number" id="chore-maxday" min="1" max="10" value="1" style="width:64px" title="Max. pro Tag">',
+      '    <button type="button" class="btn btn-sm btn-primary" id="btn-chore-add">+ Anlegen</button>',
+      '  </div>',
+      '  <div id="chore-tasks-list" class="muted" style="font-size:12.5px">Lade Aufgaben…</div>',
+      '</div>',
+    ].join("\n");
+    famHost.appendChild(card);
+
+    const loadChores = async () => {
+      try {
+        const d = await apiFetch("/api/chores");
+        const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+        const claims = Array.isArray(d.claims) ? d.claims : [];
+        const groups = Array.isArray(d.groups) ? d.groups : [];
+        const gSel = card.querySelector("#chore-group");
+        if (gSel) {
+          const prev = gSel.value;
+          gSel.innerHTML = '<option value="">Alle Gruppen</option>' + groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
+          if (prev) gSel.value = prev;
+        }
+        const openClaims = claims.filter((c) => c.status === "pending");
+        const badge = card.querySelector("#chore-pending-badge");
+        if (badge) {
+          badge.textContent = openClaims.length + " offen";
+          badge.className = openClaims.length ? "badge badge-warn" : "badge badge-muted";
+        }
+        const claimsEl = card.querySelector("#chore-claims-list");
+        if (claimsEl) {
+          if (!openClaims.length) {
+            claimsEl.innerHTML = '<span class="muted">Aktuell keine offenen Aufgaben-Meldungen.</span>';
+          } else {
+            claimsEl.innerHTML = openClaims.map((c) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--border,#2a354d)"><div><strong>${esc(c.task_icon || "⭐")} ${esc(c.task_title)}</strong> <span class="badge badge-ok">+${c.minutes}m</span> — ${esc(c.claimed_by || "")} (${esc(c.group_name || "")})</div><div style="display:flex;gap:6px"><button type="button" class="btn btn-sm btn-primary" data-chore-decide="${esc(c.id)}" data-chore-act="approve">✓ Bestätigen (+${c.minutes}m)</button><button type="button" class="btn btn-sm btn-danger" data-chore-decide="${esc(c.id)}" data-chore-act="deny">✕ Ablehnen</button></div></div>`).join("");
+            claimsEl.querySelectorAll("[data-chore-decide]").forEach((btn) => {
+              btn.addEventListener("click", async () => {
+                try {
+                  const res = await apiFetch("/api/chores/claims/" + encodeURIComponent(btn.dataset.choreDecide) + "/decide", { method: "POST", body: { action: btn.dataset.choreAct } });
+                  notify(res.message || "Aktualisiert", "success");
+                  loadChores();
+                  if (btn.dataset.choreAct === "approve") window.dispatchEvent(new Event("localdns:bank-changed"));
+                } catch (err) {
+                  notify("Fehler: " + err.message, "error");
+                }
+              });
+            });
+          }
+        }
+        const tasksEl = card.querySelector("#chore-tasks-list");
+        if (tasksEl) {
+          if (!tasks.length) {
+            tasksEl.innerHTML = '<span class="muted">Noch keine Aufgaben angelegt. Klicke auf „Standard-Aufgaben laden“ für einen schnellen Start.</span>';
+          } else {
+            const gMap = new Map(groups.map((g) => [g.id, g.name]));
+            tasksEl.innerHTML = tasks.map((t) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#2a354d)"><div><strong>${esc(t.icon || "⭐")} ${esc(t.title)}</strong> <span class="badge badge-ok">+${t.minutes} Min.</span> <span class="muted">${t.group_id ? esc(gMap.get(t.group_id) || t.group_id) : "Alle Gruppen"} · max. ${t.max_per_day || 1}×/Tag</span></div><button type="button" class="btn btn-sm btn-danger-ghost" data-chore-del="${esc(t.id)}" title="Löschen">&times;</button></div>`).join("");
+            tasksEl.querySelectorAll("[data-chore-del]").forEach((btn) => {
+              btn.addEventListener("click", async () => {
+                try {
+                  await apiFetch("/api/chores/" + encodeURIComponent(btn.dataset.choreDel), { method: "DELETE" });
+                  notify("Aufgabe gelöscht", "success");
+                  loadChores();
+                } catch (err) {
+                  notify("Fehler: " + err.message, "error");
+                }
+              });
+            });
+          }
+        }
+      } catch (_) {}
+    };
+
+    card.querySelector("#btn-chore-presets")?.addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/chores/presets", { method: "POST" });
+        notify(`${res.added || 0} Standard-Aufgabe(n) hinzugefügt`, "success");
+        loadChores();
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+    card.querySelector("#btn-chore-add")?.addEventListener("click", async () => {
+      const title = (card.querySelector("#chore-title")?.value || "").trim();
+      if (!title) return notify("Bitte Titel eingeben", "error");
+      try {
+        await apiFetch("/api/chores", {
+          method: "POST",
+          body: {
+            icon: card.querySelector("#chore-icon")?.value || "⭐",
+            title,
+            minutes: parseInt(card.querySelector("#chore-minutes")?.value, 10) || 15,
+            group_id: card.querySelector("#chore-group")?.value || "",
+            max_per_day: parseInt(card.querySelector("#chore-maxday")?.value, 10) || 1,
+            enabled: true,
+          },
+        });
+        card.querySelector("#chore-title").value = "";
+        notify("Aufgabe angelegt", "success");
+        loadChores();
+      } catch (err) {
+        notify("Fehler: " + err.message, "error");
+      }
+    });
+
+    loadChores();
+    document.querySelector('[data-view="family"]')?.addEventListener("click", loadChores);
+    setInterval(loadChores, 10000);
   }
 
   function mountFamilySuiteCard() {

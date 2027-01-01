@@ -22,6 +22,8 @@ Das Frontend unter `static/` wird über `//go:embed` direkt in die Go-Binary ein
 - **`diagnostics.go`** (~286 Z.) — `/api/diagnostics/dns` (dig-Style Lookup) & `/api/diagnostics/reachability` (443/853 Self-Check).
 - **`hetzner_dns.go`** (~158 Z.) — `/api/hetzner-dns/*` (Config mit Auto-Fallback auf TLS/DynDNS-Token, Zonen- & Record-CRUD).
 - **`mikrotik.go`** (~95 Z.) — `/api/mikrotik` & `/api/mikrotik/sync` für RouterOS v7 DHCP-/DNS-Sync.
+- **`fritzbox.go`** — `/api/fritzbox`, `/api/fritzbox/sync` & `/api/fritzbox/wan-access` für TR-064 Host-Sync & WAN-Sperre.
+- **`chores.go`** — `/api/chores`, `/api/chores/presets`, `/api/chores/claim` (LAN-Kinder-Portal) & `/api/chores/claims/{id}/decide` (Sparkonto-Gutschrift, First-Decider-Wins).
 - **`tls_certs.go`** (~310 Z.) — `/api/tls/certificates` CRUD, `/obtain` & `/default` für die einheitliche Zertifikatsverwaltung sowie `buildCertOptions` für HTTPS-/Deploy-Dropdowns.
 - **`systemlog.go`** (~68 Z.) — `/api/logs`, `/api/logs/download` & `/api/logs/clear` für den System-Log-Viewer.
 - **`query_features.go`** (~400 Z.) — `/api/temp-allows*` (temporäre Freigaben), `/api/clients/stats` (Geräte-Detailansicht), Query-Filter-Parser & `/api/queries/stream` (SSE-Live-Stream mit `ResponseController`-Deadlines, Per-IP-Limit & Reset bei Reload/Shutdown).
@@ -67,6 +69,7 @@ Das Frontend unter `static/` wird über `//go:embed` direkt in die Go-Binary ein
 | Multi-Site Cluster Sync | `1196–1500` | `#view-cluster` |
 | Hetzner DNS Manager | `1501–1655` | `#view-hetznerdns` |
 | MikroTik RouterOS v7 | `1656–1800` | `#view-mikrotik` |
+| FRITZ!Box (TR-064) | nach `#view-mikrotik` | `#view-fritzbox` |
 | Diagnose-Center | `1801–1895` | `#view-diagnostics` |
 | System-Log | `1896–1950` | `#view-systemlog` (inkl. Config-Audit-Log) |
 | Updates (zentral für Server & Cluster) | — | `#view-updates` |

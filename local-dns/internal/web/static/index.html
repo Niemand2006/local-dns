@@ -94,6 +94,13 @@
           <span>MikroTik</span>
           <span class="nav-badge" id="nav-mikrotik-badge">Aus</span>
         </button>
+        <button class="nav-item" data-view="fritzbox">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="8" rx="2"/><path d="M7 11V6"/><path d="M17 11V6"/><circle cx="8" cy="15" r="1"/><circle cx="12" cy="15" r="1"/><circle cx="16" cy="15" r="1"/>
+          </svg>
+          <span>FRITZ!Box</span>
+          <span class="nav-badge" id="nav-fritzbox-badge">Aus</span>
+        </button>
         <button class="nav-item" data-view="certificates">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
@@ -2077,6 +2084,123 @@
                 </thead>
                 <tbody id="mt-neighbors-tbody">
                   <tr><td colspan="5" class="empty-state">Noch keine LLDP/MNDP-Nachbarn erkannt.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW: FRITZ!Box (TR-064 Sync & Harte Auszeit) -->
+        <section class="view" id="view-fritzbox">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>FRITZ!Box Integration (TR-064)</h2>
+                <p class="muted" style="margin:4px 0 0">Synchronisiert Gerätenamen, IPs, MACs &amp; Gastnetz automatisch — optional inkl. echter Router-WAN-Sperre bei Familien-Auszeit.</p>
+              </div>
+              <span class="badge badge-type" id="fb-status-badge">Deaktiviert</span>
+            </div>
+            <form id="fb-config-form" class="form-grid">
+              <div class="field field-wide">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="fb-enabled">
+                  <span><strong>FRITZ!Box TR-064 Sync aktivieren</strong></span>
+                </label>
+              </div>
+              <div class="field">
+                <label for="fb-host">FRITZ!Box Adresse / URL</label>
+                <input type="text" id="fb-host" value="fritz.box" placeholder="fritz.box oder 192.168.178.1">
+              </div>
+              <div class="field">
+                <label for="fb-username">Benutzername</label>
+                <input type="text" id="fb-username" autocomplete="off" placeholder="z. B. localdns">
+              </div>
+              <div class="field">
+                <label for="fb-password">Passwort <span class="muted" id="fb-pw-hint"></span></label>
+                <input type="password" id="fb-password" autocomplete="new-password" placeholder="Leer lassen = beibehalten">
+              </div>
+              <div class="field">
+                <label for="fb-interval">Sync-Intervall (Sekunden)</label>
+                <input type="number" id="fb-interval" min="10" max="3600" value="60">
+              </div>
+              <div class="field">
+                <label for="fb-domain-suffix">Lokale Domain-Endung (optional)</label>
+                <input type="text" id="fb-domain-suffix" placeholder="z. B. fritz.box oder lan">
+              </div>
+              <div class="field field-wide" style="display:grid;gap:8px">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="fb-use-https" checked>
+                  <span>HTTPS verwenden (Port 49443 empfohlen; aus = HTTP Port 49000)</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="fb-insecure" checked>
+                  <span>Selbstsigniertes LAN-Zertifikat der FRITZ!Box akzeptieren</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="fb-register-dns" checked>
+                  <span>Gerätenamen als lokale A- &amp; PTR-DNS-Einträge auflösen</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="fb-include-inactive" checked>
+                  <span>Auch aktuell inaktive (offline) bekannte Geräte importieren</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="fb-hard-timeout">
+                  <span><strong>Harte Auszeit aktivieren</strong> — bei Familien-Auszeit wird dem Gerät per TR-064 (<code>DisallowWANAccessByIP</code>) sofort der Internetzugang am Router gesperrt (stoppt laufende Streams &amp; Spiele!)</span>
+                </label>
+              </div>
+              <div class="field field-wide" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                <button type="submit" class="btn btn-primary" id="btn-fb-save">Speichern</button>
+                <button type="button" class="btn btn-secondary" id="btn-fb-sync">Jetzt synchronisieren</button>
+                <span class="muted" id="fb-last-sync">—</span>
+              </div>
+              <div class="field field-wide">
+                <details style="border:1px solid var(--border);border-radius:10px;padding:10px 14px">
+                  <summary style="cursor:pointer;font-weight:600;font-size:13px">FRITZ!Box Einrichtungshilfe (TR-064)</summary>
+                  <div style="margin-top:8px;font-size:13px;line-height:1.55" class="muted">
+                    1. In der FRITZ!Box unter <strong>Heimnetz → Netzwerk → Netzwerkeinstellungen → Zugriff für Programme</strong> die Option <em>„Zugriff für Anwendungen zulassen“</em> aktivieren.<br>
+                    2. Unter <strong>System → FRITZ!Box-Benutzer</strong> einen Benutzer (z. B. <code>localdns</code>) mit dem Recht <em>„FRITZ!Box Einstellungen“</em> anlegen.<br>
+                    3. Für automatische Geräte-Erkennung unter <strong>Heimnetz → Netzwerk → Netzwerkeinstellungen → IPv4-Einstellungen</strong> die IP dieses LocalDNS-Servers als <em>Lokaler DNS-Server</em> eintragen.
+                  </div>
+                </details>
+              </div>
+            </form>
+            <div id="fb-error-banner" class="login-error hidden" style="margin-top:12px"></div>
+          </article>
+
+          <div class="kpi-grid" style="margin:14px 0">
+            <div class="kpi-card"><div class="kpi-label">Geräte gesamt</div><div class="kpi-value" id="fb-kpi-total">0</div></div>
+            <div class="kpi-card"><div class="kpi-label">Aktiv (Online)</div><div class="kpi-value" id="fb-kpi-active">0</div></div>
+            <div class="kpi-card"><div class="kpi-label">Gastnetz</div><div class="kpi-value" id="fb-kpi-guest">0</div></div>
+            <div class="kpi-card"><div class="kpi-label">WAN gesperrt</div><div class="kpi-value" id="fb-kpi-blocked">0</div></div>
+          </div>
+
+          <article class="card table-card">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px">
+              <h2>Erkannte FRITZ!Box-Geräte</h2>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <input type="search" id="fb-search" placeholder="Name, IP oder MAC filtern…" style="min-width:200px">
+                <div class="pill-group" id="fb-filter-pills">
+                  <button type="button" class="pill active" data-fb-filter="all">Alle</button>
+                  <button type="button" class="pill" data-fb-filter="active">Aktiv</button>
+                  <button type="button" class="pill" data-fb-filter="guest">Gastnetz</button>
+                </div>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Gerät</th>
+                    <th>IP-Adresse</th>
+                    <th>MAC / Hersteller</th>
+                    <th>Status</th>
+                    <th>Gruppe zuweisen</th>
+                    <th class="col-right">WAN</th>
+                  </tr>
+                </thead>
+                <tbody id="fb-hosts-tbody">
+                  <tr><td colspan="6" class="empty-state">Noch keine FRITZ!Box-Daten geladen.</td></tr>
                 </tbody>
               </table>
             </div>

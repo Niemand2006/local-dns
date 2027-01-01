@@ -34,6 +34,7 @@ func isRoleAllowed(role, method, path string) bool {
 		for _, prefix := range []string{
 			"/api/unlock/",
 			"/api/vouchers",
+			"/api/chores",
 			"/api/holiday-mode",
 			"/api/reports/family",
 			"/api/temp-allows",

@@ -25,6 +25,7 @@ import (
 	"local-dns/internal/devices"
 	"local-dns/internal/dnsserver"
 	"local-dns/internal/dyndns"
+	"local-dns/internal/fritzbox"
 	"local-dns/internal/hetznerdns"
 	"local-dns/internal/mikrotik"
 	"local-dns/internal/mqtt"
@@ -56,6 +57,7 @@ type Server struct {
 	dyndns      *dyndns.Updater
 	hetznerDNS  *hetznerdns.Client
 	mikrotik    *mikrotik.Manager
+	fritzbox    *fritzbox.Manager
 	cluster     *cluster.Manager
 	querylog    *querylog.Log
 	appLog      *applog.Buffer
@@ -260,6 +262,16 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/vouchers/redeem", s.handleRedeemVoucher)
 	mux.HandleFunc("POST /api/groups/{id}/bank", s.handleUpdateGroupBank)
 	mux.HandleFunc("POST /api/bank/redeem", s.handleRedeemBank)
+	mux.HandleFunc("GET /api/chores", s.handleGetChores)
+	mux.HandleFunc("POST /api/chores", s.handleUpsertChore)
+	mux.HandleFunc("DELETE /api/chores/{id}", s.handleDeleteChore)
+	mux.HandleFunc("POST /api/chores/presets", s.handleSeedChorePresets)
+	mux.HandleFunc("POST /api/chores/claim", s.handleClaimChore)
+	mux.HandleFunc("POST /api/chores/claims/{id}/decide", s.handleDecideChoreClaim)
+	mux.HandleFunc("GET /api/fritzbox", s.handleGetFritzBox)
+	mux.HandleFunc("PUT /api/fritzbox", s.handleUpdateFritzBox)
+	mux.HandleFunc("POST /api/fritzbox/sync", s.handleSyncFritzBoxNow)
+	mux.HandleFunc("POST /api/fritzbox/wan-access", s.handleFritzBoxWANAccess)
 	mux.HandleFunc("GET /api/vouchers/templates", s.handleGetVoucherTemplates)
 	mux.HandleFunc("POST /api/vouchers/templates", s.handleCreateVoucherTemplate)
 	mux.HandleFunc("DELETE /api/vouchers/templates/{id}", s.handleDeleteVoucherTemplate)

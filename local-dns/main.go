@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/miekg/dns"
+
 	"local-dns/internal/applog"
 	"local-dns/internal/blocklist"
 	"local-dns/internal/cluster"
@@ -19,6 +21,7 @@ import (
 	"local-dns/internal/devices"
 	"local-dns/internal/dnsserver"
 	"local-dns/internal/dyndns"
+	"local-dns/internal/fritzbox"
 	"local-dns/internal/mikrotik"
 	"local-dns/internal/mqtt"
 	"local-dns/internal/notify"
@@ -130,8 +133,28 @@ func main() {
 		}
 		devManager.MergeExternalHosts(ext)
 	})
-	dnsSrv.SetDynamicResolver(mtMgr.ResolveDNS)
+	fbMgr := fritzbox.New(store)
+	fbMgr.SetNotifier(notifier)
+	fbMgr.SetOnSynced(func(hosts []fritzbox.HostMapping) {
+		ext := make([]devices.ExternalHost, 0, len(hosts))
+		for _, h := range hosts {
+			ext = append(ext, devices.ExternalHost{
+				IP:       h.IP,
+				MAC:      h.MAC,
+				Hostname: h.Hostname,
+			})
+		}
+		devManager.MergeExternalHosts(ext)
+	})
+	dnsSrv.SetDynamicResolver(func(r *dns.Msg, q dns.Question, domain string) (*dns.Msg, string, string, bool) {
+		if resp, reason, src, ok := mtMgr.ResolveDNS(r, q, domain); ok {
+			return resp, reason, src, true
+		}
+		return fbMgr.ResolveDNS(r, q, domain)
+	})
 	mtMgr.Start(rootCtx)
+	fbMgr.Start(rootCtx)
+	store.AddOnChange(fbMgr.NotifyConfigChanged)
 	tlsMgr := tlsmanager.New(store)
 	tlsMgr.SetNotifier(notifier)
 	tlsMgr.Start(rootCtx)
@@ -323,6 +346,7 @@ func main() {
 	}()
 	webSrv.SetDynDNS(dynUpdater)
 	webSrv.SetMikroTik(mtMgr)
+	webSrv.SetFritzBox(fbMgr)
 	webSrv.SetCluster(clusterMgr)
 	clusterMgr.Start(rootCtx)
 	clusterMgr.StartHealthMonitor(rootCtx)

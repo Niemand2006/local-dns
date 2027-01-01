@@ -290,6 +290,11 @@ a.link{color:#94a3b8;text-decoration:none;font-size:12.5px;border:1px solid #334
 </section>
 
 <section class="card">
+  <div class="hdr"><h2>⭐ Aufgaben fürs Sparkonto</h2><span class="badge" id="cCount">0 offen</span></div>
+  <div id="cList" class="muted">Lade…</div>
+</section>
+
+<section class="card">
   <h2>Schnellsteuerung für Gruppe</h2>
   <div class="row" style="margin-bottom:10px"><select id="grpSel" style="flex:1"></select></div>
   <div class="muted" style="margin-bottom:6px">Auszeit (sperrt sofort):</div>
@@ -313,12 +318,14 @@ a.link{color:#94a3b8;text-decoration:none;font-size:12.5px;border:1px solid #334
     <button class="bad" data-hol="0" data-hl="">Aus</button>
   </div>
   <div class="muted" style="margin-bottom:6px">🏦 Medienzeit-Sparkonto:</div>
-  <div class="row">
+  <div class="row" style="margin-bottom:10px">
     <span class="badge ok" id="bankBal">0 / 240 Min.</span>
     <button class="ok" data-bd="15">+15m</button>
     <button class="ok" data-bd="30">+30m</button>
     <button class="sec" data-bd="-15">-15m</button>
   </div>
+  <div class="muted" style="margin-bottom:6px">⏱ Zeitkontingente (Tag / Woche / Monat):</div>
+  <div id="pBudgets" class="muted">Lade…</div>
 </section>
 
 <section class="card">
@@ -344,6 +351,50 @@ const esc=(s)=>String(s||"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">
 function toast(m,err){const t=document.getElementById("toast");t.textContent=m;t.style.background=err?"#f43f5e":"#10b981";t.style.color=err?"#fff":"#052e1e";t.style.display="block";setTimeout(()=>t.style.display="none",2600);}
 async function api(u,o){const r=await fetch(u,Object.assign({headers:H},o||{}));const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d;}
 let groupsCache=[];
+let budgetsCache=[];
+function renderBudgetsSummary(){
+  const el=document.getElementById("pBudgets");if(!el)return;
+  const gid=document.getElementById("grpSel").value;
+  const list=budgetsCache.filter((b)=>b.group_id===gid&&b.enabled);
+  if(!list.length){el.textContent="Keine aktiven Zeitbudgets.";return;}
+  el.innerHTML=list.map((b)=>{
+    const parts=[];
+    if(b.daily_minutes>0)parts.push("Tag: "+b.used_minutes+"/"+(b.daily_minutes+(b.bonus_minutes||0))+"m");
+    if(b.weekly_minutes>0)parts.push("Woche: "+b.week_used_minutes+"/"+b.week_limit_minutes+"m (noch "+b.week_remaining_minutes+"m)");
+    if(b.monthly_minutes>0)parts.push("Monat: "+b.month_used_minutes+"/"+b.month_limit_minutes+"m (noch "+b.month_remaining_minutes+"m)");
+    const cls=b.exhausted?"warn":"ok";
+    return "<div class='item'><div class='hdr'><strong>"+esc(b.name)+"</strong><button class='ok' data-bb='"+esc(b.budget_id)+"' data-bg='"+esc(b.group_id)+"'>+15m</button></div><div class='muted'><span class='badge "+cls+"'>"+esc(parts.join(" · "))+"</span></div></div>";
+  }).join("");
+  el.querySelectorAll("[data-bb]").forEach((btn)=>btn.addEventListener("click",async()=>{
+    try{await api("/api/groups/"+encodeURIComponent(btn.dataset.bg)+"/budgets/"+encodeURIComponent(btn.dataset.bb)+"/bonus",{method:"POST",body:JSON.stringify({minutes:15})});toast("+15 Min. Bonus ✓");loadBudgets();}catch(e){toast(e.message,true);}
+  }));
+}
+async function loadBudgets(){
+  try{const d=await api("/api/groups/budgets");budgetsCache=d.budgets||[];renderBudgetsSummary();}catch(_){}
+}
+async function loadChoreClaims(){
+  try{
+    const d=await api("/api/chores");
+    const open=(d.claims||[]).filter((c)=>c.status==="pending");
+    const badge=document.getElementById("cCount");
+    badge.textContent=open.length+" offen";
+    badge.className="badge "+(open.length?"warn":"");
+    const el=document.getElementById("cList");
+    if(!open.length){el.textContent="Keine offenen Aufgaben-Meldungen.";return;}
+    el.innerHTML=open.map((c)=>"<div class='item'><div><strong>"+esc(c.task_icon||"⭐")+" "+esc(c.task_title)+"</strong> <span class='badge ok'>+"+(c.minutes||0)+" Min.</span><div class='muted'>"+esc(c.claimed_by||"")+" · Gruppe „"+esc(c.group_name||"")+"“</div></div><div class='row'><button class='ok' data-cc='"+esc(c.id)+"' data-ca='approve'>✓ Bestätigen</button><button class='bad' data-cc='"+esc(c.id)+"' data-ca='deny'>✕ Ablehnen</button></div></div>").join("");
+    el.querySelectorAll("[data-cc]").forEach((btn)=>btn.addEventListener("click",async()=>{
+      try{
+        const res=await api("/api/chores/claims/"+encodeURIComponent(btn.dataset.cc)+"/decide",{method:"POST",body:JSON.stringify({action:btn.dataset.ca})});
+        toast(res.message||"Gespeichert");
+        loadChoreClaims();
+        if(btn.dataset.ca==="approve"){
+          const g=groupsCache.find((x)=>x.id===(res.claim&&res.claim.group_id));
+          if(g&&typeof res.bank_minutes==="number"){g.bank_minutes=res.bank_minutes;g.bank_max_minutes=res.bank_max_minutes;renderBankStatus();}
+        }
+      }catch(e){toast(e.message,true);}
+    }));
+  }catch(_){}
+}
 function renderToStatus(){
   const el=document.getElementById("toStatus");if(!el)return;
   const gid=document.getElementById("grpSel").value;
@@ -383,9 +434,9 @@ async function load(){
     renderToStatus();
     renderBankStatus();
   }catch(_){}
-  loadPending();loadVouchers();loadProfiles();
+  loadPending();loadChoreClaims();loadBudgets();loadVouchers();loadProfiles();
 }
-document.getElementById("grpSel").addEventListener("change",()=>{renderToStatus();renderBankStatus();});
+document.getElementById("grpSel").addEventListener("change",()=>{renderToStatus();renderBankStatus();renderBudgetsSummary();});
 async function loadPending(){
   try{
     const d=await api("/api/unlock/pending");
@@ -465,7 +516,7 @@ document.querySelectorAll("[data-hol]").forEach((b)=>b.addEventListener("click",
 document.getElementById("vBtn").addEventListener("click",async()=>{
   try{const res=await api("/api/vouchers",{method:"POST",body:JSON.stringify({kind:"service_allow",service_id:document.getElementById("vSvc").value,minutes:parseInt(document.getElementById("vMin").value,10)})});toast("Code: "+(res.voucher?.code||""));loadVouchers();}catch(e){toast(e.message,true);}
 });
-load();setInterval(()=>{loadPending();loadVouchers();renderToStatus();},8000);
+load();setInterval(()=>{loadPending();loadChoreClaims();loadBudgets();loadVouchers();renderToStatus();},8000);
 </script></body></html>`))
 }
 

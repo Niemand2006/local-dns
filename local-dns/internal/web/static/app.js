@@ -84,6 +84,7 @@
     localrecords: "Lokale DNS-Einträge",
     hetznerdns: "Hetzner DNS (API)",
     mikrotik: "MikroTik (RouterOS v7)",
+    fritzbox: "FRITZ!Box (TR-064)",
     certificates: "Zertifikate",
     remote: "Unterwegs & DynDNS",
     cluster: "Cluster (Multi-Site)",
@@ -278,6 +279,7 @@
     if (view === "updates") loadUpdater();
     if (view === "hetznerdns") loadHetznerDNS();
     if (view === "mikrotik") loadMikroTik();
+    if (view === "fritzbox") loadFritzBox();
     if (view === "certificates") {
       loadTLS();
       loadManagedCerts();
@@ -1309,6 +1311,13 @@
                 const scopeParts = [...svcNames, ...(b.custom_domains || [])];
                 const scopeLabel = scopeParts.length ? scopeParts.join(", ") : "—";
                 const bonusBadge = b.bonus_minutes > 0 ? `<span class="badge badge-allowed">+${b.bonus_minutes}m Bonus</span>` : "";
+                const periodLabels = [];
+                if (b.daily_minutes > 0) periodLabels.push(`Tag: ${b.active_period === "day" ? b.used_minutes : "—"}/${b.daily_minutes + (b.bonus_minutes || 0)}m`);
+                if (b.weekly_minutes > 0) periodLabels.push(`Woche: ${b.week_used_minutes}/${b.week_limit_minutes}m`);
+                if (b.monthly_minutes > 0) periodLabels.push(`Monat: ${b.month_used_minutes}/${b.month_limit_minutes}m`);
+                const periodBadge = periodLabels.length > 1 || b.weekly_minutes > 0 || b.monthly_minutes > 0
+                  ? `<span class="badge badge-type">${escapeHtml(periodLabels.join(" · "))}</span>`
+                  : "";
                 const statusBadge = !b.enabled
                   ? `<span class="badge badge-type">Pausiert</span>`
                   : b.exhausted
@@ -1322,6 +1331,7 @@
                       <span class="budget-title">${escapeHtml(b.name)}</span>
                       ${statusBadge}
                       ${bonusBadge}
+                      ${periodBadge}
                       <span class="muted" style="margin-left:auto;font-variant-numeric:tabular-nums"><strong>${b.used_minutes}</strong> / ${b.limit_minutes} Min.</span>
                     </div>
                     <div class="budget-bar"><div class="budget-bar-fill ${fillClass}" style="width:${pct}%"></div></div>
@@ -1437,7 +1447,7 @@
 
             <div class="group-budgets-box" data-budgets-box="${escapeHtml(grp.id)}">
               <div class="group-budgets-head">
-                <strong>Tageskontingente (Zeitbudgets)</strong>
+                <strong>Zeitkontingente (Tag / Woche / Monat)</strong>
                 <button type="button" class="btn btn-sm btn-ghost" data-budget-add-toggle="${escapeHtml(grp.id)}">+ Zeitbudget</button>
               </div>
               ${budgetRowsHtml}
@@ -1448,8 +1458,16 @@
                     <input type="text" data-budget-name="${escapeHtml(grp.id)}" placeholder="z. B. YouTube &amp; TikTok">
                   </div>
                   <div class="field">
-                    <label>Limit (Min./Tag)</label>
-                    <input type="number" min="1" max="1440" value="60" data-budget-mins="${escapeHtml(grp.id)}">
+                    <label>Tag (Min., 0 = aus)</label>
+                    <input type="number" min="0" max="1440" value="60" data-budget-mins="${escapeHtml(grp.id)}">
+                  </div>
+                  <div class="field">
+                    <label>Woche (Min., optional)</label>
+                    <input type="number" min="0" max="10080" value="0" data-budget-week-mins="${escapeHtml(grp.id)}">
+                  </div>
+                  <div class="field">
+                    <label>Monat (Min., optional)</label>
+                    <input type="number" min="0" max="44640" value="0" data-budget-month-mins="${escapeHtml(grp.id)}">
                   </div>
                 </div>
                 <div class="field">
@@ -5244,15 +5262,23 @@
         if (!grp) return;
         const nameEl = groupsGrid.querySelector(`[data-budget-name="${CSS.escape(gid)}"]`);
         const minsEl = groupsGrid.querySelector(`[data-budget-mins="${CSS.escape(gid)}"]`);
+        const weekEl = groupsGrid.querySelector(`[data-budget-week-mins="${CSS.escape(gid)}"]`);
+        const monthEl = groupsGrid.querySelector(`[data-budget-month-mins="${CSS.escape(gid)}"]`);
         const domEl = groupsGrid.querySelector(`[data-budget-domains="${CSS.escape(gid)}"]`);
         const notifyEl = groupsGrid.querySelector(`[data-budget-notify="${CSS.escape(gid)}"]`);
         const selectedSvcs = Array.from(
           groupsGrid.querySelectorAll(`[data-budget-add-form="${CSS.escape(gid)}"] [data-budget-svc-pick].blocked`)
         ).map((b) => b.dataset.budgetSvcPick);
         const customDomains = parseDomainInput(domEl ? domEl.value : "");
-        const dailyMinutes = parseInt(minsEl ? minsEl.value : "60", 10) || 60;
+        const dailyMinutes = Math.max(0, parseInt(minsEl ? minsEl.value : "0", 10) || 0);
+        const weeklyMinutes = Math.max(0, parseInt(weekEl ? weekEl.value : "0", 10) || 0);
+        const monthlyMinutes = Math.max(0, parseInt(monthEl ? monthEl.value : "0", 10) || 0);
         if (!selectedSvcs.length && !customDomains.length) {
           toast("Bitte mindestens einen Dienst oder eine Domain für das Zeitbudget auswählen.", "error");
+          return;
+        }
+        if (dailyMinutes === 0 && weeklyMinutes === 0 && monthlyMinutes === 0) {
+          toast("Bitte mindestens ein Tages-, Wochen- oder Monatslimit (> 0 Min.) angeben.", "error");
           return;
         }
         const nextBudgets = [...(grp.time_budgets || [])];
@@ -5262,6 +5288,8 @@
           services: selectedSvcs,
           custom_domains: customDomains,
           daily_minutes: dailyMinutes,
+          weekly_minutes: weeklyMinutes,
+          monthly_minutes: monthlyMinutes,
           enabled: true,
           notify_on_exhausted: Boolean(notifyEl && notifyEl.checked),
         });
@@ -8148,6 +8176,212 @@
         loadSystemLogs();
       }
     }, 3000);
+  }
+
+  // --- FRITZ!Box TR-064 Sync & Hard Timeout ---
+  const fbState = { hosts: [], groups: [], devices: [], filter: "all", search: "", bound: false };
+
+  function updateFritzBoxBadge(cfg, st) {
+    const b = document.getElementById("nav-fritzbox-badge");
+    if (!b) return;
+    if (!cfg || !cfg.enabled) { b.textContent = "Aus"; return; }
+    b.textContent = String((st && st.host_count) || 0);
+  }
+
+  function renderFritzBoxHosts() {
+    const tbody = document.getElementById("fb-hosts-tbody");
+    if (!tbody) return;
+    const q = (fbState.search || "").toLowerCase();
+    const list = (fbState.hosts || []).filter((h) => {
+      if (fbState.filter === "active" && !h.active) return false;
+      if (fbState.filter === "guest" && !h.guest) return false;
+      if (q) {
+        const hay = `${h.display_name || ""} ${h.host_name || ""} ${h.ip || ""} ${h.mac || ""} ${h.vendor || ""} ${h.device_hint || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Keine passenden FRITZ!Box-Geräte gefunden.</td></tr>';
+      return;
+    }
+    const devByMAC = new Map((fbState.devices || []).map((d) => [String(d.mac || "").toLowerCase(), d]));
+    tbody.innerHTML = list.map((h) => {
+      const macKey = String(h.mac || "").toLowerCase();
+      const dev = devByMAC.get(macKey);
+      const assignedGid = dev && dev.group_ids && dev.group_ids[0] ? dev.group_ids[0] : "";
+      const grpOpts = ['<option value="">— Keine Gruppe —</option>'].concat(
+        (fbState.groups || []).map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === assignedGid ? "selected" : ""}>${escapeHtml(g.name)}</option>`)
+      ).join("");
+      const badges = [];
+      badges.push(h.active ? '<span class="badge badge-allowed">Online</span>' : '<span class="badge badge-type">Offline</span>');
+      if (h.guest) badges.push('<span class="badge badge-local">Gast</span>');
+      if (h.random_mac) badges.push('<span class="badge badge-blocked" title="Private/Zufällige MAC-Adresse erkannt">Zufalls-MAC</span>');
+      if (h.managed_block) badges.push('<span class="badge badge-blocked">Auszeit (WAN)</span>');
+      else if (h.wan_blocked) badges.push('<span class="badge badge-blocked">WAN gesperrt</span>');
+      const hint = h.device_hint ? ` · <span class="muted">${escapeHtml(h.device_hint)}</span>` : "";
+      const wanBtn = h.ip ? `<button type="button" class="btn btn-sm ${h.wan_blocked ? "btn-primary" : "btn-danger-ghost"}" data-fb-wan-ip="${escapeHtml(h.ip)}" data-fb-wan-dis="${h.wan_blocked ? "0" : "1"}">${h.wan_blocked ? "Freigeben" : "Sperren"}</button>` : "—";
+      const grpCtrl = h.mac ? `<div style="display:flex;gap:6px;align-items:center"><select data-fb-grp-sel="${escapeHtml(h.mac)}" style="min-width:120px">${grpOpts}</select><button type="button" class="btn btn-sm btn-ghost" data-fb-grp-save="${escapeHtml(h.mac)}" data-fb-dev-name="${escapeHtml(h.display_name || h.host_name || h.ip || h.mac)}" data-fb-dev-ip="${escapeHtml(h.ip || "")}">✓</button></div>` : "—";
+      return `<tr>
+        <td><strong>${escapeHtml(h.display_name || h.ip || "—")}</strong>${hint}${h.fqdn ? `<div class="muted" style="font-size:11px">${escapeHtml(h.fqdn)}</div>` : ""}</td>
+        <td class="mono">${escapeHtml(h.ip || "—")}</td>
+        <td class="mono" style="font-size:12px">${escapeHtml(h.mac || "—")}${h.vendor ? `<div class="muted">${escapeHtml(h.vendor)}</div>` : ""}</td>
+        <td><div style="display:flex;gap:4px;flex-wrap:wrap">${badges.join("")}</div></td>
+        <td>${grpCtrl}</td>
+        <td class="col-right">${wanBtn}</td>
+      </tr>`;
+    }).join("");
+  }
+
+  function applyFritzBoxData(data) {
+    const cfg = data.config || {};
+    const st = data.status || {};
+    fbState.hosts = st.hosts || [];
+    fbState.groups = data.groups || [];
+    fbState.devices = data.devices || [];
+
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    setChk("fb-enabled", cfg.enabled);
+    setVal("fb-host", cfg.host || "fritz.box");
+    setVal("fb-username", cfg.username || "");
+    setVal("fb-password", "");
+    setVal("fb-interval", cfg.interval_seconds || 60);
+    setVal("fb-domain-suffix", cfg.domain_suffix || "");
+    setChk("fb-use-https", cfg.use_https !== false);
+    setChk("fb-insecure", cfg.insecure_skip_verify !== false);
+    setChk("fb-register-dns", cfg.register_dns !== false);
+    setChk("fb-include-inactive", cfg.include_inactive !== false);
+    setChk("fb-hard-timeout", cfg.hard_timeout_enabled);
+
+    const hint = document.getElementById("fb-pw-hint");
+    if (hint) hint.textContent = data.has_password ? "(gespeichert)" : "(nicht gesetzt)";
+    const badge = document.getElementById("fb-status-badge");
+    if (badge) {
+      if (!cfg.enabled) { badge.className = "badge badge-type"; badge.textContent = "Deaktiviert"; }
+      else if (st.last_error) { badge.className = "badge badge-blocked"; badge.textContent = "Fehler"; }
+      else { badge.className = "badge badge-allowed"; badge.textContent = cfg.hard_timeout_enabled ? "Aktiv · Harte Auszeit" : "Aktiv"; }
+    }
+    const errEl = document.getElementById("fb-error-banner");
+    if (errEl) {
+      const msg = data.error || st.last_error || "";
+      errEl.textContent = msg;
+      errEl.classList.toggle("hidden", !msg);
+    }
+    const ls = document.getElementById("fb-last-sync");
+    if (ls) ls.textContent = st.last_success ? `Letzter Sync: ${new Date(st.last_success).toLocaleTimeString("de-DE")}` : "Noch nicht synchronisiert";
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+    setTxt("fb-kpi-total", st.host_count || 0);
+    setTxt("fb-kpi-active", st.active_count || 0);
+    setTxt("fb-kpi-guest", st.guest_count || 0);
+    setTxt("fb-kpi-blocked", st.wan_blocked_count || 0);
+    updateFritzBoxBadge(cfg, st);
+    renderFritzBoxHosts();
+  }
+
+  function bindFritzBoxEvents() {
+    if (fbState.bound) return;
+    fbState.bound = true;
+    document.getElementById("fb-config-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const body = {
+          enabled: document.getElementById("fb-enabled").checked,
+          host: document.getElementById("fb-host").value.trim(),
+          username: document.getElementById("fb-username").value.trim(),
+          password: document.getElementById("fb-password").value,
+          interval_seconds: parseInt(document.getElementById("fb-interval").value, 10) || 60,
+          domain_suffix: document.getElementById("fb-domain-suffix").value.trim(),
+          use_https: document.getElementById("fb-use-https").checked,
+          insecure_skip_verify: document.getElementById("fb-insecure").checked,
+          register_dns: document.getElementById("fb-register-dns").checked,
+          include_inactive: document.getElementById("fb-include-inactive").checked,
+          hard_timeout_enabled: document.getElementById("fb-hard-timeout").checked,
+        };
+        const data = await api("/api/fritzbox", { method: "PUT", body: JSON.stringify(body) });
+        applyFritzBoxData(data);
+        toast("FRITZ!Box-Einstellungen gespeichert", "success");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+    document.getElementById("btn-fb-sync")?.addEventListener("click", async () => {
+      const btn = document.getElementById("btn-fb-sync");
+      if (btn) btn.disabled = true;
+      try {
+        const data = await api("/api/fritzbox/sync", { method: "POST" });
+        applyFritzBoxData(data);
+        toast(`FRITZ!Box synchronisiert (${data.status?.host_count || 0} Geräte)`, "success");
+      } catch (err) {
+        toast(err.message, "error");
+        await loadFritzBox();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+    document.getElementById("fb-search")?.addEventListener("input", (e) => {
+      fbState.search = e.target.value || "";
+      renderFritzBoxHosts();
+    });
+    document.querySelectorAll("[data-fb-filter]").forEach((p) => {
+      p.addEventListener("click", () => {
+        fbState.filter = p.dataset.fbFilter || "all";
+        document.querySelectorAll("[data-fb-filter]").forEach((x) => x.classList.toggle("active", x === p));
+        renderFritzBoxHosts();
+      });
+    });
+    document.getElementById("fb-hosts-tbody")?.addEventListener("click", async (e) => {
+      const saveBtn = e.target.closest("[data-fb-grp-save]");
+      if (saveBtn) {
+        const mac = saveBtn.dataset.fbGrpSave;
+        const sel = document.querySelector(`[data-fb-grp-sel="${CSS.escape(mac)}"]`);
+        const gid = sel ? sel.value : "";
+        try {
+          await api("/api/devices", {
+            method: "POST",
+            body: JSON.stringify({
+              mac,
+              name: saveBtn.dataset.fbDevName || mac,
+              last_ip: saveBtn.dataset.fbDevIp || "",
+              group_ids: gid ? [gid] : [],
+            }),
+          });
+          toast("Gerät & Gruppe gespeichert", "success");
+          await loadFritzBox();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+        return;
+      }
+      const wanBtn = e.target.closest("[data-fb-wan-ip]");
+      if (wanBtn) {
+        const ip = wanBtn.dataset.fbWanIp;
+        const disallow = wanBtn.dataset.fbWanDis === "1";
+        wanBtn.disabled = true;
+        try {
+          await api("/api/fritzbox/wan-access", {
+            method: "POST",
+            body: JSON.stringify({ ip, disallow }),
+          });
+          toast(disallow ? `WAN-Zugang für ${ip} gesperrt` : `WAN-Zugang für ${ip} freigegeben`, "success");
+          await loadFritzBox();
+        } catch (err) {
+          toast(err.message, "error");
+        } finally {
+          wanBtn.disabled = false;
+        }
+      }
+    });
+  }
+
+  async function loadFritzBox() {
+    bindFritzBoxEvents();
+    try {
+      const data = await api("/api/fritzbox");
+      applyFritzBoxData(data);
+    } catch (err) {
+      toast(`FRITZ!Box Status konnte nicht geladen werden: ${err.message}`, "error");
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);

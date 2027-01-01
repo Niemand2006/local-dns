@@ -1107,7 +1107,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 
 		// Section 2: Active time budgets for the selected target's group(s)
 		if isPortalMode || len(targetBudgets) > 0 {
-			portalSections.WriteString(`<section class="card"><h2>Tageskontingente heute</h2>`)
+			portalSections.WriteString(`<section class="card"><h2>Zeitkontingente</h2>`)
 			if len(targetBudgets) == 0 {
 				portalSections.WriteString(`<p class="empty">Für dieses Gerät sind keine aktiven Zeitbudgets eingerichtet.</p>`)
 			} else {
@@ -1135,6 +1135,26 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 					if b.BonusMinutes > 0 {
 						bonusBadge = fmt.Sprintf(` <span class="badge badge-ok">+%dm Bonus</span>`, b.BonusMinutes)
 					}
+					var periodParts []string
+					if b.DailyMinutes > 0 {
+						dLimit := b.DailyMinutes + b.BonusMinutes
+						dUsed := b.UsedMinutes
+						if b.ActivePeriod == "week" || b.ActivePeriod == "month" {
+							periodParts = append(periodParts, fmt.Sprintf("Tag: Limit %dm", dLimit))
+						} else {
+							periodParts = append(periodParts, fmt.Sprintf("Tag: %d/%dm", dUsed, dLimit))
+						}
+					}
+					if b.WeeklyMinutes > 0 {
+						periodParts = append(periodParts, fmt.Sprintf("Woche: %d/%dm (noch %dm)", b.WeekUsedMinutes, b.WeekLimitMinutes, b.WeekRemainingMinutes))
+					}
+					if b.MonthlyMinutes > 0 {
+						periodParts = append(periodParts, fmt.Sprintf("Monat: %d/%dm (noch %dm)", b.MonthUsedMinutes, b.MonthLimitMinutes, b.MonthRemainingMinutes))
+					}
+					periodInfoHTML := ""
+					if b.WeeklyMinutes > 0 || b.MonthlyMinutes > 0 {
+						periodInfoHTML = fmt.Sprintf(`<div class="muted" style="font-size:12px;margin-top:4px">%s</div>`, html.EscapeString(strings.Join(periodParts, " · ")))
+					}
 					plMap := map[string]any{
 						"kind":      "budget_bonus",
 						"group_id":  b.GroupID,
@@ -1149,7 +1169,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
     <strong>%s</strong> %s%s
     <span class="item-num">%d / %d Min.</span>
   </div>
-  <div class="bar"><div class="bar-fill %s" style="width:%.1f%%"></div></div>
+  <div class="bar"><div class="bar-fill %s" style="width:%.1f%%"></div></div>%s
   <div class="item-bottom">
     <span class="muted">Gruppe „%s“</span>
     <button type="button" class="%s" data-label-kind="budget" data-payload="%s">%s</button>
@@ -1163,6 +1183,7 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 						b.LimitMinutes,
 						fillClass,
 						pct,
+						periodInfoHTML,
 						html.EscapeString(b.GroupName),
 						smBtnCls,
 						html.EscapeString(string(pl)),
@@ -1252,6 +1273,75 @@ func (s *Server) renderBlockPage(w http.ResponseWriter, r *http.Request, rawDoma
 <div class="pill-row">%s</div>
 <div class="row-msg"></div>
 </section>`, html.EscapeString(g.Name), g.BankMinutes, selHTML, btns.String())
+				}
+
+				// Section 4b: Aufgaben fürs Sparkonto (Chores for Media Time)
+				if len(cfg.ChoreTasks) > 0 {
+					todayStr := now.Format("2006-01-02")
+					var choreItems strings.Builder
+					primaryGID := activeTarget.GroupIDs[0]
+					for _, task := range cfg.ChoreTasks {
+						if !task.Enabled {
+							continue
+						}
+						taskGID := primaryGID
+						if task.GroupID != "" {
+							if !containsStringFold(activeTarget.GroupIDs, task.GroupID) {
+								continue
+							}
+							taskGID = task.GroupID
+						}
+						pendingToday, approvedToday := 0, 0
+						for _, cl := range cfg.ChoreClaims {
+							if cl.TaskID != task.ID || cl.GroupID != taskGID {
+								continue
+							}
+							if ts, perr := time.Parse(time.RFC3339, cl.CreatedAt); perr != nil || ts.In(now.Location()).Format("2006-01-02") != todayStr {
+								continue
+							}
+							if cl.Status == "pending" {
+								pendingToday++
+							} else if cl.Status == "approved" {
+								approvedToday++
+							}
+						}
+						maxPerDay := task.MaxPerDay
+						if maxPerDay < 1 {
+							maxPerDay = 1
+						}
+						var actionHTML string
+						if approvedToday+pendingToday >= maxPerDay {
+							if pendingToday > 0 {
+								actionHTML = `<span class="badge badge-warn">⏳ Wartet auf Eltern…</span>`
+							} else {
+								actionHTML = `<span class="badge badge-ok">✓ Heute bestätigt</span>`
+							}
+						} else {
+							actionHTML = fmt.Sprintf(`<button type="button" class="btn-sm btn-sm-ok chore-claim-btn" data-task-id="%s" data-group-id="%s" data-target-mac="%s">✓ Erledigt! (+%dm)</button>`,
+								html.EscapeString(task.ID), html.EscapeString(taskGID), html.EscapeString(targetMACPayload), task.Minutes)
+						}
+						icon := task.Icon
+						if icon == "" {
+							icon = "⭐"
+						}
+						fmt.Fprintf(&choreItems, `<div class="item">
+  <div class="item-top">
+    <strong>%s %s</strong>
+    <span class="badge badge-ok">+%d Min.</span>
+  </div>
+  <div class="item-bottom">
+    <span class="muted">Fürs Medienzeit-Sparkonto</span>
+    %s
+  </div>
+  <div class="row-msg"></div>
+</div>`, html.EscapeString(icon), html.EscapeString(task.Title), task.Minutes, actionHTML)
+					}
+					if choreItems.Len() > 0 {
+						fmt.Fprintf(&portalSections, `<section class="card chore-card" style="border-color:rgba(245,158,11,.45)">
+<h2>⭐ Aufgaben fürs Sparkonto</h2>
+<div class="list">%s</div>
+</section>`, choreItems.String())
+					}
 				}
 			}
 
@@ -1575,6 +1665,30 @@ document.querySelectorAll(".bank-redeem-btn").forEach((btn)=>{
       if(!r.ok)throw new Error(d.error||"Fehler");
       if(msgEl){msgEl.textContent=d.message||"Eingelöst!";}
       setTimeout(()=>location.reload(),1500);
+    }catch(e){
+      btn.disabled=false;
+      if(msgEl){msgEl.className="row-msg err";msgEl.textContent=e.message;}
+    }
+  });
+});
+document.querySelectorAll(".chore-claim-btn").forEach((btn)=>{
+  btn.addEventListener("click",async()=>{
+    const item=btn.closest(".item");
+    const msgEl=item?item.querySelector(".row-msg"):null;
+    const payload={
+      task_id:btn.dataset.taskId||"",
+      group_id:btn.dataset.groupId||"",
+    };
+    const tmac=(btn.dataset.targetMac||"").trim();
+    if(tmac)payload.target_mac=tmac;
+    btn.disabled=true;
+    if(msgEl){msgEl.className="row-msg wait";msgEl.textContent="Sende Meldung an Eltern…";}
+    try{
+      const r=await fetch("/api/chores/claim",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      const d=await r.json();
+      if(!r.ok)throw new Error(d.error||"Fehler");
+      btn.outerHTML='<span class="badge badge-warn">⏳ Wartet auf Eltern…</span>';
+      if(msgEl){msgEl.className="row-msg wait";msgEl.textContent=d.message||"Gemeldet!";}
     }catch(e){
       btn.disabled=false;
       if(msgEl){msgEl.className="row-msg err";msgEl.textContent=e.message;}

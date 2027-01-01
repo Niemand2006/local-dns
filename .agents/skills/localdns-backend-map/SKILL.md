@@ -30,10 +30,10 @@ Alle Pfade relativ zu `C:\Users\Christian\antigravity\DNS\local-dns\`.
 
 ### Structs (Zeilen `52–505`)
 - `AuthConfig` (`52`), `RemoteDNSClient` (`59`), `RemoteDNSConfig` (`70`)
-- `HetznerDNSConfig` (`80`), `MikroTikConfig` (`87`), `DynDNSConfig` (`103`), `NotifyConfig` (`119`)
+- `HetznerDNSConfig` (`80`), `MikroTikConfig`, `FritzBoxConfig`, `DynDNSConfig`, `NotifyConfig`
 - `CertDeployTarget` (`119`, inkl. `CertID`), `ManagedCertificate` (`139`), `TLSConfig` (`155`, inkl. `DefaultCertID`, `Certificates`, `EffectiveDefaultCert()`, `PrimaryHost()` + Auto-Migration in `normalizeConfig`)
 - `BlocklistEntry` (`236`), `LocalRecord` (`265`, inkl. Split-Horizon `Scope`), `TempAllowRule` (`275`), `ConditionalForward` (`315`)
-- `GroupSchedule` (`320`, inkl. `IsActiveAt`, `ValidateSchedule`), `Group` (`430`, inkl. `CustomBlocked` & `CustomAllowed`), `Device` (`445`)
+- `GroupSchedule` (`320`, inkl. `IsActiveAt`, `ValidateSchedule`), `GroupTimeBudget` (Tag/Woche/Monat), `ChoreTask`/`ChoreClaim`, `Group` (`430`, inkl. `CustomBlocked` & `CustomAllowed`), `Device` (`445`)
 - `ProxyRoute` (`311`), `IPBlocklistEntry` (`333`), `ProxyConfig` (`348`)
 - `ClusterSyncScopes` (`374`), `ClusterPeerConfig` (`402`), `ClusterFailoverConfig` (`411`), `ClusterConfig` (`424`)
 - Root-`Config` (`440`, inkl. `IsBlockingActive`, `PauseStatus`) & `Store` (`501`)
@@ -57,7 +57,7 @@ Alle Pfade relativ zu `C:\Users\Christian\antigravity\DNS\local-dns\`.
 
 ### `internal/devices/`
 - `manager.go` (~940 Z.): `Manager`, `ClientIdentity`, `PolicyDecision`, kompilierte Gruppen-/MAC-Policies inkl. Zeitplänen & Zeitbudgets
-- `budget.go` (~350 Z.): Tageskontingente (`GroupTimeBudget`) mit 5-Min.-Sitzungsfenster, `budget-usage.json`-Persistenz, Mitternachts-Rollover, Bonusminuten, `ResetAt`-Sync & Erschöpfungs-Callback (`EventBudgetExhausted`)
+- `budget.go`: Tages-, Wochen- & Monatskontingente (`GroupTimeBudget`) mit 5-Min.-Sitzungsfenster, `budget-usage.json`-Persistenz (inkl. ISO-Woche/Monat-Rollover), Bonusminuten, `ResetBudgetUsageScope` & Erschöpfungs-Callback (`EventBudgetExhausted`)
 - `arp.go` (~220 Z.): Plattformabhängiger ARP-Tabellen-Parser (Windows/Linux)
 - `oui.go` (~440 Z.): Offline-MAC-Hersteller-Lookup (OUI-Tabelle) & IEEE-802.3-LAA-Zufalls-MAC-Erkennung (exkl. Docker/Proxmox/KVM/VirtualBox)
 - `fingerprint.go` (~165 Z.): Regelbasiertes DNS-Geräte-Fingerprinting (`GuessDeviceFromDomains`)
@@ -83,6 +83,7 @@ Alle Pfade relativ zu `C:\Users\Christian\antigravity\DNS\local-dns\`.
 ### `internal/dyndns/`, `internal/hetznerdns/`, `internal/mikrotik/`, `internal/notify/`, `internal/querylog/`, `internal/applog/`
 - `applog/applog.go` (~255 Z.): `Buffer`, `InstallStandardLogger`, Ring-Buffer mit `[tag]`-Kategorie-/Level-Erkennung, Secret-Sanitizer, `Recent` & `ExportText`
 - `mikrotik/sync.go` (~1.080 Z.): `Manager`, RouterOS v7 REST-API Pull (`/rest/ip/dhcp-server/lease`, `/rest/ip/arp`, `/rest/ip/neighbor`, `/rest/ip/dns/static`), OUI-/Zufalls-MAC-Anreicherung, `ResolveDNS` (A/AAAA/CNAME/PTR) & `SetOnSynced` → `devices.MergeExternalHosts`
+- `fritzbox/tr064.go` & `sync.go`: `Manager`, TR-064 HTTP-Digest-SOAP-Client (`X_AVM-DE_GetHostListPath` + `GetGenericHostEntry`-Fallback), `ResolveDNS` (A/PTR), `SetOnSynced` → `devices.MergeExternalHosts` & optionale harte Auszeit per `X_AVM-DE_HostFilter:1` `DisallowWANAccessByIP`
 - `dyndns/updater.go` (~720 Z.): `Updater`, periodisches IP-Checking & Provider-Updates
 - `hetznerdns/client.go` (~475 Z.): `Client`, Zonen- & RRSet-CRUD für Hetzner Cloud Console DNS & Legacy DNS (inkl. Auto-TXT-Quoting)
 - `config/backup.go` (~295 Z.): `BackupManager` für geplante `config.json`-Snapshots (`0600`) mit Rotation & 1-Klick-Restore inkl. Sicherheits-Snapshot

@@ -25,6 +25,8 @@ type compiledTimeBudget struct {
 	services          []string
 	customDomains     []string
 	dailyMinutes      int
+	weeklyMinutes     int
+	monthlyMinutes    int
 	enabled           bool
 	bonusDate         string
 	bonusMinutes      int
@@ -34,11 +36,26 @@ type compiledTimeBudget struct {
 }
 
 type budgetUsageEntry struct {
-	Date           string    `json:"date"`
-	UsedSeconds    int       `json:"used_seconds"`
-	LastHit        time.Time `json:"last_hit,omitempty"`
-	AppliedResetAt string    `json:"applied_reset_at,omitempty"`
-	NotifiedDate   string    `json:"notified_date,omitempty"`
+	Date             string    `json:"date"`
+	UsedSeconds      int       `json:"used_seconds"`
+	WeekKey          string    `json:"week_key,omitempty"`
+	WeekUsedSeconds  int       `json:"week_used_seconds,omitempty"`
+	MonthKey         string    `json:"month_key,omitempty"`
+	MonthUsedSeconds int       `json:"month_used_seconds,omitempty"`
+	LastHit          time.Time `json:"last_hit,omitempty"`
+	AppliedResetAt   string    `json:"applied_reset_at,omitempty"`
+	NotifiedDate     string    `json:"notified_date,omitempty"`
+	NotifiedWeek     string    `json:"notified_week,omitempty"`
+	NotifiedMonth    string    `json:"notified_month,omitempty"`
+}
+
+func isoWeekKey(now time.Time) string {
+	y, w := now.ISOWeek()
+	return fmt.Sprintf("%04d-W%02d", y, w)
+}
+
+func monthKey(now time.Time) string {
+	return now.Format("2006-01")
 }
 
 type budgetDiskFile struct {
@@ -46,27 +63,40 @@ type budgetDiskFile struct {
 	Entries map[string]*budgetUsageEntry `json:"entries"`
 }
 
-// BudgetStatus reports live daily usage for a single group time budget.
+// BudgetStatus reports live daily, weekly, and monthly usage for a single group time budget.
 type BudgetStatus struct {
-	GroupID           string   `json:"group_id"`
-	GroupName         string   `json:"group_name"`
-	BudgetID          string   `json:"budget_id"`
-	Name              string   `json:"name"`
-	Services          []string `json:"services,omitempty"`
-	CustomDomains     []string `json:"custom_domains,omitempty"`
-	DailyMinutes      int      `json:"daily_minutes"`
-	BonusMinutes      int      `json:"bonus_minutes"`
-	LimitMinutes      int      `json:"limit_minutes"`
-	UsedSeconds       int      `json:"used_seconds"`
-	UsedMinutes       int      `json:"used_minutes"`
-	RemainingSeconds  int      `json:"remaining_seconds"`
-	RemainingMinutes  int      `json:"remaining_minutes"`
-	PercentUsed       float64  `json:"percent_used"`
-	Exhausted         bool     `json:"exhausted"`
-	Enabled           bool     `json:"enabled"`
-	NotifyOnExhausted bool     `json:"notify_on_exhausted"`
-	ActiveSession     bool     `json:"active_session"`
-	LastHit           string   `json:"last_hit,omitempty"`
+	GroupID               string   `json:"group_id"`
+	GroupName             string   `json:"group_name"`
+	BudgetID              string   `json:"budget_id"`
+	Name                  string   `json:"name"`
+	Services              []string `json:"services,omitempty"`
+	CustomDomains         []string `json:"custom_domains,omitempty"`
+	DailyMinutes          int      `json:"daily_minutes"`
+	BonusMinutes          int      `json:"bonus_minutes"`
+	LimitMinutes          int      `json:"limit_minutes"`
+	UsedSeconds           int      `json:"used_seconds"`
+	UsedMinutes           int      `json:"used_minutes"`
+	RemainingSeconds      int      `json:"remaining_seconds"`
+	RemainingMinutes      int      `json:"remaining_minutes"`
+	PercentUsed           float64  `json:"percent_used"`
+	Exhausted             bool     `json:"exhausted"`
+	WeeklyMinutes         int      `json:"weekly_minutes,omitempty"`
+	WeekUsedMinutes       int      `json:"week_used_minutes,omitempty"`
+	WeekLimitMinutes      int      `json:"week_limit_minutes,omitempty"`
+	WeekRemainingMinutes  int      `json:"week_remaining_minutes,omitempty"`
+	WeekPercentUsed       float64  `json:"week_percent_used,omitempty"`
+	WeekExhausted         bool     `json:"week_exhausted,omitempty"`
+	MonthlyMinutes        int      `json:"monthly_minutes,omitempty"`
+	MonthUsedMinutes      int      `json:"month_used_minutes,omitempty"`
+	MonthLimitMinutes     int      `json:"month_limit_minutes,omitempty"`
+	MonthRemainingMinutes int      `json:"month_remaining_minutes,omitempty"`
+	MonthPercentUsed      float64  `json:"month_percent_used,omitempty"`
+	MonthExhausted        bool     `json:"month_exhausted,omitempty"`
+	ActivePeriod          string   `json:"active_period,omitempty"` // "day" | "week" | "month"
+	Enabled               bool     `json:"enabled"`
+	NotifyOnExhausted     bool     `json:"notify_on_exhausted"`
+	ActiveSession         bool     `json:"active_session"`
+	LastHit               string   `json:"last_hit,omitempty"`
 }
 
 func budgetKey(groupID, budgetID string) string {
@@ -106,6 +136,8 @@ func compileTimeBudgets(raw []config.GroupTimeBudget) []compiledTimeBudget {
 			services:          append([]string(nil), b.Services...),
 			customDomains:     append([]string(nil), b.CustomDomains...),
 			dailyMinutes:      b.DailyMinutes,
+			weeklyMinutes:     b.WeeklyMinutes,
+			monthlyMinutes:    b.MonthlyMinutes,
 			enabled:           b.Enabled,
 			bonusDate:         b.BonusDate,
 			bonusMinutes:      b.BonusMinutes,
@@ -163,24 +195,54 @@ func (m *Manager) loadBudgetFileLocked(path string, now time.Time) {
 	if err := json.Unmarshal(data, &file); err != nil {
 		return
 	}
-	today := now.Format("2006-01-02")
-	if file.Date != today || len(file.Entries) == 0 {
-		// Discard stale previous-day counters automatically.
+	if len(file.Entries) == 0 {
 		return
 	}
+	today := now.Format("2006-01-02")
+	curWeek := isoWeekKey(now)
+	curMonth := monthKey(now)
 	if m.budgetUsage == nil {
 		m.budgetUsage = make(map[string]*budgetUsageEntry)
 	}
 	for k, e := range file.Entries {
-		if e == nil || e.Date != today {
+		if e == nil {
 			continue
 		}
 		cp := *e
+		// Backfill legacy entries from today that predate week/month counters.
+		if cp.Date == today && cp.WeekKey == "" && cp.MonthKey == "" {
+			cp.WeekKey = curWeek
+			cp.WeekUsedSeconds = cp.UsedSeconds
+			cp.MonthKey = curMonth
+			cp.MonthUsedSeconds = cp.UsedSeconds
+		}
+		keepDay := cp.Date == today
+		keepWeek := cp.WeekKey == curWeek
+		keepMonth := cp.MonthKey == curMonth
+		if !keepDay && !keepWeek && !keepMonth {
+			continue
+		}
+		if !keepDay {
+			cp.Date = today
+			cp.UsedSeconds = 0
+			cp.LastHit = time.Time{}
+			cp.NotifiedDate = ""
+		}
+		if !keepWeek {
+			cp.WeekKey = curWeek
+			cp.WeekUsedSeconds = 0
+			cp.NotifiedWeek = ""
+		}
+		if !keepMonth {
+			cp.MonthKey = curMonth
+			cp.MonthUsedSeconds = 0
+			cp.NotifiedMonth = ""
+		}
 		m.budgetUsage[k] = &cp
 	}
 }
 
-// FlushBudgetUsage atomically writes today's budget usage counters to disk if persistence is enabled.
+// FlushBudgetUsage atomically writes active daily/weekly/monthly budget usage counters to disk if persistence is enabled.
 func (m *Manager) FlushBudgetUsage() error {
 	m.budgetMu.Lock()
 	path := m.budgetFilePath
@@ -188,13 +250,16 @@ func (m *Manager) FlushBudgetUsage() error {
 		m.budgetMu.Unlock()
 		return nil
 	}
-	today := time.Now().Format("2006-01-02")
+	now := time.Now()
+	today := now.Format("2006-01-02")
+	curWeek := isoWeekKey(now)
+	curMonth := monthKey(now)
 	snapshot := budgetDiskFile{
 		Date:    today,
 		Entries: make(map[string]*budgetUsageEntry, len(m.budgetUsage)),
 	}
 	for k, e := range m.budgetUsage {
-		if e != nil && e.Date == today {
+		if e != nil && (e.Date == today || e.WeekKey == curWeek || e.MonthKey == curMonth) {
 			cp := *e
 			snapshot.Entries[k] = &cp
 		}
@@ -220,31 +285,131 @@ func (m *Manager) FlushBudgetUsage() error {
 	return nil
 }
 
-func (m *Manager) syncBudgetEntryLocked(key string, b compiledTimeBudget, now time.Time, today string) (*budgetUsageEntry, int, int) {
+func (m *Manager) syncBudgetEntryLocked(key string, b compiledTimeBudget, now time.Time, today string) (*budgetUsageEntry, int, int, int, int) {
+	curWeek := isoWeekKey(now)
+	curMonth := monthKey(now)
 	if m.budgetUsage == nil {
 		m.budgetUsage = make(map[string]*budgetUsageEntry)
 	}
 	entry, ok := m.budgetUsage[key]
-	if !ok || entry.Date != today {
-		entry = &budgetUsageEntry{Date: today}
+	if !ok {
+		entry = &budgetUsageEntry{
+			Date:     today,
+			WeekKey:  curWeek,
+			MonthKey: curMonth,
+		}
 		m.budgetUsage[key] = entry
-	}
-	// Apply cluster-synced ResetAt if it falls on today and has not yet been applied locally.
-	if b.resetAt != "" && b.resetAt != entry.AppliedResetAt {
-		if rt, err := time.Parse(time.RFC3339, b.resetAt); err == nil && rt.In(now.Location()).Format("2006-01-02") == today {
+	} else {
+		if entry.WeekKey == "" {
+			entry.WeekKey = curWeek
+			entry.WeekUsedSeconds = entry.UsedSeconds
+		}
+		if entry.MonthKey == "" {
+			entry.MonthKey = curMonth
+			entry.MonthUsedSeconds = entry.UsedSeconds
+		}
+		if entry.Date != today {
+			entry.Date = today
 			entry.UsedSeconds = 0
 			entry.LastHit = time.Time{}
-			entry.AppliedResetAt = b.resetAt
 			entry.NotifiedDate = ""
-			m.budgetDirty = true
+		}
+		if entry.WeekKey != curWeek {
+			entry.WeekKey = curWeek
+			entry.WeekUsedSeconds = 0
+			entry.NotifiedWeek = ""
+		}
+		if entry.MonthKey != curMonth {
+			entry.MonthKey = curMonth
+			entry.MonthUsedSeconds = 0
+			entry.NotifiedMonth = ""
+		}
+	}
+	// Apply cluster-synced ResetAt if it has not yet been applied locally.
+	if b.resetAt != "" && b.resetAt != entry.AppliedResetAt {
+		if rt, err := time.Parse(time.RFC3339, b.resetAt); err == nil {
+			rtLocal := rt.In(now.Location())
+			if rtLocal.Format("2006-01-02") == today {
+				entry.UsedSeconds = 0
+				entry.LastHit = time.Time{}
+				entry.NotifiedDate = ""
+				if b.dailyMinutes == 0 && b.weeklyMinutes > 0 && isoWeekKey(rtLocal) == curWeek {
+					entry.WeekUsedSeconds = 0
+					entry.NotifiedWeek = ""
+				}
+				if b.dailyMinutes == 0 && b.weeklyMinutes == 0 && b.monthlyMinutes > 0 && monthKey(rtLocal) == curMonth {
+					entry.MonthUsedSeconds = 0
+					entry.NotifiedMonth = ""
+				}
+				entry.AppliedResetAt = b.resetAt
+				m.budgetDirty = true
+			}
 		}
 	}
 	todayBonus := 0
 	if b.bonusDate == today && b.bonusMinutes > 0 {
 		todayBonus = b.bonusMinutes
 	}
-	limitSec := (b.dailyMinutes + todayBonus) * 60
-	return entry, todayBonus, limitSec
+	dailyLimitSec := 0
+	if b.dailyMinutes > 0 {
+		dailyLimitSec = (b.dailyMinutes + todayBonus) * 60
+	}
+	weekLimitSec := 0
+	if b.weeklyMinutes > 0 {
+		weekLimitSec = (b.weeklyMinutes + todayBonus) * 60
+	}
+	monthLimitSec := 0
+	if b.monthlyMinutes > 0 {
+		monthLimitSec = (b.monthlyMinutes + todayBonus) * 60
+	}
+	return entry, todayBonus, dailyLimitSec, weekLimitSec, monthLimitSec
+}
+
+func checkBudgetExhausted(b compiledTimeBudget, entry *budgetUsageEntry, dailyLimitSec, weekLimitSec, monthLimitSec int, groupName string) (exhausted bool, period string, usedMin int, limitMin int, reason string) {
+	if dailyLimitSec > 0 && entry.UsedSeconds >= dailyLimitSec {
+		usedMin = (entry.UsedSeconds + 59) / 60
+		limitMin = dailyLimitSec / 60
+		return true, "day", usedMin, limitMin, fmt.Sprintf("Tageskontingent aufgebraucht: %s (%d/%d Min., Gruppe %q)", b.name, usedMin, limitMin, groupName)
+	}
+	if weekLimitSec > 0 && entry.WeekUsedSeconds >= weekLimitSec {
+		usedMin = (entry.WeekUsedSeconds + 59) / 60
+		limitMin = weekLimitSec / 60
+		return true, "week", usedMin, limitMin, fmt.Sprintf("Wochenkontingent aufgebraucht: %s (%d/%d Min., Gruppe %q)", b.name, usedMin, limitMin, groupName)
+	}
+	if monthLimitSec > 0 && entry.MonthUsedSeconds >= monthLimitSec {
+		usedMin = (entry.MonthUsedSeconds + 59) / 60
+		limitMin = monthLimitSec / 60
+		return true, "month", usedMin, limitMin, fmt.Sprintf("Monatskontingent aufgebraucht: %s (%d/%d Min., Gruppe %q)", b.name, usedMin, limitMin, groupName)
+	}
+	return false, "", 0, 0, ""
+}
+
+func calcBudgetPeriodStats(usedSec, limitSec int) (usedMin, limitMin, remSec, remMin int, pct float64, exhausted bool) {
+	if usedSec < 0 {
+		usedSec = 0
+	}
+	limitMin = limitSec / 60
+	remSec = limitSec - usedSec
+	if remSec < 0 {
+		remSec = 0
+	}
+	usedMin = (usedSec + 59) / 60
+	if usedSec == 0 {
+		usedMin = 0
+	}
+	remMin = remSec / 60
+	if remSec > 0 && remMin == 0 {
+		remMin = 1
+	}
+	if limitSec > 0 {
+		pct = float64(usedSec) * 100.0 / float64(limitSec)
+		if pct > 100 {
+			pct = 100
+		}
+		pct = float64(int(pct*10+0.5)) / 10
+		exhausted = usedSec >= limitSec
+	}
+	return
 }
 
 func (m *Manager) evaluateBudget(grp compiledGroupPolicy, normDomain string, now time.Time, countUsage bool) (blocked bool, reason string, matched string) {
@@ -252,6 +417,8 @@ func (m *Manager) evaluateBudget(grp compiledGroupPolicy, normDomain string, now
 		return false, "", ""
 	}
 	today := now.Format("2006-01-02")
+	curWeek := isoWeekKey(now)
+	curMonth := monthKey(now)
 
 	var notifyFn func(groupName, budgetName string, usedMin, limitMin int)
 	var notifyBudgetName string
@@ -267,42 +434,69 @@ func (m *Manager) evaluateBudget(grp compiledGroupPolicy, normDomain string, now
 			continue
 		}
 		key := budgetKey(grp.groupID, b.id)
-		entry, _, limitSec := m.syncBudgetEntryLocked(key, b, now, today)
-		if limitSec <= 0 {
+		entry, _, dailyLimitSec, weekLimitSec, monthLimitSec := m.syncBudgetEntryLocked(key, b, now, today)
+		if dailyLimitSec <= 0 && weekLimitSec <= 0 && monthLimitSec <= 0 {
 			continue
 		}
-		if entry.UsedSeconds >= limitSec {
-			usedMin := (entry.UsedSeconds + 59) / 60
-			limitMin := limitSec / 60
+		if exh, _, _, _, rsn := checkBudgetExhausted(b, entry, dailyLimitSec, weekLimitSec, monthLimitSec, grp.groupName); exh {
 			m.budgetMu.Unlock()
-			return true, fmt.Sprintf("Tageskontingent aufgebraucht: %s (%d/%d Min., Gruppe %q)", b.name, usedMin, limitMin, grp.groupName), matchedDom
+			return true, rsn, matchedDom
 		}
 
 		if countUsage {
+			add := 0
 			if entry.LastHit.IsZero() {
-				entry.UsedSeconds += budgetStartSliceSec
+				add = budgetStartSliceSec
 			} else if now.After(entry.LastHit) {
 				gap := now.Sub(entry.LastHit)
 				if gap <= budgetSessionWindow {
-					add := int(gap.Seconds())
+					add = int(gap.Seconds())
 					if add < 1 {
 						add = 1
 					}
-					entry.UsedSeconds += add
 				} else {
 					// Idle gap > 5 min: do not charge idle time; charge new session start slice.
-					entry.UsedSeconds += budgetStartSliceSec
+					add = budgetStartSliceSec
 				}
 			}
+			entry.UsedSeconds += add
+			entry.WeekUsedSeconds += add
+			entry.MonthUsedSeconds += add
 			entry.LastHit = now
 			m.budgetDirty = true
 
-			if entry.UsedSeconds >= limitSec {
-				entry.UsedSeconds = limitSec
-				limitMin := limitSec / 60
-				usedMin := (entry.UsedSeconds + 59) / 60
-				if b.notifyOnExhausted && entry.NotifiedDate != today && m.onBudgetExhausted != nil {
-					entry.NotifiedDate = today
+			if dailyLimitSec > 0 && entry.UsedSeconds > dailyLimitSec {
+				entry.UsedSeconds = dailyLimitSec
+			}
+			if weekLimitSec > 0 && entry.WeekUsedSeconds > weekLimitSec {
+				entry.WeekUsedSeconds = weekLimitSec
+			}
+			if monthLimitSec > 0 && entry.MonthUsedSeconds > monthLimitSec {
+				entry.MonthUsedSeconds = monthLimitSec
+			}
+
+			if exh, period, usedMin, limitMin, rsn := checkBudgetExhausted(b, entry, dailyLimitSec, weekLimitSec, monthLimitSec, grp.groupName); exh {
+				shouldNotify := false
+				if b.notifyOnExhausted && m.onBudgetExhausted != nil {
+					switch period {
+					case "day":
+						if entry.NotifiedDate != today {
+							entry.NotifiedDate = today
+							shouldNotify = true
+						}
+					case "week":
+						if entry.NotifiedWeek != curWeek {
+							entry.NotifiedWeek = curWeek
+							shouldNotify = true
+						}
+					case "month":
+						if entry.NotifiedMonth != curMonth {
+							entry.NotifiedMonth = curMonth
+							shouldNotify = true
+						}
+					}
+				}
+				if shouldNotify {
 					notifyFn = m.onBudgetExhausted
 					notifyBudgetName = b.name
 					notifyUsedMin = usedMin
@@ -312,7 +506,7 @@ func (m *Manager) evaluateBudget(grp compiledGroupPolicy, normDomain string, now
 				if notifyFn != nil {
 					go notifyFn(grp.groupName, notifyBudgetName, notifyUsedMin, notifyLimitMin)
 				}
-				return true, fmt.Sprintf("Tageskontingent aufgebraucht: %s (%d/%d Min., Gruppe %q)", b.name, usedMin, limitMin, grp.groupName), matchedDom
+				return true, rsn, matchedDom
 			}
 		}
 	}
@@ -345,39 +539,8 @@ func (m *Manager) BudgetStatuses(now time.Time) []BudgetStatus {
 	for _, g := range groups {
 		for _, b := range g.timeBudgets {
 			key := budgetKey(g.groupID, b.id)
-			entry, todayBonus, limitSec := m.syncBudgetEntryLocked(key, b, now, today)
-			limitMin := b.dailyMinutes + todayBonus
-			usedSec := entry.UsedSeconds
-			if usedSec < 0 {
-				usedSec = 0
-			}
-			remSec := limitSec - usedSec
-			if remSec < 0 {
-				remSec = 0
-			}
-			usedMin := (usedSec + 59) / 60
-			if usedSec == 0 {
-				usedMin = 0
-			}
-			remMin := remSec / 60
-			if remSec > 0 && remMin == 0 {
-				remMin = 1
-			}
-			pct := 0.0
-			if limitSec > 0 {
-				pct = float64(usedSec) * 100.0 / float64(limitSec)
-				if pct > 100 {
-					pct = 100
-				}
-				pct = float64(int(pct*10+0.5)) / 10
-			}
-			exhausted := b.enabled && limitSec > 0 && usedSec >= limitSec
-			activeSession := b.enabled && !exhausted && !entry.LastHit.IsZero() && now.Sub(entry.LastHit) <= budgetSessionWindow && now.After(entry.LastHit)
-			lastHitStr := ""
-			if !entry.LastHit.IsZero() {
-				lastHitStr = entry.LastHit.UTC().Format(time.RFC3339)
-			}
-			out = append(out, BudgetStatus{
+			entry, todayBonus, dailyLimitSec, weekLimitSec, monthLimitSec := m.syncBudgetEntryLocked(key, b, now, today)
+			bs := BudgetStatus{
 				GroupID:           g.groupID,
 				GroupName:         g.groupName,
 				BudgetID:          b.id,
@@ -385,38 +548,141 @@ func (m *Manager) BudgetStatuses(now time.Time) []BudgetStatus {
 				Services:          append([]string(nil), b.services...),
 				CustomDomains:     append([]string(nil), b.customDomains...),
 				DailyMinutes:      b.dailyMinutes,
+				WeeklyMinutes:     b.weeklyMinutes,
+				MonthlyMinutes:    b.monthlyMinutes,
 				BonusMinutes:      todayBonus,
-				LimitMinutes:      limitMin,
-				UsedSeconds:       usedSec,
-				UsedMinutes:       usedMin,
-				RemainingSeconds:  remSec,
-				RemainingMinutes:  remMin,
-				PercentUsed:       pct,
-				Exhausted:         exhausted,
 				Enabled:           b.enabled,
 				NotifyOnExhausted: b.notifyOnExhausted,
-				ActiveSession:     activeSession,
-				LastHit:           lastHitStr,
-			})
+			}
+
+			type pChoice struct {
+				period    string
+				usedSec   int
+				usedMin   int
+				limitMin  int
+				remSec    int
+				remMin    int
+				pct       float64
+				exhausted bool
+			}
+			var choices []pChoice
+			if dailyLimitSec > 0 {
+				um, lm, rs, rm, pct, exh := calcBudgetPeriodStats(entry.UsedSeconds, dailyLimitSec)
+				choices = append(choices, pChoice{"day", entry.UsedSeconds, um, lm, rs, rm, pct, b.enabled && exh})
+			}
+			if weekLimitSec > 0 {
+				um, lm, rs, rm, pct, exh := calcBudgetPeriodStats(entry.WeekUsedSeconds, weekLimitSec)
+				bs.WeekUsedMinutes = um
+				bs.WeekLimitMinutes = lm
+				bs.WeekRemainingMinutes = rm
+				bs.WeekPercentUsed = pct
+				bs.WeekExhausted = b.enabled && exh
+				choices = append(choices, pChoice{"week", entry.WeekUsedSeconds, um, lm, rs, rm, pct, b.enabled && exh})
+			}
+			if monthLimitSec > 0 {
+				um, lm, rs, rm, pct, exh := calcBudgetPeriodStats(entry.MonthUsedSeconds, monthLimitSec)
+				bs.MonthUsedMinutes = um
+				bs.MonthLimitMinutes = lm
+				bs.MonthRemainingMinutes = rm
+				bs.MonthPercentUsed = pct
+				bs.MonthExhausted = b.enabled && exh
+				choices = append(choices, pChoice{"month", entry.MonthUsedSeconds, um, lm, rs, rm, pct, b.enabled && exh})
+			}
+			if len(choices) > 0 {
+				best := choices[0]
+				for _, c := range choices[1:] {
+					if c.exhausted && !best.exhausted {
+						best = c
+					} else if c.exhausted == best.exhausted && c.pct > best.pct {
+						best = c
+					}
+				}
+				bs.ActivePeriod = best.period
+				bs.LimitMinutes = best.limitMin
+				bs.UsedSeconds = best.usedSec
+				bs.UsedMinutes = best.usedMin
+				bs.RemainingSeconds = best.remSec
+				bs.RemainingMinutes = best.remMin
+				bs.PercentUsed = best.pct
+				bs.Exhausted = best.exhausted
+			}
+			bs.ActiveSession = b.enabled && !bs.Exhausted && !entry.LastHit.IsZero() && now.Sub(entry.LastHit) <= budgetSessionWindow && now.After(entry.LastHit)
+			if !entry.LastHit.IsZero() {
+				bs.LastHit = entry.LastHit.UTC().Format(time.RFC3339)
+			}
+			out = append(out, bs)
 		}
 	}
 	m.budgetMu.Unlock()
 	return out
 }
 
-// ResetBudgetUsage clears the local usage counter for a specific budget and records resetAt so it is not re-zeroed.
+// ResetBudgetUsage clears all usage counters for a specific budget and records resetAt so it is not re-zeroed.
 func (m *Manager) ResetBudgetUsage(groupID, budgetID, resetAt string) {
-	today := time.Now().Format("2006-01-02")
+	m.ResetBudgetUsageScope(groupID, budgetID, resetAt, "all")
+}
+
+// ResetBudgetUsageScope clears the selected usage counter scope ("day", "week", "month", or "all").
+func (m *Manager) ResetBudgetUsageScope(groupID, budgetID, resetAt, scope string) {
+	now := time.Now()
+	today := now.Format("2006-01-02")
+	curWeek := isoWeekKey(now)
+	curMonth := monthKey(now)
 	key := budgetKey(groupID, budgetID)
+	s := strings.ToLower(strings.TrimSpace(scope))
+	if s == "" {
+		s = "all"
+	}
+
 	m.budgetMu.Lock()
 	if m.budgetUsage == nil {
 		m.budgetUsage = make(map[string]*budgetUsageEntry)
 	}
-	m.budgetUsage[key] = &budgetUsageEntry{
-		Date:           today,
-		UsedSeconds:    0,
-		AppliedResetAt: strings.TrimSpace(resetAt),
+	entry, ok := m.budgetUsage[key]
+	if !ok {
+		entry = &budgetUsageEntry{Date: today, WeekKey: curWeek, MonthKey: curMonth}
+		m.budgetUsage[key] = entry
 	}
+	switch s {
+	case "day":
+		dayUsed := entry.UsedSeconds
+		entry.Date = today
+		entry.UsedSeconds = 0
+		entry.NotifiedDate = ""
+		if entry.WeekKey == curWeek {
+			entry.WeekUsedSeconds -= dayUsed
+			if entry.WeekUsedSeconds < 0 {
+				entry.WeekUsedSeconds = 0
+			}
+			entry.NotifiedWeek = ""
+		}
+		if entry.MonthKey == curMonth {
+			entry.MonthUsedSeconds -= dayUsed
+			if entry.MonthUsedSeconds < 0 {
+				entry.MonthUsedSeconds = 0
+			}
+			entry.NotifiedMonth = ""
+		}
+	case "week":
+		entry.Date = today
+		entry.UsedSeconds = 0
+		entry.WeekKey = curWeek
+		entry.WeekUsedSeconds = 0
+		entry.NotifiedDate = ""
+		entry.NotifiedWeek = ""
+	default: // "month", "all"
+		entry.Date = today
+		entry.UsedSeconds = 0
+		entry.WeekKey = curWeek
+		entry.WeekUsedSeconds = 0
+		entry.MonthKey = curMonth
+		entry.MonthUsedSeconds = 0
+		entry.NotifiedDate = ""
+		entry.NotifiedWeek = ""
+		entry.NotifiedMonth = ""
+	}
+	entry.LastHit = time.Time{}
+	entry.AppliedResetAt = strings.TrimSpace(resetAt)
 	m.budgetDirty = true
 	m.budgetMu.Unlock()
 	_ = m.FlushBudgetUsage()
@@ -474,13 +740,18 @@ func (m *Manager) CheckForIPAt(clientIP, domain string, now time.Time) (PolicyDe
 				continue
 			}
 			key := budgetKey(grp.groupID, b.id)
-			entry, todayBonus, limitSec := m.syncBudgetEntryLocked(key, b, now, today)
-			if limitSec <= 0 || entry.UsedSeconds < limitSec {
+			entry, todayBonus, dailyLimitSec, weekLimitSec, monthLimitSec := m.syncBudgetEntryLocked(key, b, now, today)
+			exh, period, usedMin, limitMin, _ := checkBudgetExhausted(b, entry, dailyLimitSec, weekLimitSec, monthLimitSec, grp.groupName)
+			if !exh {
 				continue
 			}
 			usedSec := entry.UsedSeconds
-			usedMin := (usedSec + 59) / 60
-			limitMin := b.dailyMinutes + todayBonus
+			switch period {
+			case "week":
+				usedSec = entry.WeekUsedSeconds
+			case "month":
+				usedSec = entry.MonthUsedSeconds
+			}
 			st := &BudgetStatus{
 				GroupID:           grp.groupID,
 				GroupName:         grp.groupName,
@@ -489,6 +760,8 @@ func (m *Manager) CheckForIPAt(clientIP, domain string, now time.Time) (PolicyDe
 				Services:          append([]string(nil), b.services...),
 				CustomDomains:     append([]string(nil), b.customDomains...),
 				DailyMinutes:      b.dailyMinutes,
+				WeeklyMinutes:     b.weeklyMinutes,
+				MonthlyMinutes:    b.monthlyMinutes,
 				BonusMinutes:      todayBonus,
 				LimitMinutes:      limitMin,
 				UsedSeconds:       usedSec,
@@ -497,6 +770,7 @@ func (m *Manager) CheckForIPAt(clientIP, domain string, now time.Time) (PolicyDe
 				RemainingMinutes:  0,
 				PercentUsed:       100,
 				Exhausted:         true,
+				ActivePeriod:      period,
 				Enabled:           b.enabled,
 				NotifyOnExhausted: b.notifyOnExhausted,
 			}
