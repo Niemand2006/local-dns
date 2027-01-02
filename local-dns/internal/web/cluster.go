@@ -263,6 +263,27 @@ func (s *Server) handleTriggerClusterFailover(w http.ResponseWriter, r *http.Req
 	})
 }
 
+func (s *Server) handleClusterReconcileMultiIP(w http.ResponseWriter, r *http.Request) {
+	if s.cluster == nil {
+		writeError(w, http.StatusInternalServerError, "Cluster-Manager nicht initialisiert")
+		return
+	}
+	rec, err := s.cluster.ReconcileMultiIP(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error":  err.Error(),
+			"record": rec,
+			"status": s.cluster.Status(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"record": rec,
+		"status": s.cluster.Status(),
+	})
+}
+
 func (s *Server) handleUpsertClusterPeer(w http.ResponseWriter, r *http.Request) {
 	var body config.ClusterPeerConfig
 	if err := decodeJSON(w, r, &body); err != nil {

@@ -808,7 +808,9 @@ type ClusterFailoverConfig struct {
 	CustomURL          string `json:"custom_url,omitempty"`
 	UpdateIPv4         bool   `json:"update_ipv4"`
 	UpdateIPv6         bool   `json:"update_ipv6"`
-	FailbackOnRecovery bool   `json:"failback_on_recovery"` // tell Primary to reclaim DNS via its DynDNS once back online
+	FailbackOnRecovery bool   `json:"failback_on_recovery"`        // tell Primary to reclaim DNS via its DynDNS once back online
+	MultiIPActive      bool   `json:"multi_ip_active,omitempty"`   // Active-Active: publish both Primary & Secondary public IPs (Hetzner Cloud / Cloudflare)
+	PrimaryPublicIP    string `json:"primary_public_ip,omitempty"` // Optional manual override for Primary's public IPv4 (empty = auto via Cluster Sync)
 }
 
 // ClusterConfig configures Multi-Site Primary / Secondary synchronization across different subnets.
@@ -2400,6 +2402,14 @@ func ValidateClusterConfig(c *ClusterConfig) error {
 	if !c.Failover.UpdateIPv4 && !c.Failover.UpdateIPv6 {
 		c.Failover.UpdateIPv4 = true
 	}
+	c.Failover.PrimaryPublicIP = strings.TrimSpace(c.Failover.PrimaryPublicIP)
+	if c.Failover.PrimaryPublicIP != "" {
+		addr, err := netip.ParseAddr(c.Failover.PrimaryPublicIP)
+		if err != nil || !addr.Is4() {
+			return fmt.Errorf("DNS-Failover Primary Öffentliche IPv4 ist ungültig: %q", c.Failover.PrimaryPublicIP)
+		}
+		c.Failover.PrimaryPublicIP = addr.String()
+	}
 	if c.Failover.Enabled {
 		dyn := DynDNSConfig{
 			Enabled:    true,
@@ -2417,6 +2427,9 @@ func ValidateClusterConfig(c *ClusterConfig) error {
 		c.Failover.Domain = dyn.Domain
 		c.Failover.Token = dyn.Token
 		c.Failover.CustomURL = dyn.CustomURL
+		if c.Failover.MultiIPActive && c.Failover.Provider != "hetzner-cloud" && c.Failover.Provider != "cloudflare" {
+			return errors.New("Active-Active Multi-IP-DNS wird aktuell nur für Hetzner Cloud DNS und Cloudflare unterstützt")
+		}
 	}
 	return nil
 }

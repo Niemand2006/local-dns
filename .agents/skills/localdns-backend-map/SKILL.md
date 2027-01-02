@@ -84,7 +84,7 @@ Alle Pfade relativ zu `C:\Users\Christian\antigravity\DNS\local-dns\`.
 - `applog/applog.go` (~255 Z.): `Buffer`, `InstallStandardLogger`, Ring-Buffer mit `[tag]`-Kategorie-/Level-Erkennung, Secret-Sanitizer, `Recent` & `ExportText`
 - `mikrotik/sync.go` (~1.080 Z.): `Manager`, RouterOS v7 REST-API Pull (`/rest/ip/dhcp-server/lease`, `/rest/ip/arp`, `/rest/ip/neighbor`, `/rest/ip/dns/static`), OUI-/Zufalls-MAC-Anreicherung, `ResolveDNS` (A/AAAA/CNAME/PTR) & `SetOnSynced` → `devices.MergeExternalHosts`
 - `fritzbox/tr064.go` & `sync.go`: `Manager`, TR-064 HTTP-Digest-SOAP-Client (`X_AVM-DE_GetHostListPath` + `GetGenericHostEntry`-Fallback), `ResolveDNS` (A/PTR), `SetOnSynced` → `devices.MergeExternalHosts` & optionale harte Auszeit per `X_AVM-DE_HostFilter:1` `DisallowWANAccessByIP`
-- `dyndns/updater.go` (~720 Z.): `Updater`, periodisches IP-Checking & Provider-Updates
+- `dyndns/updater.go`: `Updater`, periodisches IP-Checking, Provider-Updates & `ExecuteMultiIPUpdate` (Active-Active Hetzner Cloud / Cloudflare)
 - `hetznerdns/client.go` (~475 Z.): `Client`, Zonen- & RRSet-CRUD für Hetzner Cloud Console DNS & Legacy DNS (inkl. Auto-TXT-Quoting)
 - `config/backup.go` (~295 Z.): `BackupManager` für geplante `config.json`-Snapshots (`0600`) mit Rotation & 1-Klick-Restore inkl. Sicherheits-Snapshot
 - `notify/notify.go` (~375 Z.): `Manager`, `Message`, `NotifyRateLimited` (Cooldown-Dedup), Delivery-Historie für ntfy/Telegram/Discord/Webhook inkl. DNS-Rebinding-, Sync-Fehler- & Backup-Events

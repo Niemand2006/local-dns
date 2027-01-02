@@ -10,7 +10,9 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -51,11 +53,16 @@ type Updater struct {
 	history []UpdateRecord
 
 	// Overridable endpoints for unit tests.
-	ipv4DetectFn     func(ctx context.Context) (string, error)
-	ipv6DetectFn     func(ctx context.Context) (string, error)
-	ipv64BaseURL     string
-	duckDNSBaseURL   string
-	hetznerBaseURL   string
+	ipv4DetectFn      func(ctx context.Context) (string, error)
+	ipv6DetectFn      func(ctx context.Context) (string, error)
+	ipv4CustomSet     bool
+	ipv6CustomSet     bool
+	cachedV4          string
+	cachedV6          string
+	cachedIPAt        time.Time
+	ipv64BaseURL      string
+	duckDNSBaseURL    string
+	hetznerBaseURL    string
 	cloudflareBaseURL string
 }
 
@@ -139,6 +146,148 @@ func (u *Updater) addHistory(rec UpdateRecord) {
 // SetIPv4DetectFunc overrides the public IPv4 lookup function (intended for deterministic unit tests).
 func (u *Updater) SetIPv4DetectFunc(fn func(ctx context.Context) (string, error)) {
 	u.ipv4DetectFn = fn
+	u.ipv4CustomSet = true
+}
+
+// SetIPv6DetectFunc overrides the public IPv6 lookup function (intended for deterministic unit tests).
+func (u *Updater) SetIPv6DetectFunc(fn func(ctx context.Context) (string, error)) {
+	u.ipv6DetectFn = fn
+	u.ipv6CustomSet = true
+}
+
+// SetAPIBaseURLs overrides Hetzner Cloud / Cloudflare API base URLs (intended for unit tests).
+func (u *Updater) SetAPIBaseURLs(hetznerURL, cloudflareURL string) {
+	if strings.TrimSpace(hetznerURL) != "" {
+		u.hetznerBaseURL = strings.TrimRight(strings.TrimSpace(hetznerURL), "/")
+	}
+	if strings.TrimSpace(cloudflareURL) != "" {
+		u.cloudflareBaseURL = strings.TrimRight(strings.TrimSpace(cloudflareURL), "/")
+	}
+}
+
+// DetectPublicIPs resolves this host's current public IPv4 and/or IPv6 addresses.
+func (u *Updater) DetectPublicIPs(ctx context.Context, wantV4, wantV6 bool) (string, string, error) {
+	var v4, v6 string
+	var errs []string
+	if wantV4 {
+		ip4, err := u.ipv4DetectFn(ctx)
+		if err != nil {
+			errs = append(errs, "IPv4: "+err.Error())
+		} else {
+			v4 = strings.TrimSpace(ip4)
+		}
+	}
+	if wantV6 {
+		ip6, err := u.ipv6DetectFn(ctx)
+		if err != nil {
+			errs = append(errs, "IPv6: "+err.Error())
+		} else {
+			v6 = strings.TrimSpace(ip6)
+		}
+	}
+	if v4 != "" || v6 != "" {
+		u.mu.Lock()
+		if v4 != "" {
+			u.cachedV4 = v4
+		}
+		if v6 != "" {
+			u.cachedV6 = v6
+		}
+		u.cachedIPAt = time.Now()
+		u.mu.Unlock()
+	}
+	if len(errs) > 0 && v4 == "" && v6 == "" {
+		return "", "", errors.New(strings.Join(errs, "; "))
+	}
+	return v4, v6, nil
+}
+
+// CachedPublicIPs returns cached public IPs (max age 10 min) or fetches fresh ones if stale.
+func (u *Updater) CachedPublicIPs(ctx context.Context, wantV4, wantV6 bool) (string, string) {
+	if !u.ipv4CustomSet && !u.ipv6CustomSet {
+		u.mu.RLock()
+		fresh := !u.cachedIPAt.IsZero() && time.Since(u.cachedIPAt) < 10*time.Minute
+		cv4, cv6 := u.cachedV4, u.cachedV6
+		u.mu.RUnlock()
+		if fresh && ((!wantV4 || cv4 != "") && (!wantV6 || cv6 != "")) {
+			return cv4, cv6
+		}
+	}
+	v4, v6, _ := u.DetectPublicIPs(ctx, wantV4, wantV6)
+	return v4, v6
+}
+
+func normalizeMultiIPList(raw []string, wantV6 bool) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		addr, err := netip.ParseAddr(strings.TrimSpace(s))
+		if err != nil || addr.IsLoopback() || addr.IsUnspecified() {
+			continue
+		}
+		addr = addr.Unmap()
+		if wantV6 && !addr.Is6() {
+			continue
+		}
+		if !wantV6 && !addr.Is4() {
+			continue
+		}
+		norm := addr.String()
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ExecuteMultiIPUpdate publishes one or more A/AAAA records simultaneously for Active-Active
+// DoT/DoH load balancing and fast client-side failover (Hetzner Cloud DNS & Cloudflare).
+func (u *Updater) ExecuteMultiIPUpdate(ctx context.Context, cfg config.DynDNSConfig, ipv4s, ipv6s []string) (UpdateRecord, error) {
+	cfg.Enabled = true
+	if err := config.ValidateDynDNSConfig(&cfg); err != nil {
+		return UpdateRecord{}, err
+	}
+	v4List := normalizeMultiIPList(ipv4s, false)
+	v6List := normalizeMultiIPList(ipv6s, true)
+	if len(v4List) == 0 && len(v6List) == 0 {
+		return UpdateRecord{
+			Timestamp: time.Now().UTC(),
+			Provider:  cfg.Provider,
+			Domain:    cfg.Domain,
+			Success:   false,
+			Message:   "keine gültige öffentliche IP-Adresse für Multi-IP-DNS vorhanden",
+		}, errors.New("keine gültige öffentliche IP-Adresse für Multi-IP-DNS vorhanden")
+	}
+
+	var msg string
+	var err error
+	switch cfg.Provider {
+	case "hetzner-cloud":
+		msg, err = u.updateHetznerCloudMulti(ctx, cfg, v4List, v6List)
+	case "cloudflare":
+		msg, err = u.updateCloudflareMulti(ctx, cfg, v4List, v6List)
+	default:
+		err = fmt.Errorf("Active-Active Multi-IP-DNS wird nur für Hetzner Cloud DNS und Cloudflare unterstützt (nicht %q)", cfg.Provider)
+	}
+	rec := UpdateRecord{
+		Timestamp: time.Now().UTC(),
+		Provider:  cfg.Provider,
+		Domain:    cfg.Domain,
+		IPv4:      strings.Join(v4List, ","),
+		IPv6:      strings.Join(v6List, ","),
+		Success:   err == nil,
+		Message:   msg,
+	}
+	if err != nil {
+		rec.Message = err.Error()
+		u.addHistory(rec)
+		return rec, err
+	}
+	u.addHistory(rec)
+	return rec, nil
 }
 
 // ExecuteExternalUpdate detects this host's current public IPv4/IPv6 and updates the given
@@ -520,9 +669,42 @@ func (u *Updater) findHetznerZone(ctx context.Context, token, domain string) (st
 }
 
 func (u *Updater) upsertHetznerRRSet(ctx context.Context, token, zoneName, rrName, rrType, ipVal string) error {
+	return u.upsertHetznerRRSetMulti(ctx, token, zoneName, rrName, rrType, []string{ipVal}, "LocalDNS DynDNS")
+}
+
+func (u *Updater) updateHetznerCloudMulti(ctx context.Context, cfg config.DynDNSConfig, ipv4s, ipv6s []string) (string, error) {
+	zoneName, err := u.findHetznerZone(ctx, cfg.Token, cfg.Domain)
+	if err != nil {
+		return "", err
+	}
+	rrName := "@"
+	if cfg.Domain != zoneName && strings.HasSuffix(cfg.Domain, "."+zoneName) {
+		rrName = strings.TrimSuffix(cfg.Domain, "."+zoneName)
+	}
+	var updated []string
+	if len(ipv4s) > 0 {
+		if err := u.upsertHetznerRRSetMulti(ctx, cfg.Token, zoneName, rrName, "A", ipv4s, "LocalDNS Multi-IP"); err != nil {
+			return "", err
+		}
+		updated = append(updated, "A=["+strings.Join(ipv4s, ", ")+"]")
+	}
+	if len(ipv6s) > 0 {
+		if err := u.upsertHetznerRRSetMulti(ctx, cfg.Token, zoneName, rrName, "AAAA", ipv6s, "LocalDNS Multi-IP"); err != nil {
+			return "", err
+		}
+		updated = append(updated, "AAAA=["+strings.Join(ipv6s, ", ")+"]")
+	}
+	return "Hetzner Cloud Multi-IP DNS: " + strings.Join(updated, ", "), nil
+}
+
+func (u *Updater) upsertHetznerRRSetMulti(ctx context.Context, token, zoneName, rrName, rrType string, ipVals []string, comment string) error {
+	records := make([]map[string]string, 0, len(ipVals))
+	for _, ip := range ipVals {
+		records = append(records, map[string]string{"value": ip, "comment": comment})
+	}
 	// Try updating existing RRSet via set_records action first; if 404, create a new RRSet.
 	setPayload, _ := json.Marshal(map[string]any{
-		"records": []map[string]string{{"value": ipVal, "comment": "LocalDNS DynDNS"}},
+		"records": records,
 	})
 	setURL := fmt.Sprintf("%s/zones/%s/rrsets/%s/%s/actions/set_records",
 		u.hetznerBaseURL, url.PathEscape(zoneName), url.PathEscape(rrName), url.PathEscape(rrType))
@@ -545,12 +727,15 @@ func (u *Updater) upsertHetznerRRSet(ctx context.Context, token, zoneName, rrNam
 		return fmt.Errorf("Hetzner Cloud %s-Update abgelehnt (HTTP %d): %s", rrType, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	// Create RRSet if it does not yet exist.
+	ttl := 300
+	if len(ipVals) > 1 || comment == "LocalDNS Multi-IP" {
+		ttl = 60
+	}
 	createPayload, _ := json.Marshal(map[string]any{
 		"name":    rrName,
 		"type":    rrType,
-		"ttl":     300,
-		"records": []map[string]string{{"value": ipVal, "comment": "LocalDNS DynDNS"}},
+		"ttl":     ttl,
+		"records": records,
 	})
 	createURL := fmt.Sprintf("%s/zones/%s/rrsets", u.hetznerBaseURL, url.PathEscape(zoneName))
 	creq, err := http.NewRequestWithContext(ctx, http.MethodPost, createURL, bytes.NewReader(createPayload))
@@ -687,6 +872,122 @@ func (u *Updater) upsertCloudflareRecord(ctx context.Context, token, zoneID, dom
 			msg = resBody.Errors[0].Message
 		}
 		return fmt.Errorf("Cloudflare %s-Record fehlgeschlagen: %s", rrType, msg)
+	}
+	return nil
+}
+
+func (u *Updater) updateCloudflareMulti(ctx context.Context, cfg config.DynDNSConfig, ipv4s, ipv6s []string) (string, error) {
+	zoneID, err := u.findCloudflareZone(ctx, cfg.Token, cfg.Domain)
+	if err != nil {
+		return "", err
+	}
+	var updated []string
+	if len(ipv4s) > 0 {
+		if err := u.syncCloudflareMultiRecords(ctx, cfg.Token, zoneID, cfg.Domain, "A", ipv4s); err != nil {
+			return "", err
+		}
+		updated = append(updated, "A=["+strings.Join(ipv4s, ", ")+"]")
+	}
+	if len(ipv6s) > 0 {
+		if err := u.syncCloudflareMultiRecords(ctx, cfg.Token, zoneID, cfg.Domain, "AAAA", ipv6s); err != nil {
+			return "", err
+		}
+		updated = append(updated, "AAAA=["+strings.Join(ipv6s, ", ")+"]")
+	}
+	return "Cloudflare Multi-IP DNS: " + strings.Join(updated, ", "), nil
+}
+
+func (u *Updater) syncCloudflareMultiRecords(ctx context.Context, token, zoneID, domain, rrType string, desiredIPs []string) error {
+	listURL := fmt.Sprintf("%s/zones/%s/dns_records?type=%s&name=%s",
+		u.cloudflareBaseURL, zoneID, url.QueryEscape(rrType), url.QueryEscape(domain))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := u.client.Do(req)
+	if err != nil {
+		return err
+	}
+	var listBody struct {
+		Result []struct {
+			ID      string `json:"id"`
+			Content string `json:"content"`
+		} `json:"result"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&listBody)
+	resp.Body.Close()
+
+	desired := make(map[string]struct{}, len(desiredIPs))
+	for _, ip := range desiredIPs {
+		desired[ip] = struct{}{}
+	}
+	kept := make(map[string]struct{}, len(desiredIPs))
+	var deleteIDs []string
+	for _, rec := range listBody.Result {
+		ip := strings.TrimSpace(rec.Content)
+		if _, want := desired[ip]; want {
+			if _, dup := kept[ip]; !dup {
+				kept[ip] = struct{}{}
+				continue
+			}
+		}
+		if rec.ID != "" {
+			deleteIDs = append(deleteIDs, rec.ID)
+		}
+	}
+
+	// Create missing records first so the domain never drops to zero records mid-update.
+	for _, ip := range desiredIPs {
+		if _, ok := kept[ip]; ok {
+			continue
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"type":    rrType,
+			"name":    domain,
+			"content": ip,
+			"ttl":     60,
+			"proxied": false,
+		})
+		creq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/zones/%s/dns_records", u.cloudflareBaseURL, zoneID), bytes.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		creq.Header.Set("Authorization", "Bearer "+token)
+		creq.Header.Set("Content-Type", "application/json")
+		cresp, err := u.client.Do(creq)
+		if err != nil {
+			return err
+		}
+		var resBody struct {
+			Success bool `json:"success"`
+			Errors  []struct {
+				Message string `json:"message"`
+			} `json:"errors"`
+		}
+		_ = json.NewDecoder(io.LimitReader(cresp.Body, 64*1024)).Decode(&resBody)
+		cresp.Body.Close()
+		if !resBody.Success {
+			msg := fmt.Sprintf("HTTP %d", cresp.StatusCode)
+			if len(resBody.Errors) > 0 {
+				msg = resBody.Errors[0].Message
+			}
+			return fmt.Errorf("Cloudflare Multi-IP %s erstellen fehlgeschlagen: %s", rrType, msg)
+		}
+	}
+
+	// Delete stale/duplicate records.
+	for _, id := range deleteIDs {
+		dreq, err := http.NewRequestWithContext(ctx, http.MethodDelete, fmt.Sprintf("%s/zones/%s/dns_records/%s", u.cloudflareBaseURL, zoneID, url.PathEscape(id)), nil)
+		if err != nil {
+			return err
+		}
+		dreq.Header.Set("Authorization", "Bearer "+token)
+		dresp, err := u.client.Do(dreq)
+		if err != nil {
+			return err
+		}
+		dresp.Body.Close()
 	}
 	return nil
 }

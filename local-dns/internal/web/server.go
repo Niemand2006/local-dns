@@ -350,6 +350,7 @@ func New(addr string, store *config.Store, bl *blocklist.Manager, dev *devices.M
 	mux.HandleFunc("POST /api/cluster/sync-now", s.handleClusterSyncNow)
 	mux.HandleFunc("POST /api/cluster/update-peers", s.handleClusterUpdatePeers)
 	mux.HandleFunc("POST /api/cluster/failover/trigger", s.handleTriggerClusterFailover)
+	mux.HandleFunc("POST /api/cluster/failover/reconcile", s.handleClusterReconcileMultiIP)
 	mux.HandleFunc("POST /api/cluster/peers", s.handleUpsertClusterPeer)
 	mux.HandleFunc("DELETE /api/cluster/peers/{id}", s.handleDeleteClusterPeer)
 	mux.HandleFunc("DELETE /api/cluster/nodes/{id}", s.handleDeleteClusterNode)

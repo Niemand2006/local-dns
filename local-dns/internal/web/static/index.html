@@ -1540,6 +1540,14 @@
                     <input type="checkbox" id="cluster-fo-failback" checked>
                     <span>Auto-Failback: Primary übernimmt Domain bei Rückkehr automatisch zurück</span>
                   </label>
+                  <label class="checkbox-label" id="cluster-fo-multi-ip-wrap">
+                    <input type="checkbox" id="cluster-fo-multi-ip">
+                    <span><strong>Active-Active Multi-IP-DNS (DoT/DoH Loadbalancing)</strong> — veröffentlicht beide gesunden Standort-IPs gleichzeitig (0–2s Client-Failover; nur Hetzner Cloud &amp; Cloudflare)</span>
+                  </label>
+                </div>
+                <div class="field hidden" id="cluster-fo-primary-ip-field" style="margin-top:10px;max-width:340px">
+                  <label for="cluster-fo-primary-ip">Primary Öffentliche IPv4 (optional — leer = automatisch über Cluster-Sync)</label>
+                  <input type="text" id="cluster-fo-primary-ip" placeholder="z. B. 203.0.113.10">
                 </div>
               </div>
 
@@ -1665,6 +1673,7 @@
               <div class="card-header">
                 <h2>Secondary Sync- &amp; Failover-Status</h2>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-cluster-reconcile-multiip">Multi-IP jetzt abgleichen</button>
                   <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-cluster-failover-now">Failover jetzt auslösen</button>
                   <button type="button" class="btn btn-sm btn-primary" id="btn-cluster-pull-now">Jetzt vom Primary abrufen</button>
                 </div>

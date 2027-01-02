@@ -157,6 +157,9 @@ type SiteStatsSummary struct {
 type FailoverStatus struct {
 	Enabled             bool       `json:"enabled"`
 	Active              bool       `json:"active"`
+	MultiIPActive       bool       `json:"multi_ip_active,omitempty"`
+	ActiveIPs           []string   `json:"active_ips,omitempty"`
+	PrimaryPublicIP     string     `json:"primary_public_ip,omitempty"`
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	ThresholdFailures   int        `json:"threshold_failures"`
 	ActiveSince         *time.Time `json:"active_since,omitempty"`
@@ -217,6 +220,10 @@ type Manager struct {
 	failoverLastIP      string
 	failoverLastErr     string
 	pendingFailback     bool
+	primaryPublicIPv4   string
+	primaryPublicIPv6   string
+	multiIPLastKey      string
+	multiIPActiveIPs    []string
 
 	pushTimerMu sync.Mutex
 	pushTimer   *time.Timer
@@ -670,6 +677,30 @@ func (m *Manager) HandlePrimarySync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Expose Primary's public IPv4/IPv6 so Secondary Multi-IP Active-Active clusters can publish both sites.
+	snapDyn := m.store.Snapshot().DynDNS
+	primV4, primV6 := strings.TrimSpace(snapDyn.LastIPv4), strings.TrimSpace(snapDyn.LastIPv6)
+	m.mu.RLock()
+	primDyn := m.dyndns
+	m.mu.RUnlock()
+	if primDyn != nil && primV4 == "" {
+		ipCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		cv4, cv6 := primDyn.CachedPublicIPs(ipCtx, true, false)
+		cancel()
+		if cv4 != "" {
+			primV4 = cv4
+		}
+		if primV6 == "" && cv6 != "" {
+			primV6 = cv6
+		}
+	}
+	if primV4 != "" {
+		w.Header().Set("X-Cluster-Primary-Public-IPv4", primV4)
+	}
+	if primV6 != "" {
+		w.Header().Set("X-Cluster-Primary-Public-IPv6", primV6)
+	}
+
 	if unchanged {
 		w.Header().Set("X-Cluster-Revision", bundle.Revision)
 		w.WriteHeader(http.StatusNotModified)
@@ -831,7 +862,7 @@ func (m *Manager) PullNow(ctx context.Context) (ApplyReport, error) {
 	m.mu.RLock()
 	curRev := m.lastAppliedRev
 	ql := m.querylog
-	wantFailback := m.failoverActive && cfg.Failover.FailbackOnRecovery
+	wantFailback := m.failoverActive && cfg.Failover.FailbackOnRecovery && !cfg.Failover.MultiIPActive
 	m.mu.RUnlock()
 
 	endpoint := strings.TrimRight(cfg.PrimaryURL, "/") + "/api/cluster/sync"
@@ -871,6 +902,17 @@ func (m *Manager) PullNow(ctx context.Context) (ApplyReport, error) {
 	}
 	defer resp.Body.Close()
 
+	if pv4 := strings.TrimSpace(resp.Header.Get("X-Cluster-Primary-Public-IPv4")); pv4 != "" {
+		m.mu.Lock()
+		m.primaryPublicIPv4 = pv4
+		m.mu.Unlock()
+	}
+	if pv6 := strings.TrimSpace(resp.Header.Get("X-Cluster-Primary-Public-IPv6")); pv6 != "" {
+		m.mu.Lock()
+		m.primaryPublicIPv6 = pv6
+		m.mu.Unlock()
+	}
+
 	if resp.StatusCode == http.StatusNotModified {
 		now := time.Now().UTC()
 		m.mu.Lock()
@@ -878,6 +920,9 @@ func (m *Manager) PullNow(ctx context.Context) (ApplyReport, error) {
 		m.lastError = ""
 		m.mu.Unlock()
 		m.handlePrimaryRecovered(cfg)
+		if cfg.Failover.Enabled && cfg.Failover.MultiIPActive {
+			_, _ = m.reconcileMultiIP(ctx, cfg, true, false)
+		}
 		return ApplyReport{Changed: false, Revision: curRev}, nil
 	}
 
@@ -909,6 +954,9 @@ func (m *Manager) PullNow(ctx context.Context) (ApplyReport, error) {
 	}
 
 	m.handlePrimaryRecovered(cfg)
+	if cfg.Failover.Enabled && cfg.Failover.MultiIPActive {
+		_, _ = m.reconcileMultiIP(ctx, cfg, true, false)
+	}
 	return m.ApplyBundle(bundle, "pull")
 }
 
@@ -962,10 +1010,53 @@ func (m *Manager) handlePrimaryRecovered(cfg config.ClusterConfig) {
 }
 
 // TriggerFailover switches the configured public Failover domain to this Secondary's public IP via DynDNS API.
+// In Active-Active Multi-IP mode, it removes the unreachable Primary's IP and publishes only this Secondary's IP(s).
 func (m *Manager) TriggerFailover(ctx context.Context, reason string) (dyndns.UpdateRecord, error) {
 	cfg := m.store.Snapshot().Cluster
 	if !cfg.Failover.Enabled {
 		return dyndns.UpdateRecord{}, errors.New("Automatisches DNS-Failover ist nicht aktiviert")
+	}
+	if cfg.Failover.MultiIPActive {
+		rec, err := m.reconcileMultiIP(ctx, cfg, false, true)
+		now := time.Now().UTC()
+		if err != nil {
+			m.mu.Lock()
+			m.failoverLastErr = err.Error()
+			m.mu.Unlock()
+			m.appendHistory(SyncEvent{
+				Timestamp: now,
+				Direction: "failover",
+				Peer:      cfg.Failover.Domain,
+				Success:   false,
+				Message:   "Multi-IP Failover fehlgeschlagen: " + err.Error(),
+			})
+			return rec, err
+		}
+		ips := strings.TrimSpace(strings.Join([]string{rec.IPv4, rec.IPv6}, " "))
+		m.mu.Lock()
+		m.failoverActive = true
+		m.failoverSince = &now
+		m.failoverLastIP = ips
+		m.failoverLastErr = ""
+		m.mu.Unlock()
+		msg := fmt.Sprintf("Multi-IP Failover aktiv (%s): Primary-IP entfernt → nur %s (%s)", reason, ips, rec.Message)
+		log.Printf("[cluster-failover] %s", msg)
+		m.appendHistory(SyncEvent{
+			Timestamp: now,
+			Direction: "failover",
+			Peer:      cfg.Failover.Domain,
+			Success:   true,
+			Message:   msg,
+		})
+		if m.notifier != nil {
+			m.notifier.NotifyAsync(notify.Message{
+				Event: notify.EventBackendDown,
+				Level: notify.LevelWarning,
+				Title: "Multi-Site Failover (Primary-IP entfernt)",
+				Body:  msg,
+			})
+		}
+		return rec, nil
 	}
 	m.mu.RLock()
 	dyn := m.dyndns
@@ -1023,6 +1114,110 @@ func (m *Manager) TriggerFailover(ctx context.Context, reason string) (dyndns.Up
 			Body:  msg,
 		})
 	}
+	return rec, nil
+}
+
+// ReconcileMultiIP forces an immediate Active-Active Multi-IP DNS reconciliation using current health state.
+func (m *Manager) ReconcileMultiIP(ctx context.Context) (dyndns.UpdateRecord, error) {
+	cfg := m.store.Snapshot().Cluster
+	if !cfg.Failover.Enabled || !cfg.Failover.MultiIPActive {
+		return dyndns.UpdateRecord{}, errors.New("Active-Active Multi-IP-DNS ist nicht aktiviert")
+	}
+	m.mu.RLock()
+	primaryHealthy := !m.failoverActive
+	m.mu.RUnlock()
+	return m.reconcileMultiIP(ctx, cfg, primaryHealthy, true)
+}
+
+func (m *Manager) reconcileMultiIP(ctx context.Context, cfg config.ClusterConfig, primaryHealthy bool, force bool) (dyndns.UpdateRecord, error) {
+	m.mu.RLock()
+	dyn := m.dyndns
+	primV4 := m.primaryPublicIPv4
+	primV6 := m.primaryPublicIPv6
+	lastKey := m.multiIPLastKey
+	m.mu.RUnlock()
+	if dyn == nil {
+		return dyndns.UpdateRecord{}, errors.New("DynDNS-Updater nicht initialisiert")
+	}
+
+	secV4, secV6, err := dyn.DetectPublicIPs(ctx, cfg.Failover.UpdateIPv4, cfg.Failover.UpdateIPv6)
+	if err != nil && secV4 == "" && secV6 == "" {
+		return dyndns.UpdateRecord{}, err
+	}
+	if override := strings.TrimSpace(cfg.Failover.PrimaryPublicIP); override != "" {
+		primV4 = override
+	}
+
+	var ipv4s, ipv6s []string
+	if cfg.Failover.UpdateIPv4 {
+		if secV4 != "" {
+			ipv4s = append(ipv4s, secV4)
+		}
+		if primaryHealthy && primV4 != "" {
+			ipv4s = append(ipv4s, primV4)
+		}
+	}
+	if cfg.Failover.UpdateIPv6 {
+		if secV6 != "" {
+			ipv6s = append(ipv6s, secV6)
+		}
+		if primaryHealthy && primV6 != "" {
+			ipv6s = append(ipv6s, primV6)
+		}
+	}
+	sort.Strings(ipv4s)
+	sort.Strings(ipv6s)
+	key := strings.Join(ipv4s, ",") + "|" + strings.Join(ipv6s, ",")
+	if !force && key != "|" && key == lastKey {
+		return dyndns.UpdateRecord{
+			Timestamp: time.Now().UTC(),
+			Provider:  cfg.Failover.Provider,
+			Domain:    cfg.Failover.Domain,
+			IPv4:      strings.Join(ipv4s, ","),
+			IPv6:      strings.Join(ipv6s, ","),
+			Success:   true,
+			Message:   "Multi-IP-DNS bereits aktuell",
+		}, nil
+	}
+
+	rec, err := dyn.ExecuteMultiIPUpdate(ctx, config.DynDNSConfig{
+		Enabled:    true,
+		Provider:   cfg.Failover.Provider,
+		Domain:     cfg.Failover.Domain,
+		Token:      cfg.Failover.Token,
+		CustomURL:  cfg.Failover.CustomURL,
+		UpdateIPv4: cfg.Failover.UpdateIPv4,
+		UpdateIPv6: cfg.Failover.UpdateIPv6,
+	}, ipv4s, ipv6s)
+	now := time.Now().UTC()
+	if err != nil {
+		m.mu.Lock()
+		m.failoverLastErr = err.Error()
+		m.mu.Unlock()
+		return rec, err
+	}
+
+	var allIPs []string
+	if rec.IPv4 != "" {
+		allIPs = append(allIPs, strings.Split(rec.IPv4, ",")...)
+	}
+	if rec.IPv6 != "" {
+		allIPs = append(allIPs, strings.Split(rec.IPv6, ",")...)
+	}
+	m.mu.Lock()
+	m.multiIPLastKey = key
+	m.multiIPActiveIPs = allIPs
+	m.failoverLastIP = strings.Join(allIPs, ", ")
+	m.failoverLastErr = ""
+	m.mu.Unlock()
+
+	m.appendHistory(SyncEvent{
+		Timestamp: now,
+		Direction: "failover",
+		Peer:      cfg.Failover.Domain,
+		Success:   true,
+		Message:   rec.Message,
+	})
 	return rec, nil
 }
 
@@ -1678,6 +1873,14 @@ func (m *Manager) Status() StatusSnapshot {
 		return strings.ToLower(nodes[i].NodeName) < strings.ToLower(nodes[j].NodeName)
 	})
 
+	m.mu.RLock()
+	activeIPs := append([]string(nil), m.multiIPActiveIPs...)
+	primPub := strings.TrimSpace(cfg.Failover.PrimaryPublicIP)
+	if primPub == "" {
+		primPub = m.primaryPublicIPv4
+	}
+	m.mu.RUnlock()
+
 	return StatusSnapshot{
 		Role:           cfg.Role,
 		NodeID:         cfg.NodeID,
@@ -1692,6 +1895,9 @@ func (m *Manager) Status() StatusSnapshot {
 		Failover: FailoverStatus{
 			Enabled:             cfg.Failover.Enabled,
 			Active:              m.isFailoverActive(),
+			MultiIPActive:       cfg.Failover.MultiIPActive,
+			ActiveIPs:           activeIPs,
+			PrimaryPublicIP:     primPub,
 			ConsecutiveFailures: m.getConsecutiveFailures(),
 			ThresholdFailures:   cfg.Failover.ThresholdFailures,
 			ActiveSince:         m.getFailoverSince(),

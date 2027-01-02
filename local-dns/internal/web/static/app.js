@@ -3846,6 +3846,12 @@
     document.getElementById("cluster-fo-thresh-field").classList.toggle("hidden", !foOn);
     document.getElementById("cluster-fo-custom-field").classList.toggle("hidden", !(foOn && foProv === "custom"));
     document.getElementById("cluster-fo-opts-field").classList.toggle("hidden", !foOn);
+    const supportsMultiIP = foProv === "hetzner-cloud" || foProv === "cloudflare";
+    const multiWrap = document.getElementById("cluster-fo-multi-ip-wrap");
+    const multiChk = document.getElementById("cluster-fo-multi-ip");
+    const primIpField = document.getElementById("cluster-fo-primary-ip-field");
+    if (multiWrap) multiWrap.classList.toggle("hidden", !(foOn && supportsMultiIP));
+    if (primIpField) primIpField.classList.toggle("hidden", !(foOn && supportsMultiIP && multiChk && multiChk.checked));
 
     document.getElementById("cluster-notify-field").classList.toggle("hidden", !isPrim);
     document.getElementById("cluster-primary-panel").classList.toggle("hidden", !isPrim);
@@ -3926,21 +3932,32 @@
     document.getElementById("cluster-fo-v4").checked = fo.update_ipv4 !== false;
     document.getElementById("cluster-fo-v6").checked = Boolean(fo.update_ipv6);
     document.getElementById("cluster-fo-failback").checked = fo.failback_on_recovery !== false;
+    const foMultiEl = document.getElementById("cluster-fo-multi-ip");
+    if (foMultiEl) foMultiEl.checked = Boolean(fo.multi_ip_active);
+    const foPrimEl = document.getElementById("cluster-fo-primary-ip");
+    if (foPrimEl) foPrimEl.value = fo.primary_public_ip || "";
 
     const foSt = st.failover || {};
     const foStateEl = document.getElementById("cluster-sec-failover-state");
     const foNowBtn = document.getElementById("btn-cluster-failover-now");
+    const foRecBtn = document.getElementById("btn-cluster-reconcile-multiip");
     if (foNowBtn) foNowBtn.classList.toggle("hidden", !fo.enabled);
+    if (foRecBtn) foRecBtn.classList.toggle("hidden", !(fo.enabled && fo.multi_ip_active));
     if (foStateEl) {
       if (!fo.enabled) {
         foStateEl.className = "badge badge-type";
         foStateEl.textContent = "Deaktiviert";
       } else if (foSt.active) {
         foStateEl.className = "badge badge-blocked";
-        foStateEl.textContent = `FAILOVER AKTIV (${foSt.last_ip || fo.domain})`;
+        foStateEl.textContent = foSt.multi_ip_active
+          ? `Multi-IP Failover (nur Secondary: ${foSt.last_ip || fo.domain})`
+          : `FAILOVER AKTIV (${foSt.last_ip || fo.domain})`;
       } else if (foSt.consecutive_failures > 0) {
         foStateEl.className = "badge badge-redirect";
         foStateEl.textContent = `Warnung: ${foSt.consecutive_failures}/${foSt.threshold_failures} Fehler`;
+      } else if (foSt.multi_ip_active && Array.isArray(foSt.active_ips) && foSt.active_ips.length > 0) {
+        foStateEl.className = "badge badge-allowed";
+        foStateEl.textContent = `Active-Active (${foSt.active_ips.length} IPs): ${foSt.active_ips.join(", ")}`;
       } else {
         foStateEl.className = "badge badge-allowed";
         foStateEl.textContent = `Bereit (${fo.domain || "aktiv"})`;
@@ -7000,6 +7017,23 @@
     document.getElementById("cluster-role").addEventListener("change", updateClusterRoleUI);
     document.getElementById("cluster-fo-enabled").addEventListener("change", updateClusterRoleUI);
     document.getElementById("cluster-fo-provider").addEventListener("change", updateClusterRoleUI);
+    document.getElementById("cluster-fo-multi-ip")?.addEventListener("change", updateClusterRoleUI);
+    document.getElementById("btn-cluster-reconcile-multiip")?.addEventListener("click", async (e) => {
+      const btn = e.target;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Gleiche ab...";
+      try {
+        const res = await api("/api/cluster/failover/reconcile", { method: "POST" });
+        toast((res.record && res.record.message) || "Multi-IP-DNS abgeglichen", "success");
+        await loadCluster();
+      } catch (err) {
+        toast(`Multi-IP-Abgleich fehlgeschlagen: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
     document.getElementById("btn-cluster-refresh").addEventListener("click", loadCluster);
 
     document.getElementById("btn-cluster-failover-now").addEventListener("click", async (e) => {
@@ -7313,6 +7347,8 @@
               update_ipv4: document.getElementById("cluster-fo-v4").checked,
               update_ipv6: document.getElementById("cluster-fo-v6").checked,
               failback_on_recovery: document.getElementById("cluster-fo-failback").checked,
+              multi_ip_active: Boolean(document.getElementById("cluster-fo-multi-ip")?.checked),
+              primary_public_ip: (document.getElementById("cluster-fo-primary-ip")?.value || "").trim(),
             },
           }),
         });
