@@ -158,6 +158,7 @@
     { group: "Navigation", label: "Familie & Portal", view: "family" },
     { group: "Navigation", label: "FRITZ!Box (TR-064)", view: "fritzbox" },
     { group: "Aktion", label: "🧙 Einrichtungs-Assistent starten", run: () => { if (window.openOnboardingWizard) window.openOnboardingWizard(); } },
+    { group: "Aktion", label: "🛡️ Multi-Site HA-Assistent (MikroTik / OPNsense)", view: "cluster" },
     { group: "Aktion", label: "✨ LocalDNS Pro freischalten", run: () => { if (window.openProUpgradeModal) window.openProUpgradeModal("Gib deinen Offline-Lizenzkey (LDNS1.*) ein, um alle Pro-Features dauerhaft freizuschalten."); } },
     { group: "Navigation", label: "Query-Log (Live)", view: "querylog" },
     { group: "Navigation", label: "Whitelist & Sperrlisten", view: "domains" },
@@ -1554,6 +1555,7 @@
     mountExtraCards();
     mountBlockpageCACard();
     mountFamilyDashboardCard();
+    mountClusterHAAssistantCard();
     mountHealthWatchdogPill();
     checkParentAutoRedirect();
     loadAPITokens();
@@ -2843,6 +2845,226 @@
     loadStatus();
     initProUpgradeModal();
     initOnboardingWizard();
+  }
+
+  function mountClusterHAAssistantCard() {
+    const host = document.getElementById("view-cluster");
+    if (!host || document.getElementById("cluster-ha-assistant-card")) return;
+
+    const saved = (() => {
+      try { return JSON.parse(localStorage.getItem("localdns.ha_wizard") || "{}"); } catch (_) { return {}; }
+    })();
+    const curHost = window.location.hostname || "";
+    const isIPv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(curHost);
+    const curPort = window.location.port || (window.location.protocol === "https:" ? "443" : "80");
+
+    const defA = saved.siteAIP || (isIPv4 ? curHost : "192.168.1.3");
+    const defPortA = saved.siteAPort || curPort || "8080";
+    const defCIDRA = saved.siteACIDR || "192.168.1.0/24";
+    const defB = saved.siteBIP || "10.20.0.3";
+    const defPortB = saved.siteBPort || "8080";
+    const defCIDRB = saved.siteBCIDR || "10.20.0.0/24";
+    const defFallback = saved.fallbackDNS !== undefined ? saved.fallbackDNS : "1.1.1.1";
+    const defInterval = saved.interval || "10s";
+    const defMode = saved.mode || "failover";
+
+    const card = document.createElement("article");
+    card.className = "card";
+    card.id = "cluster-ha-assistant-card";
+    card.style.marginTop = "14px";
+    card.innerHTML = [
+      '<div class="card-header" style="flex-wrap:wrap;gap:10px">',
+      '  <div>',
+      '    <h2>🛡️ Multi-Site Ausfallschutz &amp; Loadbalancer-Assistent</h2>',
+      '    <p class="muted" style="margin:3px 0 0;font-size:12.5px">Fertige MikroTik-RouterOS-v7- &amp; OPNsense-Regeln mit echtem DNS-Healthcheck (<code>/health/dns</code>).</p>',
+      '  </div>',
+      '  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">',
+      '    <span class="badge badge-muted" id="ha-probe-badge">Healthcheck nicht getestet</span>',
+      '    <button type="button" class="btn btn-sm btn-secondary" id="btn-ha-probe">/health/dns testen</button>',
+      '  </div>',
+      '</div>',
+      '<div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin-bottom:12px">',
+      `  <div class="field"><label>Standort A IP (Zuhause / MikroTik)</label><input type="text" id="ha-site-a-ip" value="${esc(defA)}"></div>`,
+      `  <div class="field"><label>Standort A Web-Port</label><input type="text" id="ha-site-a-port" value="${esc(defPortA)}"></div>`,
+      `  <div class="field"><label>Standort A LAN-Subnetz</label><input type="text" id="ha-site-a-cidr" value="${esc(defCIDRA)}"></div>`,
+      `  <div class="field"><label>Standort B IP (OPNsense / VPN)</label><input type="text" id="ha-site-b-ip" value="${esc(defB)}"></div>`,
+      `  <div class="field"><label>Standort B Web-Port</label><input type="text" id="ha-site-b-port" value="${esc(defPortB)}"></div>`,
+      `  <div class="field"><label>Standort B LAN-Subnetz</label><input type="text" id="ha-site-b-cidr" value="${esc(defCIDRB)}"></div>`,
+      `  <div class="field"><label>Notfall-DNS (optional, Stufe 3)</label><input type="text" id="ha-fallback-dns" value="${esc(defFallback)}" placeholder="z. B. 1.1.1.1"></div>`,
+      '  <div class="field"><label>Prüf-Intervall</label><select id="ha-interval"><option value="5s">5 Sek.</option><option value="10s">10 Sek.</option><option value="30s">30 Sek.</option></select></div>',
+      '  <div class="field"><label>MikroTik-Modus</label><select id="ha-mode"><option value="failover">Failover (100% lokal → B)</option><option value="loadbalance">50/50 Loadbalance + Failover</option></select></div>',
+      '</div>',
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">',
+      '  <div class="pill-group" id="ha-router-tabs">',
+      '    <button type="button" class="pill active" data-ha-tab="mikrotik">MikroTik RouterOS v7 (Zuhause)</button>',
+      '    <button type="button" class="pill" data-ha-tab="opnsense">OPNsense (Standort B)</button>',
+      '  </div>',
+      '  <button type="button" class="btn btn-sm btn-primary" id="btn-ha-copy">📋 Kopieren</button>',
+      '</div>',
+      '<pre class="mono" id="ha-output" style="margin:0;padding:12px 14px;border-radius:10px;background:rgba(0,0,0,0.28);border:1px solid var(--border,#2a354d);overflow-x:auto;font-size:12px;line-height:1.55;white-space:pre"></pre>',
+    ].join("\n");
+    host.appendChild(card);
+
+    card.querySelector("#ha-interval").value = defInterval;
+    card.querySelector("#ha-mode").value = defMode;
+
+    let activeTab = "mikrotik";
+    const getCfg = () => ({
+      siteAIP: (card.querySelector("#ha-site-a-ip").value || "192.168.1.3").trim(),
+      siteAPort: (card.querySelector("#ha-site-a-port").value || "8080").trim(),
+      siteACIDR: (card.querySelector("#ha-site-a-cidr").value || "192.168.1.0/24").trim(),
+      siteBIP: (card.querySelector("#ha-site-b-ip").value || "10.20.0.3").trim(),
+      siteBPort: (card.querySelector("#ha-site-b-port").value || "8080").trim(),
+      siteBCIDR: (card.querySelector("#ha-site-b-cidr").value || "10.20.0.0/24").trim(),
+      fallbackDNS: (card.querySelector("#ha-fallback-dns").value || "").trim(),
+      interval: card.querySelector("#ha-interval").value || "10s",
+      mode: card.querySelector("#ha-mode").value || "failover",
+    });
+
+    const buildMikroTikScript = (c) => {
+      const natLines = c.mode === "loadbalance"
+        ? [
+          `# Active-Active 50/50 Loadbalancing (UDP + TCP Port 53)`,
+          `/ip/firewall/nat/add chain=dstnat src-address=${c.siteACIDR} src-address-list=!localdns-servers dst-address-type=!local protocol=udp dst-port=53 nth=2,1 action=dst-nat to-addresses=${c.siteAIP} to-ports=53 comment="localdns-ha-a-udp"`,
+          `/ip/firewall/nat/add chain=dstnat src-address=${c.siteACIDR} src-address-list=!localdns-servers dst-address-type=!local protocol=udp dst-port=53 action=dst-nat to-addresses=${c.siteBIP} to-ports=53 comment="localdns-ha-b-udp"`,
+          `/ip/firewall/nat/add chain=dstnat src-address=${c.siteACIDR} src-address-list=!localdns-servers dst-address-type=!local protocol=tcp dst-port=53 nth=2,1 action=dst-nat to-addresses=${c.siteAIP} to-ports=53 comment="localdns-ha-a-tcp"`,
+          `/ip/firewall/nat/add chain=dstnat src-address=${c.siteACIDR} src-address-list=!localdns-servers dst-address-type=!local protocol=tcp dst-port=53 action=dst-nat to-addresses=${c.siteBIP} to-ports=53 comment="localdns-ha-b-tcp"`,
+        ]
+        : [
+          `# Ausfallschutz: 100% lokal (Standort A) -> bei Ausfall automatisch Standort B (VPN)`,
+          `/ip/firewall/nat/add chain=dstnat src-address=${c.siteACIDR} src-address-list=!localdns-servers dst-address-type=!local protocol=udp dst-port=53 action=dst-nat to-addresses=${c.siteAIP} to-ports=53 comment="localdns-ha-a-udp"`,
+          `/ip/firewall/nat/add chain=dstnat src-address=${c.siteACIDR} src-address-list=!localdns-servers dst-address-type=!local protocol=tcp dst-port=53 action=dst-nat to-addresses=${c.siteAIP} to-ports=53 comment="localdns-ha-a-tcp"`,
+        ];
+      const lines = [
+        `# === LocalDNS Multi-Site HA (MikroTik RouterOS v7) ===`,
+        `# 1. Schleifenschutz (LocalDNS-Server von Umleitung ausnehmen)`,
+        `/ip/firewall/address-list/add list=localdns-servers address=${c.siteAIP} comment="LocalDNS Standort A"`,
+        `/ip/firewall/address-list/add list=localdns-servers address=${c.siteBIP} comment="LocalDNS Standort B"`,
+        ``,
+        `# 2. DHCP Dual-DNS (Basis-Redundanz fuer alle LAN-Clients)`,
+        `/ip/dhcp-server/network/set [find where address="${c.siteACIDR}"] dns-server=${c.siteAIP},${c.siteBIP}`,
+        ``,
+        `# 3. Transparente Port-53-Steuerung`,
+        ...natLines,
+        ``,
+        `# 4. Echter DNS-Healthcheck per Netwatch (/health/dns -> 200 OK vs. 503)`,
+        `/tool/netwatch/add name="localdns-a" host=${c.siteAIP} type=http-get http-codes=200 url="http://${c.siteAIP}:${c.siteAPort}/health/dns" interval=${c.interval} timeout=2s \\`,
+        `  down-script="/ip/firewall/nat/set [find comment~\"localdns-ha-a-\"] to-addresses=${c.siteBIP}; :log warning \"[LocalDNS-HA] Standort A down -> Failover auf Standort B (${c.siteBIP})\"" \\`,
+        `  up-script="/ip/firewall/nat/set [find comment~\"localdns-ha-a-\"] to-addresses=${c.siteAIP}; :log info \"[LocalDNS-HA] Standort A wieder online -> Zurueck auf ${c.siteAIP}\""`,
+      ];
+      if (c.fallbackDNS) {
+        lines.push(
+          ``,
+          `# 5. Stufe-3 Notfall-Fallback (nur aktiv, wenn Standort B ueber VPN auch nicht erreichbar ist)`,
+          `/tool/netwatch/add name="localdns-b" host=${c.siteBIP} type=http-get http-codes=200 url="http://${c.siteBIP}:${c.siteBPort}/health/dns" interval=${c.interval} timeout=2s \\`,
+          `  down-script=":if ([/tool/netwatch/get [find name=\"localdns-a\"] status]=\"down\") do={ /ip/firewall/nat/set [find comment~\"localdns-ha-\"] to-addresses=${c.fallbackDNS}; :log error \"[LocalDNS-HA] A+B down -> Notfall-DNS ${c.fallbackDNS}\" } else={ /ip/firewall/nat/set [find comment~\"localdns-ha-b-\"] to-addresses=${c.siteAIP} }" \\`,
+          `  up-script="/ip/firewall/nat/set [find comment~\"localdns-ha-b-\"] to-addresses=${c.siteBIP}; :if ([/tool/netwatch/get [find name=\"localdns-a\"] status]=\"down\") do={ /ip/firewall/nat/set [find comment~\"localdns-ha-a-\"] to-addresses=${c.siteBIP} }"`
+        );
+      }
+      lines.push(``, `# Tipp: Optional Masquerade auf VPN-Interface pruefen, falls Standort B Rueckroute braucht.`);
+      return lines.join("\n");
+    };
+
+    const buildOPNsenseGuide = (c) => [
+      `=== LocalDNS Multi-Site HA (OPNsense Standort B) ===`,
+      ``,
+      `TEIL A — Heimnetz Port 53 (UDP + TCP, volle Geräte-Erkennung):`,
+      `  1. Services -> ISC DHCPv4 / Kea DHCP -> Subnet ${c.siteBCIDR}`,
+      `     - DNS-Server 1: ${c.siteBIP}   (lokaler LocalDNS Standort B)`,
+      `     - DNS-Server 2: ${c.siteAIP}   (Standort A über WireGuard/IPsec VPN)`,
+      `     ${c.fallbackDNS ? `- Optional DNS-Server 3: ${c.fallbackDNS} (nur als letzte Notreserve)` : ""}`,
+      `     (So bleiben die echten Client-IPs für Gruppen & Zeitbudgets erhalten!)`,
+      ``,
+      `  2. Optional: Live-Überwachung per OPNsense Monit (Services -> Monit):`,
+      `     - Service Test: failed port ${c.siteBPort} protocol http request "/health/dns" status = 200`,
+      `     - Host: ${c.siteBIP} (prüft echte DNS-Auflösung, nicht nur Ping!)`,
+      ``,
+      `  Hinweis: OPNsense HAProxy ist ein reiner TCP/HTTP-Proxy (kein UDP Port 53).`,
+      ``,
+      `TEIL B — DoT (:853) & DoH (:443) TCP-Failover mit OPNsense HAProxy:`,
+      `  1. Health Monitor anlegen (Services -> HAProxy -> Settings -> Rules & Checks -> Health Monitors):`,
+      `     - Name:       localdns_health_dns`,
+      `     - Check type: HTTP`,
+      `     - HTTP method: HEAD`,
+      `     - Request URI: /health/dns`,
+      `     - Check Port:  ${c.siteBPort}`,
+      ``,
+      `  2. Real Servers (Services -> HAProxy -> Settings -> Real Servers):`,
+      `     - localdns_b: FQDN/IP = ${c.siteBIP} | Port = 443 (bzw. 853 für DoT) | Backup: AUS`,
+      `     - localdns_a: FQDN/IP = ${c.siteAIP} | Port = 443 (bzw. 853 für DoT) | Backup: EIN`,
+      ``,
+      `  3. Backend Pool:`,
+      `     - Mode: Layer 4 (TCP) für DoT (:853) / DoH-Passthrough (:443)`,
+      `     - Servers: localdns_b, localdns_a`,
+      `     - Health Checking: localdns_health_dns (Intervall: ${c.interval})`,
+      ``,
+      `  4. Public Service (Port 443 & 853, TCP Passthrough):`,
+      `     - Default Backend Pool = dein LocalDNS-Pool`,
+      `     -> Fällt Standort B aus, leitet OPNsense sofort auf Standort A über VPN um!`,
+    ].filter((l) => l !== undefined).join("\n");
+
+    const renderOutput = () => {
+      const cfg = getCfg();
+      try { localStorage.setItem("localdns.ha_wizard", JSON.stringify(cfg)); } catch (_) {}
+      const out = card.querySelector("#ha-output");
+      if (!out) return;
+      out.textContent = activeTab === "mikrotik" ? buildMikroTikScript(cfg) : buildOPNsenseGuide(cfg);
+    };
+
+    card.querySelectorAll("input,select").forEach((el) => el.addEventListener("input", renderOutput));
+    card.querySelectorAll("[data-ha-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeTab = btn.dataset.haTab || "mikrotik";
+        card.querySelectorAll("[data-ha-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderOutput();
+      });
+    });
+    card.querySelector("#btn-ha-copy")?.addEventListener("click", async () => {
+      const txt = card.querySelector("#ha-output")?.textContent || "";
+      try {
+        await navigator.clipboard.writeText(txt);
+        notify("Konfiguration kopiert", "success");
+      } catch (_) {
+        notify("Kopieren fehlgeschlagen — bitte manuell markieren", "error");
+      }
+    });
+    card.querySelector("#btn-ha-probe")?.addEventListener("click", async () => {
+      const badge = card.querySelector("#ha-probe-badge");
+      if (badge) { badge.className = "badge badge-muted"; badge.textContent = "Prüfe…"; }
+      try {
+        const resp = await fetch("/health/dns?fresh=1", { cache: "no-store" });
+        const d = await resp.json().catch(() => ({}));
+        if (!resp.ok || !d.ok) throw new Error(d.error || ("HTTP " + resp.status));
+        if (badge) {
+          badge.className = "badge badge-ok";
+          badge.textContent = `200 OK · ${Number(d.latency_ms || 0).toFixed(1)} ms`;
+        }
+        notify(`DNS Healthcheck OK (${Number(d.latency_ms || 0).toFixed(1)} ms)`, "success");
+      } catch (err) {
+        if (badge) { badge.className = "badge badge-danger"; badge.textContent = "Fehler: " + err.message; }
+        notify("DNS Healthcheck fehlgeschlagen: " + err.message, "error");
+      }
+    });
+
+    // Optionally prefill Standort B IP from configured cluster peers if not customized yet.
+    if (!saved.siteBIP) {
+      apiFetch("/api/cluster").then((d) => {
+        const peer = (d.peers || d.config?.peers || [])[0];
+        const rawUrl = peer && (peer.url || peer.address);
+        if (rawUrl) {
+          try {
+            const u = new URL(rawUrl.includes("://") ? rawUrl : "http://" + rawUrl);
+            if (/^\d{1,3}(\.\d{1,3}){3}$/.test(u.hostname)) {
+              card.querySelector("#ha-site-b-ip").value = u.hostname;
+              if (u.port) card.querySelector("#ha-site-b-port").value = u.port;
+              renderOutput();
+            }
+          } catch (_) {}
+        }
+      }).catch(() => {});
+    }
+
+    renderOutput();
   }
 
   function initProUpgradeModal() {

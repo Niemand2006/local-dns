@@ -25,6 +25,9 @@ import (
 const (
 	blockTTL        = 60
 	upstreamTimeout = 2500 * time.Millisecond
+
+	// HealthProbeDomain is answered locally on loopback without query-log noise for /health/dns probes.
+	HealthProbeDomain = "health.localdns.internal"
 )
 
 // Server serves DNS requests over both UDP and TCP with local records (exact + wildcard),
@@ -242,6 +245,41 @@ func (s *Server) Rebind(newAddr string) error {
 	return nil
 }
 
+// HealthProbe sends a real loopback UDP DNS query for HealthProbeDomain and measures round-trip latency.
+func (s *Server) HealthProbe(ctx context.Context) (time.Duration, error) {
+	s.mu.Lock()
+	udpSrv := s.udpServer
+	s.mu.Unlock()
+	if udpSrv == nil || udpSrv.PacketConn == nil {
+		return 0, errors.New("DNS-UDP-Listener läuft nicht")
+	}
+	localAddr := udpSrv.PacketConn.LocalAddr().String()
+	host, port, err := net.SplitHostPort(localAddr)
+	if err != nil || port == "" {
+		return 0, fmt.Errorf("ungültige DNS-Listen-Adresse: %q", localAddr)
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	target := net.JoinHostPort(host, port)
+
+	msg := new(dns.Msg)
+	msg.SetQuestion(dns.Fqdn(HealthProbeDomain), dns.TypeA)
+	client := &dns.Client{Net: "udp", Timeout: 1500 * time.Millisecond}
+
+	start := time.Now()
+	resp, _, err := client.ExchangeContext(ctx, msg, target)
+	lat := time.Since(start)
+	if err != nil {
+		return lat, fmt.Errorf("DNS-Health-Probe fehlgeschlagen: %w", err)
+	}
+	if resp == nil || resp.Rcode != dns.RcodeSuccess || len(resp.Answer) == 0 {
+		return lat, errors.New("DNS-Health-Probe lieferte keine gültige Antwort")
+	}
+	return lat, nil
+}
+
 // Addr returns the currently bound DNS listen address.
 func (s *Server) Addr() string {
 	s.mu.Lock()
@@ -314,6 +352,21 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 
 	clientIP := extractClientIP(w.RemoteAddr())
 	useTCP := w.RemoteAddr() != nil && strings.HasPrefix(w.RemoteAddr().Network(), "tcp")
+
+	// Fast-path loopback health probe: zero query-log noise, zero upstream dependency.
+	if len(r.Question) == 1 && (clientIP == "127.0.0.1" || clientIP == "::1") && config.NormalizeDomain(r.Question[0].Name) == HealthProbeDomain {
+		resp := new(dns.Msg)
+		resp.SetReply(r)
+		resp.Authoritative = true
+		if r.Question[0].Qtype == dns.TypeA {
+			resp.Answer = append(resp.Answer, &dns.A{
+				Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 5},
+				A:   net.ParseIP("127.0.0.1").To4(),
+			})
+		}
+		writeDNSReply(w, r, resp)
+		return
+	}
 
 	// Port-53 Client-ACL: refuse/drop unauthorized external clients so plain DNS never becomes an open resolver.
 	cfg := s.store.Snapshot()

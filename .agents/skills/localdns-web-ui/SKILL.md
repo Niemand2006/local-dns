@@ -25,6 +25,7 @@ Das Frontend unter `static/` wird über `//go:embed` direkt in die Go-Binary ein
 - **`fritzbox.go`** — `/api/fritzbox`, `/api/fritzbox/sync` & `/api/fritzbox/wan-access` für TR-064 Host-Sync & WAN-Sperre.
 - **`chores.go`** — `/api/chores`, `/api/chores/presets`, `/api/chores/claim` (LAN-Kinder-Portal) & `/api/chores/claims/{id}/decide` (Sparkonto-Gutschrift, First-Decider-Wins).
 - **`v161_features.go`** — Sparkonto-Kontoauszug (`/api/groups/{id}/bank/history`), Zufalls-MAC-Wächter (`/api/devices/unknown*`), eigene 1-Klick-Dienste (`/api/services/custom*`) & 4-Schritt-Einrichtungs-Assistent (`/api/onboarding/*`).
+- **`health_dns.go`** — LAN-/VPN-begrenzter `GET`/`HEAD /health/dns` Live-DNS-Probe-Endpunkt für MikroTik Netwatch & OPNsense HAProxy/Monit (+ Multi-Site HA-Assistent im Cluster-Tab in `features.js`).
 - **`tls_certs.go`** (~310 Z.) — `/api/tls/certificates` CRUD, `/obtain` & `/default` für die einheitliche Zertifikatsverwaltung sowie `buildCertOptions` für HTTPS-/Deploy-Dropdowns.
 - **`systemlog.go`** (~68 Z.) — `/api/logs`, `/api/logs/download` & `/api/logs/clear` für den System-Log-Viewer.
 - **`query_features.go`** (~400 Z.) — `/api/temp-allows*` (temporäre Freigaben), `/api/clients/stats` (Geräte-Detailansicht), Query-Filter-Parser & `/api/queries/stream` (SSE-Live-Stream mit `ResponseController`-Deadlines, Per-IP-Limit & Reset bei Reload/Shutdown).

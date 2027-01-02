@@ -378,6 +378,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			r.URL.Path == "/icon-192.png" ||
 			r.URL.Path == "/icon-512.png" ||
 			r.URL.Path == "/blockpage-ca.crt" ||
+			r.URL.Path == "/health/dns" ||
 			r.URL.Path == "/unlock/approve" ||
 			r.URL.Path == "/api/unlock/request" ||
 			r.URL.Path == "/api/unlock/status" ||
