@@ -47,9 +47,9 @@ local-dns/
 ├── packaging/              # Linux-Releases (.deb, .tar.gz), install.sh & systemd-Units
 └── internal/
     ├── config/             # Thread-sicherer config.json-Store, Validatoren & Backups
-    ├── dnsserver/          # DNS (UDP/TCP, DoT/DoH), Cache, Split-Horizon, Threat/DGA
+    ├── dnsserver/          # DNS (UDP/TCP, DoT/DoH), Cache, Split-Horizon, Threat/DGA & HealthProbe
     ├── blocklist/          # Blocklisten, Parser (Hosts/Domain/Wildcard/ABP), Regex, Whitelist
-    ├── devices/            # ARP/OUI, Gruppen, Zeitpläne, Budgets, Auszeit, YT vs. YT Kids
+    ├── devices/            # ARP/OUI, Gruppen, Zeitpläne, Tages-/Wochen-/Monatsbudgets, eigene Dienste, YT vs. YT Kids
     ├── querylog/           # Ring-Buffer, SSE-Live-Stream, JSONL-Persistenz & 30d-Verlauf
     ├── applog/             # In-Memory System-Log mit Secret-Maskierung
     ├── proxy/              # IP-Schutz für DoH/DoT (IPv64, GeoIP, Auto-Ban)
@@ -57,11 +57,12 @@ local-dns/
     ├── uptime/             # TCP-Uptime-Monitor & Wake-on-LAN
     ├── license/            # Offline-Ed25519-Lizenzprüfung
     ├── mqtt/               # Home Assistant MQTT Auto-Discovery
-    ├── dyndns/             # DynDNS-Updater & Failover
+    ├── dyndns/             # DynDNS-Updater, Failover & Active-Active Multi-IP-DNS (Hetzner/Cloudflare)
     ├── hetznerdns/         # Hetzner DNS-API-Client
     ├── mikrotik/           # RouterOS v7 REST-Sync
-    ├── cluster/            # Multi-Site Primary/Secondary Sync
+    ├── fritzbox/           # AVM FRITZ!Box TR-064 Host-Sync & Harte WAN-Auszeit
+    ├── cluster/            # Multi-Site Primary/Secondary Sync, Sofort-Push & Active-Active Failover
     ├── notify/             # ntfy, Telegram, Discord & Webhook
     ├── updater/            # GitHub-Releases Auto-Updater inkl. Rollback
-    └── web/                # HTTP/HTTPS-API, Auth/2FA/RBAC, /blocked, /parent & static/
+    └── web/                # HTTP/HTTPS-API, Auth/2FA/RBAC, /blocked, /parent, /health/dns & static/
 ```
